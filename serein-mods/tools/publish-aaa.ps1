@@ -9,7 +9,9 @@ when it is closed).
    release tags.
 2. Builds aaa.exe with that version built in (SEREIN_MODS_AAA=1, SEREIN_MODS_AAA_VERSION).
 3. Copies it to -Output, keeping the one it replaces as aaa-previous.exe beside it.
-4. Packs aaa-v<version>-Windows-X64.zip (aaa.exe only) and SHA256SUMS.txt.
+4. Packs aaa-v<version>-Windows-X64.zip (aaa.exe only), keeps aaa.exe in -Archive, and makes
+   aaa-v<version>-from-v<previous>.patch from the previous release's kept aaa.exe (see
+   serein-mods\tools\aaa-delta). SHA256SUMS.txt lists the zip, the patch and the new aaa.exe.
 5. Pushes them, with the notes, to the temporary branch `aaa-release-upload` using your normal
    git sign-in. The repository's "Publish aaa release" workflow (.github/workflows) checks the
    checksum, creates the GitHub release and deletes the branch. No GitHub CLI needed.
@@ -33,7 +35,11 @@ param(
 	# Full link-time optimisation: about 9% smaller, but about 51 minutes instead of 15.
 	[switch]$Small,
 	# Build and pack only; publish nothing.
-	[switch]$NoPublish
+	[switch]$NoPublish,
+	# Where every published aaa.exe is kept (one folder per tag) to make the next patch from.
+	[string]$Archive = 'G:\ai\DISCORD\aaa-releases',
+	# The patch maker (serein-mods\tools\aaa-delta, built with cargo).
+	[string]$Delta = 'G:\ai\DISCORD\aaa-delta-target\release\aaa-delta.exe'
 )
 $ErrorActionPreference = 'Stop'
 $Source = (Resolve-Path $Source).Path
@@ -69,11 +75,16 @@ if (-not (Test-Path $built) -or (Get-Item $built).LastWriteTime -lt $start) { th
 Say ("Built in {0:N0} minutes" -f ((Get-Date) - $start).TotalMinutes)
 
 # --- 3. Local copy ----------------------------------------------------------------------------
-if (Test-Path $Output) {
-	Get-Process | Where-Object { $_.Path -eq $Output } | ForEach-Object { throw "Close aaa.exe ($Output) first; it is running." }
-	Copy-Item $Output (Join-Path (Split-Path $Output) 'aaa-previous.exe') -Force
+$running = Get-Process | Where-Object { $_.Path -eq $Output }
+if ($running) {
+	# A running aaa.exe cannot be replaced; leave it alone and put the new one beside it.
+	$beside = Join-Path (Split-Path $Output) 'aaa-new.exe'
+	Copy-Item $built $beside -Force
+	Say "aaa.exe is running, so the new build is at $beside. Close aaa and swap them by hand once."
+} else {
+	if (Test-Path $Output) { Copy-Item $Output (Join-Path (Split-Path $Output) 'aaa-previous.exe') -Force }
+	Copy-Item $built $Output -Force
 }
-Copy-Item $built $Output -Force
 
 # --- 4. Pack ----------------------------------------------------------------------------------
 $out = Join-Path (Split-Path $Output) "aaa-release-$version"
@@ -86,12 +97,41 @@ $zip = Join-Path $out $zipName
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $stage 'aaa.exe') -DestinationPath $zip -CompressionLevel Optimal
 Remove-Item $stage -Recurse -Force
-$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-$sums = Join-Path $out 'SHA256SUMS.txt'
-[IO.File]::WriteAllText($sums, "$hash  $zipName`n")
+$sha = { param($path) (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+$lines = @("$(& $sha $zip)  $zipName", "$(& $sha $built)  aaa-$tag-Windows-X64.exe")
 $mb = (Get-Item $zip).Length / 1MB
 Say ("Packed {0} ({1:N1} MB)" -f $zipName, $mb)
 if ((Get-Item $zip).Length -ge 95MB) { throw 'The zip is too close to GitHub''s 100 MB push limit. Rebuild with -Small.' }
+
+# Every release's aaa.exe is kept, so the next release can ship a patch from it.
+$kept = Join-Path $Archive $tag
+New-Item -ItemType Directory -Force $kept | Out-Null
+Copy-Item $built (Join-Path $kept 'aaa.exe') -Force
+# Patch from the newest earlier release, when its aaa.exe is still here. aaa.exe running that
+# version downloads only the patch; any other copy takes the zip.
+$patch = $null
+$previous = @(git ls-remote --tags $remote 'v1.*' 2>$null | ForEach-Object { ($_ -split 'refs/tags/')[-1] } |
+	Where-Object { $_ -match '^v1\.\d{8}\.\d+$' -and $_ -ne $tag } |
+	Sort-Object { [version]($_.Substring(1)) } -Descending) | Select-Object -First 1
+$previousExe = if ($previous) { Join-Path (Join-Path $Archive $previous) 'aaa.exe' }
+if ($previousExe -and (Test-Path $previousExe)) {
+	$patchName = "aaa-$tag-from-$previous.patch"
+	$patch = Join-Path $out $patchName
+	Say "Making a patch from $previous"
+	& $Delta make $previousExe $built $patch
+	if ($LASTEXITCODE -ne 0) { throw 'Making the patch failed.' }
+	if ((Get-Item $patch).Length -ge (Get-Item $zip).Length) {
+		Say 'The patch is no smaller than the zip; publishing the zip only.'
+		Remove-Item $patch
+		$patch = $null
+	} else {
+		$lines += "$(& $sha $patch)  $patchName"
+	}
+} elseif ($previous) {
+	Say "No local copy of $previous (looked in $Archive); publishing the zip only."
+}
+$sums = Join-Path $out 'SHA256SUMS.txt'
+[IO.File]::WriteAllText($sums, ($lines -join "`n") + "`n")
 
 # --- 5. Publish -------------------------------------------------------------------------------
 if ($NoPublish) { Say "Not published (-NoPublish). Files: $out"; return }
@@ -100,6 +140,11 @@ $upload = Join-Path $out 'upload'
 if (Test-Path $upload) { Remove-Item $upload -Recurse -Force }
 New-Item -ItemType Directory -Force $upload | Out-Null
 Copy-Item $zip, $sums $upload
+if ($patch) { Copy-Item $patch $upload }
+# GitHub runs a pushed branch's own workflow files, so the upload carries the release workflow.
+$workflows = Join-Path $upload '.github\workflows'
+New-Item -ItemType Directory -Force $workflows | Out-Null
+Copy-Item (Join-Path $tools '..\..\.github\workflows\publish-aaa.yml') $workflows
 [IO.File]::WriteAllText((Join-Path $upload 'notes.md'), $body + "`n")
 [IO.File]::WriteAllText((Join-Path $upload 'tag.txt'), $tag)
 git -C $upload init -q
@@ -116,7 +161,7 @@ while ((Get-Date) -lt $deadline) {
 	try {
 		$release = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/tags/$tag" -Headers @{ 'User-Agent' = 'aaa-publisher' }
 		if ($release.assets.Count -ge 2) {
-			Say "Published $tag: $($release.html_url)"
+			Say "Published ${tag}: $($release.html_url)"
 			Say 'Every aaa.exe picks it up at its next launch or 6-hour check.'
 			return
 		}
