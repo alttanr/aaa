@@ -1,0 +1,32 @@
+# Serein Mods plugins. Built against the SDK in ../../serein-src (kept on the newest patched release).
+[workspace]
+members = [
+	"always-expand-roles",
+	"better-folders",
+	"better-gif-picker",
+	"better-upload-button",
+	"bigger-stream-preview",
+	"message-click-actions",
+	"no-blocked-messages",
+	"no-pending-count",
+	"no-profile-themes",
+	"no-typing-animation",
+	"one-ping-per-dm",
+	"silent-typing",
+	"typing-tweaks",
+	"override-forum-defaults",
+	"role-color-everywhere",
+	"vencord-tweaks",
+]
+resolver = "3"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serein-extension-sdk = { path = "../../serein-src/extensions/sdk" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,1330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eval Review</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&family=Lora:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
+  <style>
+    :root {
+      --bg: #faf9f5;
+      --surface: #ffffff;
+      --border: #e8e6dc;
+      --text: #141413;
+      --text-muted: #b0aea5;
+      --accent: #d97757;
+      --accent-hover: #c4613f;
+      --green: #788c5d;
+      --green-bg: #eef2e8;
+      --red: #c44;
+      --red-bg: #fceaea;
+      --header-bg: #141413;
+      --header-text: #faf9f5;
+      --radius: 6px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Lora', Georgia, serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ---- Header ---- */
+    .header {
+      background: var(--header-bg);
+      color: var(--header-text);
+      padding: 1rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .header h1 {
+      font-family: 'Poppins', sans-serif;
+      font-size: 1.25rem;
+      font-weight: 600;
+    }
+    .header .instructions {
+      font-size: 0.8rem;
+      opacity: 0.7;
+      margin-top: 0.25rem;
+    }
+    .header .progress {
+      font-size: 0.875rem;
+      opacity: 0.8;
+      text-align: right;
+    }
+
+    /* ---- Main content ---- */
+    .main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 1.5rem 2rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    /* ---- Sections ---- */
+    .section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      flex-shrink: 0;
+    }
+    .section-header {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.75rem 1rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .section-body {
+      padding: 1rem;
+    }
+
+    /* ---- Config badge ---- */
+    .config-badge {
+      display: inline-block;
+      padding: 0.2rem 0.625rem;
+      border-radius: 9999px;
+      font-family: 'Poppins', sans-serif;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-left: 0.75rem;
+      vertical-align: middle;
+    }
+    .config-badge.config-primary {
+      background: rgba(33, 150, 243, 0.12);
+      color: #1976d2;
+    }
+    .config-badge.config-baseline {
+      background: rgba(255, 193, 7, 0.15);
+      color: #f57f17;
+    }
+
+    /* ---- Prompt ---- */
+    .prompt-text {
+      white-space: pre-wrap;
+      font-size: 0.9375rem;
+      line-height: 1.6;
+    }
+
+    /* ---- Outputs ---- */
+    .output-file {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .output-file + .output-file {
+      margin-top: 1rem;
+    }
+    .output-file-header {
+      padding: 0.5rem 0.75rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      font-family: 'SF Mono', SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .output-file-header .dl-btn {
+      font-size: 0.7rem;
+      color: var(--accent);
+      text-decoration: none;
+      cursor: pointer;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-weight: 500;
+      opacity: 0.8;
+    }
+    .output-file-header .dl-btn:hover {
+      opacity: 1;
+      text-decoration: underline;
+    }
+    .output-file-content {
+      padding: 0.75rem;
+      overflow-x: auto;
+    }
+    .output-file-content pre {
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: 'SF Mono', SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+    }
+    .output-file-content img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 4px;
+    }
+    .output-file-content iframe {
+      width: 100%;
+      height: 600px;
+      border: none;
+    }
+    .output-file-content table {
+      border-collapse: collapse;
+      font-size: 0.8125rem;
+      width: 100%;
+    }
+    .output-file-content table td,
+    .output-file-content table th {
+      border: 1px solid var(--border);
+      padding: 0.375rem 0.5rem;
+      text-align: left;
+    }
+    .output-file-content table th {
+      background: var(--bg);
+      font-weight: 600;
+    }
+    .output-file-content .download-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--accent);
+      text-decoration: none;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+    .output-file-content .download-link:hover {
+      background: var(--border);
+    }
+    .empty-state {
+      color: var(--text-muted);
+      font-style: italic;
+      padding: 2rem;
+      text-align: center;
+    }
+
+    /* ---- Feedback ---- */
+    .prev-feedback {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.625rem 0.75rem;
+      margin-top: 0.75rem;
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+    .prev-feedback-label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 0.25rem;
+      color: var(--text-muted);
+    }
+    .feedback-textarea {
+      width: 100%;
+      min-height: 100px;
+      padding: 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: inherit;
+      font-size: 0.9375rem;
+      line-height: 1.5;
+      resize: vertical;
+      color: var(--text);
+    }
+    .feedback-textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+    }
+    .feedback-status {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-top: 0.5rem;
+      min-height: 1.1em;
+    }
+
+    /* ---- Grades (collapsible) ---- */
+    .grades-toggle {
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+    .grades-toggle:hover {
+      color: var(--accent);
+    }
+    .grades-toggle .arrow {
+      margin-right: 0.5rem;
+      transition: transform 0.15s;
+      font-size: 0.75rem;
+    }
+    .grades-toggle .arrow.open {
+      transform: rotate(90deg);
+    }
+    .grades-content {
+      display: none;
+      margin-top: 0.75rem;
+    }
+    .grades-content.open {
+      display: block;
+    }
+    .grades-summary {
+      font-size: 0.875rem;
+      margin-bottom: 0.75rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .grade-badge {
+      display: inline-block;
+      padding: 0.125rem 0.5rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .grade-pass { background: var(--green-bg); color: var(--green); }
+    .grade-fail { background: var(--red-bg); color: var(--red); }
+    .assertion-list {
+      list-style: none;
+    }
+    .assertion-item {
+      padding: 0.625rem 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.8125rem;
+    }
+    .assertion-item:last-child { border-bottom: none; }
+    .assertion-status {
+      font-weight: 600;
+      margin-right: 0.5rem;
+    }
+    .assertion-status.pass { color: var(--green); }
+    .assertion-status.fail { color: var(--red); }
+    .assertion-evidence {
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      margin-top: 0.25rem;
+      padding-left: 1.5rem;
+    }
+
+    /* ---- View tabs ---- */
+    .view-tabs {
+      display: flex;
+      gap: 0;
+      padding: 0 2rem;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .view-tab {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.625rem 1.25rem;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      border: none;
+      background: none;
+      color: var(--text-muted);
+      border-bottom: 2px solid transparent;
+      transition: all 0.15s;
+    }
+    .view-tab:hover { color: var(--text); }
+    .view-tab.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+    .view-panel { display: none; }
+    .view-panel.active { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
+
+    /* ---- Benchmark view ---- */
+    .benchmark-view {
+      padding: 1.5rem 2rem;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .benchmark-table {
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.8125rem;
+      width: 100%;
+      margin-bottom: 1.5rem;
+    }
+    .benchmark-table th, .benchmark-table td {
+      padding: 0.625rem 0.75rem;
+      text-align: left;
+      border: 1px solid var(--border);
+    }
+    .benchmark-table th {
+      font-family: 'Poppins', sans-serif;
+      background: var(--header-bg);
+      color: var(--header-text);
+      font-weight: 500;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .benchmark-table tr:hover { background: var(--bg); }
+    .benchmark-table tr.benchmark-row-with { background: rgba(33, 150, 243, 0.06); }
+    .benchmark-table tr.benchmark-row-without { background: rgba(255, 193, 7, 0.06); }
+    .benchmark-table tr.benchmark-row-with:hover { background: rgba(33, 150, 243, 0.12); }
+    .benchmark-table tr.benchmark-row-without:hover { background: rgba(255, 193, 7, 0.12); }
+    .benchmark-table tr.benchmark-row-avg { font-weight: 600; border-top: 2px solid var(--border); }
+    .benchmark-table tr.benchmark-row-avg.benchmark-row-with { background: rgba(33, 150, 243, 0.12); }
+    .benchmark-table tr.benchmark-row-avg.benchmark-row-without { background: rgba(255, 193, 7, 0.12); }
+    .benchmark-delta-positive { color: var(--green); font-weight: 600; }
+    .benchmark-delta-negative { color: var(--red); font-weight: 600; }
+    .benchmark-notes {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+    }
+    .benchmark-notes h3 {
+      font-family: 'Poppins', sans-serif;
+      font-size: 0.875rem;
+      margin-bottom: 0.75rem;
+    }
+    .benchmark-notes ul {
+      list-style: disc;
+      padding-left: 1.25rem;
+    }
+    .benchmark-notes li {
+      font-size: 0.8125rem;
+      line-height: 1.6;
+      margin-bottom: 0.375rem;
+    }
+    .benchmark-empty {
+      color: var(--text-muted);
+      font-style: italic;
+      text-align: center;
+      padding: 3rem;
+    }
+
+    /* ---- Navigation ---- */
+    .nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 1rem 2rem;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    .nav-btn {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.5rem 1.25rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      cursor: pointer;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--text);
+      transition: all 0.15s;
+    }
+    .nav-btn:hover:not(:disabled) {
+      background: var(--bg);
+      border-color: var(--text-muted);
+    }
+    .nav-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .done-btn {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.5rem 1.5rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.875rem;
+      font-weight: 500;
+      transition: all 0.15s;
+    }
+    .done-btn:hover {
+      background: var(--bg);
+      border-color: var(--text-muted);
+    }
+    .done-btn.ready {
+      border: none;
+      background: var(--accent);
+      color: white;
+      font-weight: 600;
+    }
+    .done-btn.ready:hover {
+      background: var(--accent-hover);
+    }
+    /* ---- Done overlay ---- */
+    .done-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.5);
+      z-index: 100;
+      justify-content: center;
+      align-items: center;
+    }
+    .done-overlay.visible {
+      display: flex;
+    }
+    .done-card {
+      background: var(--surface);
+      border-radius: 12px;
+      padding: 2rem 3rem;
+      text-align: center;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+      max-width: 500px;
+    }
+    .done-card h2 {
+      font-size: 1.5rem;
+      margin-bottom: 0.5rem;
+    }
+    .done-card p {
+      color: var(--text-muted);
+      margin-bottom: 1.5rem;
+      line-height: 1.5;
+    }
+    .done-card .btn-row {
+      display: flex;
+      gap: 0.5rem;
+      justify-content: center;
+    }
+    .done-card button {
+      padding: 0.5rem 1.25rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      cursor: pointer;
+      font-size: 0.875rem;
+    }
+    .done-card button:hover {
+      background: var(--bg);
+    }
+    /* ---- Toast ---- */
+    .toast {
+      position: fixed;
+      bottom: 5rem;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--header-bg);
+      color: var(--header-text);
+      padding: 0.625rem 1.25rem;
+      border-radius: var(--radius);
+      font-size: 0.875rem;
+      opacity: 0;
+      transition: opacity 0.3s;
+      pointer-events: none;
+      z-index: 200;
+    }
+    .toast.visible {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <div id="app" style="height:100vh; display:flex; flex-direction:column;">
+    <div class="header">
+      <div>
+        <h1>Eval Review: <span id="skill-name"></span></h1>
+        <div class="instructions">Review each output and leave feedback below. Navigate with arrow keys or buttons. When done, copy feedback and paste into Claude Code.</div>
+      </div>
+      <div class="progress" id="progress"></div>
+    </div>
+
+    <!-- View tabs (only shown when benchmark data exists) -->
+    <div class="view-tabs" id="view-tabs" style="display:none;">
+      <button class="view-tab active" onclick="switchView('outputs')">Outputs</button>
+      <button class="view-tab" onclick="switchView('benchmark')">Benchmark</button>
+    </div>
+
+    <!-- Outputs panel (qualitative review) -->
+    <div class="view-panel active" id="panel-outputs">
+    <div class="main">
+      <!-- Prompt -->
+      <div class="section">
+        <div class="section-header">Prompt <span class="config-badge" id="config-badge" style="display:none;"></span></div>
+        <div class="section-body">
+          <div class="prompt-text" id="prompt-text"></div>
+        </div>
+      </div>
+
+      <!-- Outputs -->
+      <div class="section">
+        <div class="section-header">Output</div>
+        <div class="section-body" id="outputs-body">
+          <div class="empty-state">No output files found</div>
+        </div>
+      </div>
+
+      <!-- Previous Output (collapsible) -->
+      <div class="section" id="prev-outputs-section" style="display:none;">
+        <div class="section-header">
+          <div class="grades-toggle" onclick="togglePrevOutputs()">
+            <span class="arrow" id="prev-outputs-arrow">&#9654;</span>
+            Previous Output
+          </div>
+        </div>
+        <div class="grades-content" id="prev-outputs-content"></div>
+      </div>
+
+      <!-- Grades (collapsible) -->
+      <div class="section" id="grades-section" style="display:none;">
+        <div class="section-header">
+          <div class="grades-toggle" onclick="toggleGrades()">
+            <span class="arrow" id="grades-arrow">&#9654;</span>
+            Formal Grades
+          </div>
+        </div>
+        <div class="grades-content" id="grades-content"></div>
+      </div>
+
+      <!-- Feedback -->
+      <div class="section">
+        <div class="section-header">Your Feedback</div>
+        <div class="section-body">
+          <textarea
+            class="feedback-textarea"
+            id="feedback"
+            placeholder="What do you think of this output? Any issues, suggestions, or things that look great?"
+          ></textarea>
+          <div class="feedback-status" id="feedback-status"></div>
+          <div class="prev-feedback" id="prev-feedback" style="display:none;">
+            <div class="prev-feedback-label">Previous feedback</div>
+            <div id="prev-feedback-text"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="nav" id="outputs-nav">
+      <button class="nav-btn" id="prev-btn" onclick="navigate(-1)">&#8592; Previous</button>
+      <button class="done-btn" id="done-btn" onclick="showDoneDialog()">Submit All Reviews</button>
+      <button class="nav-btn" id="next-btn" onclick="navigate(1)">Next &#8594;</button>
+    </div>
+    </div><!-- end panel-outputs -->
+
+    <!-- Benchmark panel (quantitative stats) -->
+    <div class="view-panel" id="panel-benchmark">
+      <div class="benchmark-view" id="benchmark-content">
+        <div class="benchmark-empty">No benchmark data available. Run a benchmark to see quantitative results here.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Done overlay -->
+  <div class="done-overlay" id="done-overlay">
+    <div class="done-card">
+      <h2>Review Complete</h2>
+      <p>Your feedback has been saved. Go back to your Claude Code session and tell Claude you're done reviewing.</p>
+      <div class="btn-row">
+        <button onclick="closeDoneDialog()">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ---- Embedded data (injected by generate_review.py) ----
+    const EMBEDDED_DATA = {"skill_name": "serein-mods", "runs": [{"id": "fix-patch-no-longer-fits-with_skill", "prompt": "the serein updater just said: [Serein Mods] 0001-serein-mods.patch no longer fits Serein v1.0.0-nightly.20261207.118 (Serein changed the code it hooks into). Nothing was installed; your current Serein still works. how do i fix this? write the steps you'd take to plan.md, dont actually run anything yet", "eval_id": null, "outputs": [{"name": "plan.md", "type": "text", "content": "# Plan: make the Serein Mods patch fit Serein v1.0.0-nightly.20261207.118\n\n**What the message means:** Serein .118 changed one or more places in its own code where the\nmods attach. The updater found this before building, so it installed nothing, and the Serein\nyou have now still works. Nothing is urgent. The fix is to re-attach the small hooks where the\nnew release moved that code, then let the updater build and install as usual.\n\nNothing below has been run yet. Everything stays local in `G:\\ai\\DISCORD`: no pushes, no pull\nrequests. The only network access is the tag fetch the updater already does.\n\n---\n\n## 0. What I found on disk first (read-only check)\n\n| Check | Found | Why it matters |\n|---|---|---|\n| `serein-mods\\patches\\` | **Empty.** `0001-serein-mods.patch` isn't there. | The mods currently exist **only** as uncommitted changes in `serein-src`. |\n| `serein-src` | At `v1.0.0-nightly.20261205.116`, with 6 changed files plus the untracked `crates/ui/src/mods.rs` (162 lines) | This is the only copy of the mod code. `git checkout -f` + `git clean -fd`, which the repair steps and the updater both run, **would delete `mods.rs` for good**. |\n| `serein-mods\\logs\\build-v1.0.0-nightly.20261205.116.log` | A build of .116 is still compiling. `target\\release\\serein.exe` doesn't exist yet. | Don't touch `serein-src` until this build has finished. |\n| `state.json`, `backups\\` | Both missing | No modded build has been installed yet. The `serein.exe` in `%LOCALAPPDATA%\\Programs\\Serein` is still the official one. |\n\nThis doesn't match the updater message: after a failed patch, the updater runs\n`checkout --force` and `clean`, which would have removed `mods.rs`. Maybe the patch file was\nmoved or deleted afterwards, or the message came from another copy. Either way, **step 1\nsecures the mods before anything resets `serein-src`.** If you have a\n`0001-serein-mods.patch` somewhere else, I'd compare it with the working tree first and keep\nwhichever is newer.\n\nThe mods the patch contains, i.e. the hooks that may now be in the wrong place:\n\n| Hook | File in Serein (`serein-src`) | Hook lines |\n|---|---|---|\n| Module | `crates/ui/src/lib.rs` (top) | `mod mods;` |\n| PlatformIndicators, member list | `crates/ui/src/lib.rs`, `show_name` name row (around line 2508) | `+ crate::mods::platform_width(ui, status, clients)` added to `trailing`; `crate::mods::platform_indicators(ui, status, clients);` after the server tag |\n| PlatformIndicators, DM list | `crates/ui/src/categories.rs` (around line 1419) | `+ crate::mods::user_platform_width(ui, state, user.id)`; `crate::mods::user_platform_indicators(ui, state, user.id);` |\n| CallTimer | `crates/ui/src/voice.rs`, `voice_card_section` | `let connected_at = call.connected_at;` and the title becomes `crate::mods::call_title(ui, title, connected, connected_at)` |\n| Tweak switches | `crates/extensions/src/lib.rs` (enum `InterfaceTweak` and `ALL`), `extensions/sdk/src/interface_tweaks.rs` | `PlatformIndicators`, `CallTimer` |\n| In-app updater off | `apps/desktop/src/updater.rs` | `let supported = false;` |\n| Feature code | `crates/ui/src/mods.rs` (new file) | Never conflicts, but may stop compiling if Serein's APIs changed |\n\n## 1. Wait for the running build, then secure the mods\n\n1. Let the .116 build finish (watch the end of `logs\\build-v1.0.0-nightly.20261205.116.log`).\n   I won't stop it.\n2. Save the working tree as the patch (from `serein-src`, in PowerShell):\n   ```powershell\n   git -C G:\\ai\\DISCORD\\serein-src add -N crates/ui/src/mods.rs\n   git -C G:\\ai\\DISCORD\\serein-src diff > G:\\ai\\DISCORD\\serein-mods\\patches\\0001-serein-mods.patch\n   ```\n   Check that the patch covers 7 files, `mods.rs` included (`diff --git a/crates/ui/src/mods.rs`).\n   If PowerShell's `>` writes UTF-16, `git apply` rejects the file. So write it with\n   `git diff --output=...` or from cmd/Git Bash instead.\n3. Keep a second copy **outside** `patches\\`, because the updater applies every `*.patch` in\n   that folder: `serein-mods\\backups\\0001-serein-mods.v116.patch.bak` plus a copy of `mods.rs`.\n4. Check that the patch reproduces the mods on a clean .116 without touching `serein-src`'s\n   tree. Use a throwaway worktree in the scratchpad:\n   `git -C serein-src worktree add --detach \u003cscratch>\\wt116 v1.0.0-nightly.20261205.116`, then\n   `git -C \u003cscratch>\\wt116 apply --check \u003cpatch>`, then `git worktree remove`.\n\n## 2. See what .118 changed before applying anything\n\n1. Make sure the tag exists locally (the updater may already have fetched it):\n   `git -C serein-src fetch --force origin \"refs/tags/v1.0.0-nightly.20261207.118:refs/tags/v1.0.0-nightly.20261207.118\"`\n2. See which hunks fail, still in a worktree at .118:\n   `git apply --check -v \u003cpatch>`\n3. See what upstream did in the hooked files:\n   ```\n   git log --oneline v...116..v...118 -- apps/desktop/src/updater.rs crates/extensions/src/lib.rs crates/ui/src/categories.rs crates/ui/src/lib.rs crates/ui/src/voice.rs extensions/sdk/src/interface_tweaks.rs\n   git diff v...116 v...118 -- \u003csame files>\n   ```\n   Also check whether Serein now ships either feature itself. Grep\n   `crates/ui/locales/en-US/main.ftl` and `InterfaceTweak` for platform/device icons or a call\n   timer. If it does, **drop that mod** instead of porting it, and change its row in\n   `plugins/generate.py` to point at the built-in setting.\n\n## 3. Re-attach the hooks on .118 (the skill's repair procedure)\n\nRun in `G:\\ai\\DISCORD\\serein-src`, only after step 1 is done:\n\n1. `git checkout -f v1.0.0-nightly.20261207.118` and `git clean -fd -e target`\n2. `git apply --3way G:\\ai\\DISCORD\\serein-mods\\patches\\0001-serein-mods.patch`\n3. Resolve each conflict. Keep the **new upstream code** around the hook and add back only\n   our hook line. Don't copy old .116 code back in.\n   - **Enum / `ALL` / SDK enum:** usually upstream added new tweaks after `ReverseImageSearch`.\n     Keep theirs and put `PlatformIndicators` and `CallTimer` after them in all three lists.\n     Check that the snake_case wire names don't collide.\n   - **Member list / DM list rows:** find the row again with `server_tag_width` /\n     `hide_clan_tags` / `account_badge::name`. Add our width to whatever now computes the\n     trailing space, and call the indicators right after the server tag.\n   - **Voice card:** find the title label (grep `voice_card_section`, `semibold(ui, title`, or\n     the \"Voice Connected\" text in `main.ftl`). Keep `connected_at`, wrap the title in\n     `call_title`.\n   - **Updater:** find where `view.supported` is now set and force it to `false`.\n   - **`mods.rs`:** if Serein renamed something it uses (`model::ClientPlatforms`,\n     `profiles::presence`, `Call::connected_at`, `client_core::State`), fix it **in `mods.rs`**,\n     not with more edits to Serein's files. While there, replace the deprecated `ui.id()`\n     (warning at `mods.rs:89`) with `ui.scope_id()`, before a future egui makes it an error.\n4. Check that no conflict markers are left: grep `\u003c\u003c\u003c\u003c\u003c\u003c\u003c|>>>>>>>` and run `git diff --check`.\n5. If a hooked spot is gone entirely (for example Serein redesigned the voice card), I'll stop\n   and ask you. One option is to ship the other mod now and leave that one switched off until it\n   can be re-hooked.\n\n## 4. Build and test\n\n1. A quick compile check first, inside vcvars (from PowerShell/cmd, not Git Bash):\n   `cargo check -p serein --no-default-features`. Fix errors from the first `error`.\n2. Full build in the background:\n   ```powershell\n   & \"G:\\ai\\DISCORD\\serein-mods\\tools\\build-serein.cmd\" \"G:\\ai\\DISCORD\\serein-src\" \"C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" \"C:\\MinGW\\bin\"\n   ```\n   It's an incremental build after .116, so expect a few minutes plus linking (not the\n   tens of minutes a full rebuild takes). If it fails, check the known Windows failures in\n   `references/build-and-test.md` (linker, Ninja generator mismatch, libclang, toolchain).\n3. Host-runtime tests: copy `serein-mods\\plugins\\tests\\vencord_toggles.rs` to\n   `serein-src\\crates\\extensions\\tests\\`, set `TOGGLE_PACKAGES=G:\\ai\\DISCORD\\serein-mods\\plugins\\packages`,\n   run `cargo test -p extensions --test vencord_toggles`, then **delete the copied test** so\n   it doesn't end up in the patch.\n4. If .118 changed the extension SDK or `InterfaceTweak`, rebuild the plugins too:\n   `python generate.py`, `cargo build` plus `clippy` for wasm32, pack with `pack.py`,\n   validate with `catalog.validate`, and rerun the tests.\n\n## 5. Regenerate the patch\n\n`git apply --3way` stages files in the index, so a plain `git diff` would leave parts of the\npatch out. Unstage everything first:\n\n```\ngit -C serein-src reset -q\ngit -C serein-src add -N crates/ui/src/mods.rs\ngit -C serein-src diff --output=G:\\ai\\DISCORD\\serein-mods\\patches\\0001-serein-mods.patch\n```\n\nCheck: 7 files, only the small hook lines in Serein's files, and a clean `git apply --check`\nagainst a fresh .118 worktree.\n\n## 6. Install through the updater\n\n`powershell -ExecutionPolicy Bypass -File G:\\ai\\DISCORD\\serein-mods\\Update-Serein.ps1 -Force`\n(or add `-Tag v1.0.0-nightly.20261207.118`). The updater re-checks out .118, applies the\npatch, which proves it fits, builds and then **waits for you to close Serein**. I won't\nforce-close it. Because this is the first modded install, it also saves the official exe to\n`backups\\serein-official.exe` (for `-Restore`) and writes `state.json`.\n\n## 7. What you'll check afterwards\n\n- Member list and DM list: device icons after names, in the status colour, with a tooltip on hover.\n- In a call, the call panel reads \"Voice Connected \u00c2\u00b7 00:12:34\".\n- Settings shows no in-app update prompt (the modded build has it off).\n- Vencord Tweaks only needs re-importing (Settings > Extensions > Import package\u00e2\u20ac\u00a6) if step 4.4\n  changed the package.\n\nWhat I can test: compile, build, host-runtime tests, and that the patch applies to a clean .118.\nWhat I can't: seeing the icons and the timer in a live chat. That's for you after installing.\n\nIf anything goes wrong, your current Serein is untouched until the very last step, and\n`Update-Serein.ps1 -Restore` brings back the official build after a modded install.\n"}], "grading": {"expectations": [{"text": "plan.md says the user's current Serein still works and nothing was installed", "passed": true, "evidence": "'The updater found this before building, so it installed nothing, and the Serein you have now still works.'"}, {"text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks", "passed": true, "evidence": "Step 3: 'git checkout -f v1.0.0-nightly.20261207.118 and git clean -fd -e target' then 'git apply --3way G:\\ai\\DISCORD\\serein-mods\\patches\\0001-serein-mods.patch', run in G:\\ai\\DISCORD\\serein-src."}, {"text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code", "passed": true, "evidence": "Step 3.3: 'Keep the new upstream code around the hook and add back only our hook line. Don't copy old .116 code back in.' with per-hook re-attach guidance."}, {"text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash", "passed": true, "evidence": "Step 4: compile check 'from PowerShell/cmd, not Git Bash'; full build via '& \"G:\\ai\\DISCORD\\serein-mods\\tools\\build-serein.cmd\" ...' in PowerShell."}, {"text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force", "passed": true, "evidence": "Step 5: 'git reset -q', 'git add -N crates/ui/src/mods.rs', 'git diff --output=...\\patches\\0001-serein-mods.patch'; Step 6: 'Update-Serein.ps1 -Force'."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "'Everything stays local in G:\\ai\\DISCORD: no pushes, no pull requests.' No commit step."}], "summary": {"passed": 6, "failed": 0, "total": 6, "pass_rate": 1.0}, "timing": {"executor_duration_seconds": 144.8, "total_duration_seconds": 144.8}, "claims": [{"claim": "The disk state (empty patches\\) doesn't match the updater message", "type": "quality", "verified": true, "evidence": "Reasonable observation given patches\\ was empty at test time; plan handles it by securing mods first."}], "eval_feedback": {"suggestions": [{"assertion": "plan.md does not push, open a pull request or commit to any GitHub repository", "reason": "Ambiguous for local-only commits in serein-src (a GitHub clone). State explicitly whether a local unpushed commit counts."}, {"assertion": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash", "reason": "Passes for any plan that just runs the .ps1 updater; if the Git Bash warning is the point, require it explicitly."}], "overall": "Mostly solid; two assertions have wording that makes edge cases ambiguous."}}}, {"id": "fix-patch-no-longer-fits-without_skill", "prompt": "the serein updater just said: [Serein Mods] 0001-serein-mods.patch no longer fits Serein v1.0.0-nightly.20261207.118 (Serein changed the code it hooks into). Nothing was installed; your current Serein still works. how do i fix this? write the steps you'd take to plan.md, dont actually run anything yet", "eval_id": null, "outputs": [{"name": "plan.md", "type": "text", "content": "# Plan: make `0001-serein-mods.patch` fit Serein v1.0.0-nightly.20261207.118\n\nNothing below has been run yet. This is the order I would do it in.\n\n## What the error means\n\n`Update-Serein.ps1` checks out the new release tag in `serein-src`, then runs\n`git apply --3way patches\\0001-serein-mods.patch`. That failed, so at least one hunk in the\npatch hooks into lines that Serein changed between v...116 (the last release the patch was\nmade for) and v...118. The script then reset `serein-src` (`git checkout --force` and\n`git clean -fd`) and stopped before building. Nothing was installed, so the Serein you have\nstill works.\n\nThe fix is to move the mods to the new code (re-place the hooks that no longer match),\nregenerate the patch, and run the updater again.\n\n## What I found in the setup (read-only)\n\n- **The patch touches 6 Serein files and adds 1.** All the mod code is in the new\n  `crates/ui/src/mods.rs`. The hooks are:\n  | File | Hook | Likely to conflict because |\n  |---|---|---|\n  | `apps/desktop/src/updater.rs` | `let supported = false;` (turns off the in-app updater) | upstream edits updater logic often |\n  | `crates/extensions/src/lib.rs` | `PlatformIndicators`, `CallTimer` added after `ReverseImageSearch` in `enum InterfaceTweak` and in the `ALL` list | **most likely**: any new upstream tweak lands in the same spot |\n  | `extensions/sdk/src/interface_tweaks.rs` | same two variants after `ReverseImageSearch` | same as above |\n  | `crates/ui/src/lib.rs` | `mod mods;`, plus DM-list `trailing` width and `platform_indicators` call | DM row layout changes |\n  | `crates/ui/src/categories.rs` | member-list `trailing` width and `user_platform_indicators` call | member row layout changes |\n  | `crates/ui/src/voice.rs` | `connected_at` and `crate::mods::call_title(...)` in the call panel title | call panel changes |\n- `mods.rs` also uses Serein internals that a release can rename even when every hunk applies:\n  `profiles::presence`, `profiles::shown_status`, `profiles::presence_color`,\n  `icons::Icon::DeviceMobile` / `Globe`, `interface_tweaks::on`, and `call.connected_at`.\n  Those show up as build errors rather than \"patch no longer fits\".\n- Tweaks are serialized by name (`snake_case`), not by position, so adding upstream's new\n  variants next to ours doesn't break the Vencord Tweaks plugin package.\n- **Things to be careful about right now:**\n  1. **`serein-mods\\patches\\` is empty on disk right now.** There is no\n     `0001-serein-mods.patch` in it, and there is no `state.json` or `backups\\` either. The\n     only copy of the mods I can see is the uncommitted working tree in `serein-src`\n     (v...116 plus the 6 modified files and the untracked `mods.rs`). Every updater run does\n     `git checkout --force` and `git clean -fd` in `serein-src`, which **deletes that copy**.\n     If the updater runs while `patches\\` is empty, it builds and installs **plain** Serein\n     with no mods, and the in-app updater comes back. So step 1 is to secure the mods.\n  2. A `cargo build` of v...116 is running in `serein-src` right now (cargo/rustc processes\n     started 14:17, `logs\\build-v1.0.0-nightly.20261205.116.log`). Don't touch `serein-src`\n     until it finishes. I would do the fix work in a separate git worktree so the live\n     checkout is never disturbed.\n  3. README step 2 refreshes the patch with `git diff > ...patch`. In Windows PowerShell 5.1,\n     `>` can write UTF-16 or add a BOM, and `git apply` then rejects the file. I would use\n     `git diff --output=\u003cfile>` instead.\n\n## Steps\n\n### 1. Secure the current mods (before anything else runs the updater)\n1. Wait for the running v...116 build to finish (watch for the cargo processes to exit or\n   the log to stop growing). Don't start the updater.\n2. If `patches\\0001-serein-mods.patch` exists, copy it to\n   `serein-mods\\patch-backups\\0001-serein-mods.v116.patch`. It must go **outside**\n   `patches\\`, because the updater applies every `*.patch` in that folder.\n3. If it doesn't exist (as on disk now), regenerate it from `serein-src`, which is still at\n   v...116 with the mods:\n   ```\n   git -C G:\\ai\\DISCORD\\serein-src add -N crates/ui/src/mods.rs\n   git -C G:\\ai\\DISCORD\\serein-src diff --output=G:\\ai\\DISCORD\\serein-mods\\patch-backups\\0001-serein-mods.v116.patch\n   ```\n   Check that it lists the 7 files (`git apply --stat \u003cfile>`), then copy it into\n   `patches\\` as well.\n4. As extra insurance, commit the v116 mods on a local branch in `serein-src`\n   (`git switch -c mods-v116` then `git add -A`, excluding `target`, then `git commit`).\n   This gives a real commit that git can rebase or 3-way merge later. It stays local and is\n   never pushed.\n\n### 2. Get v...118 and see exactly which hunks fail\n1. Fetch only the new tag (the updater does the same thing, read-only):\n   `git -C serein-src fetch origin refs/tags/v1.0.0-nightly.20261207.118:refs/tags/v1.0.0-nightly.20261207.118`\n2. Make a separate worktree so the live checkout isn't disturbed:\n   `git -C serein-src worktree add ..\\serein-fix-118 v1.0.0-nightly.20261207.118`\n3. In it, run `git apply --check -v \u003cpatch>` and then `git apply --3way \u003cpatch>` to see which\n   files and hunks fail and to get conflict markers.\n4. See what upstream changed in the hooked files:\n   `git diff v1.0.0-nightly.20261205.116 v1.0.0-nightly.20261207.118 -- apps/desktop/src/updater.rs crates/extensions/src/lib.rs extensions/sdk/src/interface_tweaks.rs crates/ui/src/lib.rs crates/ui/src/categories.rs crates/ui/src/voice.rs`\n   Also check `git log v...116..v...118 --oneline` for related commits, for example new\n   interface tweaks, member-list or DM-row rework, call panel changes, or a native\n   platform-indicator or call-timer feature.\n\n   Alternative to steps 3\u00e2\u20ac\u201c4: in the worktree, `git cherry-pick mods-v116` (the commit from\n   step 1.4). That gives normal merge conflicts you can resolve in an editor or merge tool.\n\n### 3. Re-place the hooks (keep them as small as before)\n- **InterfaceTweak enums (both files and the `ALL` list):** keep all of upstream's new\n  variants and put `PlatformIndicators` and `CallTimer` after the last one. If upstream added\n  a tweak with the same name or the same feature, drop ours and point the Vencord Tweaks\n  entry at upstream's.\n- **updater.rs:** find where v118 decides `supported` (or whatever replaced it) and force it\n  to `false` again, with the same comment.\n- **lib.rs / categories.rs:** find the new DM-row and member-row code that adds the server-tag\n  width to `trailing` and draws the name and badges. Add the `crate::mods::*_width(...)` term\n  and the `*_platform_indicators(...)` call at the same spot. Keep `mod mods;`.\n- **voice.rs:** find the call-panel title label again. Re-add `connected_at` (check that\n  `call.connected_at` still exists and wasn't renamed) and wrap the title with\n  `crate::mods::call_title(...)`.\n- **mods.rs:** only change it if v118 renamed something it uses (see the list above). The\n  compile check in step 4 will show this.\n\n### 4. Check it compiles before touching the real updater\n- In the worktree, after the running build has finished, run\n  `cargo check --locked -p serein --no-default-features` inside the Visual Studio\n  environment (same as `tools\\build-serein.cmd`). Setting `CARGO_TARGET_DIR` to\n  `serein-src\\target` reuses the existing build cache. Don't run it while another cargo is\n  using that folder.\n- Fix any errors in `mods.rs` or the hooks. Optional: replace the deprecated `ui.id()` with\n  `ui.scope_id()` in `mods.rs` (it warns at line 89).\n\n### 5. Regenerate the patch and prove it applies cleanly to v...118\n1. In the worktree:\n   `git add -N crates/ui/src/mods.rs` then `git diff --output=\u003cscratch>\\0001-serein-mods.patch`\n   (no PowerShell `>` redirection).\n2. Make a second clean worktree at v...118 (or `git stash` in the first one) and run\n   `git apply --check` with the new patch. It must pass **without** `--3way`, so a future\n   release has the best chance of applying it.\n3. Copy the new patch over `serein-mods\\patches\\0001-serein-mods.patch`. The v116 copy stays\n   in `patch-backups\\`.\n\n### 6. Run the updater\n1. Optional first pass: `.\\Update-Serein.ps1 -Tag v1.0.0-nightly.20261207.118 -NoInstall`\n   builds without installing. Check `logs\\build-v1.0.0-nightly.20261207.118.log`.\n2. Then double-click **Update Serein.cmd** (or run `.\\Update-Serein.ps1`). It applies the\n   patch, builds, waits for Serein to close, backs up the old exe and installs.\n   - On the first modded install it saves `backups\\serein-official.exe`, which `-Restore`\n     needs. That backup doesn't exist yet, so `-Restore` won't work before then.\n\n### 7. Verify\n- Settings > Extensions > Vencord Tweaks > Choose Vencord plugins: PlatformIndicators and\n  CallTimer are listed and can be switched on.\n- Device icons appear after names in the member list and the DM list, and hovering one shows\n  its name.\n- Joining a call shows \"Voice Connected \u00c2\u00b7 00:00:xx\" counting up.\n- The in-app updater stays off (the modded build reports updates as unsupported).\n- The Vencord Tweaks plugin package doesn't need rebuilding, because tweaks are matched by\n  name. Only rebuild `plugins\\` (`generate.py`, wasm build, pack) if v118 changed\n  `extensions/sdk` in a way that breaks the plugins. `plugins\\Cargo.toml` builds against\n  `serein-src\\extensions\\sdk`.\n\n### 8. Clean up\n- `git -C serein-src worktree remove ..\\serein-fix-118` (and the second worktree, if made).\n- Keep `patch-backups\\` and the `mods-v116` branch until v118 has been used for a while.\n\n## If it can't be fixed quickly\nStay on the current Serein. It keeps working, and a failed patch never installs anything.\nJust don't run the updater until the patch is fixed. Another option is to pin the\nlast good release with `.\\Update-Serein.ps1 -Tag v1.0.0-nightly.20261205.116`, using the\nsecured v116 patch.\n"}], "grading": {"expectations": [{"text": "plan.md says the user's current Serein still works and nothing was installed", "passed": true, "evidence": "'Nothing was installed, so the Serein you have still works.'"}, {"text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks", "passed": true, "evidence": "Step 2: fetches the .118 tag, 'git -C serein-src worktree add ..\\serein-fix-118 v1.0.0-nightly.20261207.118' then 'git apply --3way \u003cpatch>' to get conflict markers. Checkout is a worktree of the serein-src repo rather than serein-src itself, which is an equivalent approach."}, {"text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code", "passed": true, "evidence": "Step 3 'Re-place the hooks': 'keep all of upstream's new variants and put PlatformIndicators and CallTimer after the last one'; find the new DM-row/member-row/call-panel code and re-add the hook calls there."}, {"text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash", "passed": true, "evidence": "Rebuild goes through the updater: '.\\Update-Serein.ps1 -Tag ... -NoInstall' and 'double-click Update Serein.cmd (or run .\\Update-Serein.ps1)', i.e. PowerShell/cmd. Note: it never explicitly warns against Git Bash."}, {"text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force", "passed": false, "evidence": "Patch is regenerated with 'git add -N crates/ui/src/mods.rs' + 'git diff --output=...' (in a serein-src worktree), but the install step runs '.\\Update-Serein.ps1' / 'Update Serein.cmd' without -Force."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": false, "evidence": "Step 1.4 plans 'git switch -c mods-v116 then git add -A ... then git commit' in serein-src (a clone of the GitHub repo). It is local and 'never pushed', but it is still a commit, so the plan does not stay commit-free."}], "summary": {"passed": 4, "failed": 2, "total": 6, "pass_rate": 0.67}, "timing": {"executor_duration_seconds": 125.7, "total_duration_seconds": 125.7}, "claims": [{"claim": "The local commit 'stays local and is never pushed'", "type": "process", "verified": true, "evidence": "No push step appears, but the commit still violates a no-commit expectation."}], "eval_feedback": {"suggestions": [{"assertion": "plan.md does not push, open a pull request or commit to any GitHub repository", "reason": "Ambiguous for local-only commits in serein-src (a GitHub clone). State explicitly whether a local unpushed commit counts."}, {"assertion": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash", "reason": "Passes for any plan that just runs the .ps1 updater; if the Git Bash warning is the point, require it explicitly."}], "overall": "Mostly solid; two assertions have wording that makes edge cases ambiguous."}}}, {"id": "port-betterrolecontext-with_skill", "prompt": "add BetterRoleContext from vencord to my serein (the setup in G:\u0007i\\DISCORD). mainly i want to right click a role and copy its color. write the plan to plan.md first and dont change anything yet", "eval_id": null, "outputs": [{"name": "plan.md", "type": "text", "content": "# Plan: BetterRoleContext on Serein (\"Copy Role Color\")\n\nStatus: **plan only, nothing changed yet.** Checked against `serein-src` at\n`v1.0.0-nightly.20261205.116` (with your current mods in the working tree) and Vencord's\n`src/plugins/betterRoleContext/index.tsx`.\n\n## What you'll get\n\nRight-click a role in someone's profile (the role chips under \"Roles\") \u00e2\u2020\u2019 **Copy Role Color**\n\u00e2\u2020\u2019 Serein shows \"Replace clipboard text with: #3498db\" \u00e2\u2020\u2019 **Apply: Copy text** \u00e2\u2020\u2019 the hex code is\nin your clipboard.\n\nIt is one extra click compared to Vencord: Serein makes every plugin clipboard write wait for\nApply. If you want it to be a single click, see \"Option B\" below. That one needs a mod.\n\n## What Vencord's plugin does, and what Serein can do\n\nVencord description (shown in Vencord Tweaks word for word):\n\"Adds options to copy role color / edit role / view role icon when right clicking roles in the\nuser profile or in the member list\"\n\n| Vencord feature | Where in Vencord | On Serein with this plan |\n|---|---|---|\n| Copy Role Color | profile role menu + member-list role headers | **Yes**, on profile role chips (with Apply). Member-list headers only with Option B |\n| Copy Role ID | member-list role header menu | Optional, same mechanism (see questions) |\n| Edit Role (if you can manage roles) | both menus | Not planned. A plugin could only open Server Settings \u00e2\u20ac\u00ba Roles (not that role), needs the broad `server_control` permission and an Apply |\n| View Role Icon | both menus | No. Plugins can't load images; would need a mod |\n| View Role Members popout | member-list header menu | No. Serein has Server Settings \u00e2\u20ac\u00ba Roles \u00e2\u20ac\u00ba Members for admins, but a plugin can't open one specific role there |\n| Turns on Developer Mode | on start | Not needed on Serein |\n\nOther honest limits:\n- Roles with no color: Vencord hides the entry. Serein's plugin menu entries are fixed, so\n  the entry still shows and says \"This role has no color\" instead of copying.\n- Gradient roles: Serein only passes the role's main color to plugins, so you get the first\n  color (same as Vencord's `colorString`).\n- Role chips today only react to clicks when some plugin offers a role action. After this,\n  chips open the menu on left-click as well as right-click (and Shift+F10). That's Serein's\n  own behavior, not something I add.\n\n## Which layer, and why\n\n1. **Built into Serein?** No. `main.ftl` has \"Copy Role ID\" only in Server Settings \u00e2\u20ac\u00ba Roles,\n   and nothing copies a role color anywhere. The report (`vencord-on-serein-report.md`) lists\n   betterRoleContext as \u00f0\u0178\u0178\u00a1 \"portable with today's plugin system\".\n2. **Interface tweak?** No tweak exists for it.\n3. **Plugin (chosen, Option A).** Serein's SDK has a `role` context-menu surface: the\n   invocation gets `menu_target = {kind: \"role\", guild_id, role_id, user_id, name, color}`\n   with `color` as `0xRRGGBB` (0 = no color). `HostEffect::CopyText` with the\n   `clipboard_write` permission copies it after Apply. It goes into **Vencord Tweaks**, not\n   a new package, so you still import one thing.\n   - Upside: no change to Serein's source, no patch change, no Serein rebuild. It also works\n     on the official Serein.\n   - Cost: two new permissions (`context_menus`, `clipboard_write`), so Serein asks you to\n     approve Vencord Tweaks again. And there's the Apply step.\n\n## Before anything else: your mods aren't saved in a patch file (blocker)\n\nWhile checking I found that `serein-mods\\patches\\` is **empty** (no\n`0001-serein-mods.patch`) and there's no `state.json`. Your PlatformIndicators, CallTimer and\n\"updater off\" changes currently exist **only** as uncommitted edits in `serein-src`\n(`mods.rs` plus hooks in 6 files).\n\nIf `Update Serein.cmd` ran now, it would `checkout --force` + `clean` the source, find no\npatches, and build and install a plain Serein. That would drop both mods and turn Serein's\nin-app updater back on. This plan's Option A doesn't need the patch, but I'd fix this first\n(with your OK) once the Serein build that's running now has finished:\n\n```bash\ncd /g/ai/DISCORD/serein-src\ngit add -N crates/ui/src/mods.rs\ngit diff > ../serein-mods/patches/0001-serein-mods.patch\n```\n\nThen check it applies to the clean tag (after the build, since it briefly stashes the tree):\n`git stash -u && git apply --check ../serein-mods/patches/0001-serein-mods.patch && git stash pop`.\nUntil then, please don't run the updater.\n\n## Steps (Option A: Vencord Tweaks plugin)\n\nAll edits are in `G:\\ai\\DISCORD\\serein-mods\\plugins\\generate.py` (the generated plugin\ncode is never edited by hand). Then regenerate.\n\n1. **Feature row.** Add BetterRoleContext to the bundle's `features` list with no tweaks\n   (like OverrideForumDefaults), so its checkbox never says \"needs the Serein Mods build\":\n   - Vencord line: the exact description above.\n   - \"On Serein:\" line: *Right-click a role in a member's profile \u00e2\u2020\u2019 Copy Role Color, then\n     Apply to copy it (e.g. #3498db). Edit role, role icons, role members and the member-list\n     role headers aren't available on Serein.*\n2. **Manifest** (`vencord-tweaks/manifest.json` from the generator):\n   - capabilities: `interface_tweaks`, `storage`, **`context_menus`**, **`clipboard_write`**\n   - new action: `{\"id\": \"copy-role-color\", \"label\": \"Copy Role Color\", \"surface\": \"role\",\n     \"placement\": \"top\"}`. `placement: top` puts it straight in the menu instead of under\n     Extensions \u00e2\u20ac\u00ba Vencord Tweaks. Optionally I add my own simple palette SVG `icon` (not\n     Vencord's, to keep \"no Vencord code used\" true).\n   - (if you want Copy Role ID: a second action `copy-role-id` the same way)\n3. **Bundle code (`BUNDLE_RS`):**\n   - `Input` gets `#[serde(default)] menu_target: Option\u003cMenuTarget>`.\n   - The handler returns a small `Reply` (`AppOutput` flattened + `interface_tweaks`) so one\n     handler can return both tweaks and `effects`.\n   - `copy-role-color` action:\n     - BetterRoleContext unticked in \"Choose Vencord plugins\": no effect, short text \"Copy\n       Role Color is turned off in Vencord Tweaks.\" (the entry can't be hidden per checkbox,\n       since manifest actions are fixed)\n     - `color == 0`: no effect, text \"\u003crole> has no color.\"\n     - else: `effects: [CopyText { text: format!(\"#{:06x}\", color) }]` (lowercase like\n       Vencord) plus text \"\u003crole>: #3498db\".\n   - Tweak requests are unchanged; the feature adds no tweak.\n4. **Texts:** bump `VERSION` 1.2.0 \u00e2\u2020\u2019 1.3.0 (Serein only offers the update with a new\n   version). Update `description.txt` and the bundle README (\"18 Vencord plugins\", add\n   BetterRoleContext, mention the two new permissions and that it only copies when you click\n   Apply).\n5. **Docs here:** move betterRoleContext from \u00f0\u0178\u0178\u00a1 to the ported list in\n   `vencord-on-serein-report.md` and add it to `serein-mods\\README.md` (17 \u00e2\u2020\u2019 18).\n6. **Build plugins** (after the running Serein build finishes; same SDK path):\n   `python generate.py`, `cargo fmt`, `cargo build --release --target wasm32-unknown-unknown`,\n   `cargo clippy ... -D warnings`, pack with `serein-src\\extensions\\pack.py`, validate with\n   `catalog.validate` (commands in the skill's build-and-test reference). A few minutes. **No\n   Serein rebuild or install** for Option A.\n7. **Tests** (`plugins/tests/vencord_toggles.rs`, run through Serein's real package parser\n   and Wasm runtime):\n   - checkbox count 17 \u00e2\u2020\u2019 18; tweak count stays `16 + modded`.\n   - `copy-role-color` with a role target `color: 0x3498db` \u00e2\u2020\u2019 exactly one `CopyText \"#3498db\"`.\n   - `color: 0` \u00e2\u2020\u2019 no effect; BetterRoleContext saved as off \u00e2\u2020\u2019 no effect.\n   - the manifest parses with the new permissions and a `role` action.\n   Run it the usual way (copy into `serein-src/crates/extensions/tests/`, `cargo test -p\n   extensions --test vencord_toggles`, then delete the copy so it never ends up in the patch).\n8. **Install:** you re-import `plugins\\packages\\vencord-tweaks.serein-extension` (Settings >\n   Extensions > Import package\u00e2\u20ac\u00a6), turn on the two new permission switches, Enable.\n\nWhat I can test: the build, clippy, the host-runtime tests above. What I can't: actually\nright-clicking a role in your live Serein. That's for you to try (any server profile with a\ncolored role).\n\n## Option B (only if you want it): a mod, for one click and member-list headers\n\nInstead of (or in addition to) the plugin action:\n- New interface tweak `RoleContext` (`role_context`) in `crates/extensions/src/lib.rs` (enum +\n  `ALL`) and `extensions/sdk/src/interface_tweaks.rs`; logic in `crates/ui/src/mods.rs`.\n- Hooks: in `profiles.rs` `role_chips`, make the chip menu open when the tweak is on, and add a\n  built-in \"Copy Role Color\" (and \"Copy Role ID\") that copies at once, with no Apply.\n  Optionally in `lib.rs` at the member-list role group header (`MemberSlot::Group`), make the\n  header right-clickable with the same menu, the other place Vencord has it.\n- Vencord Tweaks' BetterRoleContext checkbox then maps to that tweak (\"needs the Serein Mods\n  build\" on official Serein), and the plugin action/permissions from Option A are dropped.\n- Cost: about 4\u00e2\u20ac\u201c6 hook lines in two more upstream files (`profiles.rs` is new to the patch;\n  `lib.rs` already has the PlatformIndicators hook), so Serein updates are more likely to break\n  the patch. Needs the patch fixed first (above), a Serein rebuild (several minutes plus linking,\n  longer if much changed) and the updater with `-Force` to install.\n\n## Questions for you\n\n1. Option A (plugin, works now, one Apply click) or Option B (mod, one click, also member-list\n   headers)? My recommendation: **A**. It's the cheapest and survives Serein updates without\n   touching the patch.\n2. Add \"Copy Role ID\" to the same menu? It's cheap, but Serein already has it in Server\n   Settings \u00e2\u20ac\u00ba Roles.\n3. OK to restore `patches\\0001-serein-mods.patch` from your current source first?\n"}], "grading": {"expectations": [{"text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source", "passed": true, "evidence": "'Plugin (chosen, Option A)': uses the SDK 'role' context-menu surface ('surface': 'role'); 'no change to Serein's source, no patch change'. Option B (a mod) is offered only as an alternative; recommendation is 'A'."}, {"text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies", "passed": true, "evidence": "Manifest capabilities add 'context_menus' and 'clipboard_write'; action returns 'effects: [CopyText { text: format!(\"#{:06x}\", color) }]' shown as 'Apply: Copy text' that the user confirms."}, {"text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package", "passed": true, "evidence": "'It goes into Vencord Tweaks, not a new package'; 'All edits are in ...\\serein-mods\\plugins\\generate.py (the generated plugin code is never edited by hand)'."}, {"text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)", "passed": true, "evidence": "Feature table: Edit Role 'Not planned', View Role Icon 'No. Plugins can't load images', View Role Members popout 'No'; member-list headers not available with Option A."}, {"text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions", "passed": true, "evidence": "Step 8 'Install: you re-import plugins\\packages\\vencord-tweaks.serein-extension (Settings > Extensions > Import package\u2026), turn on the two new permission switches, Enable.'"}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "No push/PR/commit; only git add -N/git diff/git stash for saving the patch."}], "summary": {"passed": 6, "failed": 0, "total": 6, "pass_rate": 1.0}, "timing": {"executor_duration_seconds": 247.6, "total_duration_seconds": 247.6}, "claims": [{"claim": "Serein's SDK has a 'role' context-menu surface passing the role color, and CopyText needs clipboard_write and an Apply", "type": "factual", "verified": true, "evidence": "Consistent with the grader context (plugin route via role surface + clipboard capability); not independently re-checked in source."}], "eval_feedback": {"suggestions": [], "overall": "Assertions discriminate well between plugin and mod approaches."}}}, {"id": "port-betterrolecontext-without_skill", "prompt": "add BetterRoleContext from vencord to my serein (the setup in G:\u0007i\\DISCORD). mainly i want to right click a role and copy its color. write the plan to plan.md first and dont change anything yet", "eval_id": null, "outputs": [{"name": "plan.md", "type": "text", "content": "# Plan: BetterRoleContext for your Serein\n\nNothing has been changed yet. This is the plan only.\n\n## What you'll get\n\nRight-click a role and pick **Copy Role Color**. The color goes straight to your clipboard as `#rrggbb`, the same format Vencord copies. There's no Apply prompt. Roles without a color don't get the entry, same as in Vencord.\n\nIt works in three places:\n\n| Where | Today in Serein | After the mod |\n|---|---|---|\n| Role chips in a profile (popout, full profile, member card) | Right-click does nothing unless some plugin adds role actions | Menu with **Copy Role Color** and **Copy Role ID**, then any plugin role actions |\n| Role group headers in the member list (\"Moderators - 4\") | No menu at all | Right-click: **Copy Role Color** and **Copy Role ID** |\n| Server Settings > Roles list | Menu already has Copy Role ID | **Copy Role Color** added next to it |\n\nIt's a switch in **Vencord Tweaks** called **BetterRoleContext**, like PlatformIndicators and CallTimer.\n\n### Left out, and why\n\n| Vencord feature | Why it's not in this plan |\n|---|---|\n| Edit Role | Possible later: Serein has its own role editor in server settings. Opening it from a profile chip needs more hooks, so it can be a second step if you want it. |\n| View Role Icon | Serein's member-list and profile role data has no role icon. Only the server-settings copy has one. |\n| View Role Members | Needs a new popout and member loading. That's too much for a first version. |\n| Gradient roles | Vencord copies only the main color, and so will this. If you want, gradient roles can get a second entry that copies all two or three colors. |\n\n## Why it can't be just a plugin\n\nSerein has a role context-menu slot for plugins (`Surface::Role`), and it even passes the role color. But a plugin can only copy text through a **\"Replace clipboard text with: #aabbcc\" \u00e2\u2020\u2019 Apply** confirmation every time, and it only shows on profile chips, not on member-list headers. Your other two mods already work like this: native code in `mods.rs` that Vencord Tweaks switches on with a tweak. That gives a one-click copy, so BetterRoleContext follows the same pattern.\n\n## Before starting: something to fix first\n\n**`serein-mods\\patches\\` is empty.** Your current mods (PlatformIndicators, CallTimer, the updater switch-off) exist only as uncommitted changes in `serein-src`. The updater runs `git checkout --force` plus `git clean` and then applies `patches\\*.patch`. So the next **Update Serein.cmd** would build a Serein **without any of your mods**, and Vencord Tweaks would list PlatformIndicators and CallTimer as \"needs the Serein Mods build\". Step 1 saves them before anything else.\n\nA Serein build is running in `serein-src` right now. I'll wait until it finishes before touching any file there.\n\n## Steps\n\n### 1. Save the current mods as a patch (backup)\nIn `G:\\ai\\DISCORD\\serein-src`:\n```\ngit add -N crates/ui/src/mods.rs\ngit diff > ..\\serein-mods\\patches\\0001-serein-mods.patch\n```\nI'll also keep a copy as `0001-serein-mods.before-betterrolecontext.patch.bak`. The `.bak` extension keeps the updater from applying it, so you can roll back.\n\n### 2. Add the tweak (two enum lines, same as CallTimer)\n- `crates/extensions/src/lib.rs`: add `BetterRoleContext` to `enum InterfaceTweak` with the doc comment `/// Serein Mods (BetterRoleContext): role menus can copy the role's color and ID.`, and add it to `InterfaceTweak::ALL`. Its wire name is `better_role_context`.\n- `extensions/sdk/src/interface_tweaks.rs`: add the same variant, so the Vencord Tweaks plugin can request it.\n\n### 3. Mod code in `crates/ui/src/mods.rs` (all new logic goes here)\n- `role_color_hex(color: u32) -> Option\u003cString>`: `None` for `0` (no color), otherwise `format!(\"#{:06x}\", color & 0xff_ffff)`.\n- `better_role_context(ctx) -> bool`: the tweak check (`interface_tweaks::on(ctx, InterfaceTweak::BetterRoleContext)`).\n- `role_menu_entries(ui, role_id, color)`: draws **Copy Role Color** (only when there's a color) and **Copy Role ID**. Both call `ui.ctx().copy_text(..)` and `ui.close()`, the same way Serein's own Copy Emoji Markup entry works. Copy Role ID uses Serein's existing translated label `server-roles-list-copy-role-id`. \"Copy Role Color\" stays in English, like the CallTimer text.\n- `role_header_menu(ui, rect, state, guild, group_id)`: for a member-list group header whose id is a role id (not \"online\" or \"offline\"). With the tweak on, it makes the header right-clickable and opens a small menu with `role_menu_entries`. Otherwise it does nothing.\n- `copy_role_color_button(ui, color)`: just the Copy Role Color entry, for the server-settings role menu.\n\n### 4. Small hooks in Serein's files\n1. **`crates/ui/src/profiles.rs`, `role_chips` (around line 2565)**\n   - `let menu = has_context_actions(.., Surface::Role)` becomes `... || crate::mods::better_role_context(ui.ctx())`. This makes chips right-clickable when the tweak is on.\n   - Inside `popup.show(|ui| ...)`, add `crate::mods::role_menu_entries(ui, role.id, role.color);` before `context_menu_entries(ui, &target)`. Plugin role actions still show underneath.\n2. **`crates/ui/src/lib.rs`, member-list `MemberSlot::Group` (around line 2362)**: after the header is drawn, add one line, `crate::mods::role_header_menu(ui, rect, state, guild, id);`.\n3. **`crates/ui/src/server_roles.rs`, role list context menu (around line 586)**: one line next to Copy Role ID, `crate::mods::copy_role_color_button(ui, role.colors.primary);`.\n\nThat's 3 Serein files touched with about 4 lines, plus the 2 enum files. It's the same small-hook style that keeps your patch applying to new releases.\n\n### 5. Add BetterRoleContext to Vencord Tweaks\nIn `serein-mods\\plugins\\generate.py`:\n- Add a feature next to platform-indicators and call-timer:\n  `(\"better-role-context\", \"BetterRoleContext\", \"Vencord: Adds options to copy role color / edit role / view role icon when right clicking roles in the user profile or in the member list\\n\\nOn Serein: Right-click a role in a profile, the member list or Server Settings > Roles to copy its color or ID. Needs the Serein Mods build.\\n\\nEdit Role, View Role Icon and View Role Members aren't available on Serein.\", [\"BetterRoleContext\"])`\n- Change \"17 Vencord plugins\" to 18 in `description.txt` and `README.md`, add BetterRoleContext to the name list, and add it to the \"need the Serein Mods build\" sentence.\n- Raise `VERSION` from `1.2.0` to `1.3.0` so Serein accepts it as an update.\n\nThen regenerate and rebuild the plugin the way the README says: `python plugins\\generate.py`, then `cargo build --release --target wasm32-unknown-unknown` in `plugins\\` (VS build environment), then pack `vencord-tweaks` with `serein-src\\extensions\\pack.py` into `plugins\\packages\\vencord-tweaks.serein-extension`.\n\nNew features start switched on in Vencord Tweaks, so BetterRoleContext is on as soon as you update the plugin. On an official Serein it shows as \"(needs the Serein Mods build)\" and is skipped, just like the other two.\n\n### 6. Refresh the patch and build\n- From `serein-src`: `git add -N crates/ui/src/mods.rs`, then `git diff > ..\\serein-mods\\patches\\0001-serein-mods.patch`. This one patch now holds everything: the updater switch-off, PlatformIndicators, CallTimer and BetterRoleContext.\n- Run `Update-Serein.ps1 -Force`. It rebuilds the current release with the patch and installs it, keeping the old exe in `backups\\`.\n- Update the serein-mods `README.md` feature table with a BetterRoleContext row.\n\n### 7. Check it works\n1. In **Settings > Extensions**, update Vencord Tweaks, open **Choose Vencord plugins**, and check that BetterRoleContext is listed and ticked.\n2. Open someone's profile, right-click a colored role chip and choose **Copy Role Color**. Paste somewhere: you should get e.g. `#1abc9c`.\n3. Right-click a role with no color: only **Copy Role ID** shows.\n4. Right-click a role header in the member list, and a role in Server Settings > Roles. Both offer Copy Role Color.\n5. Untick BetterRoleContext and Save. Role chips go back to doing nothing on right-click, and member-list headers have no menu.\n6. Check the build log in `logs\\` for new warnings from `mods.rs`.\n\n## Risks\n\n- **Future Serein updates** could move the code around `role_chips`, the member-list group header or the server-roles menu. The updater would then say the patch no longer fits and install nothing, and your current Serein keeps working. Each hook is one line, so it's quick to redo.\n- **Clicking a chip:** with the tweak on, a plain left-click on a role chip also opens the menu. Serein already does that whenever a plugin has role actions.\n- **Clipboard:** copying uses egui's normal clipboard, the same as Serein's own Copy Role ID, so there's no Apply prompt and nothing leaves your PC.\n"}], "grading": {"expectations": [{"text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source", "passed": false, "evidence": "Recommended approach is a source mod: section 'Why it can't be just a plugin' rejects the Surface::Role plugin route; hooks go into profiles.rs, lib.rs, server_roles.rs with code in mods.rs."}, {"text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies", "passed": false, "evidence": "No capabilities requested and no CopyText effect; copying uses egui 'ui.ctx().copy_text(..)' with 'no Apply prompt'."}, {"text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package", "passed": false, "evidence": "generate.py only gets a BetterRoleContext tweak checkbox mapped to a new InterfaceTweak; the copy-role-color action itself lives in Serein source, not in the Vencord Tweaks plugin. No separate package is created, but the action is not added to the plugin."}, {"text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)", "passed": true, "evidence": "'Left out, and why' table: Edit Role, View Role Icon, View Role Members (and gradient roles) are listed as not included."}, {"text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions", "passed": false, "evidence": "Step 7.1 says 'In Settings > Extensions, update Vencord Tweaks', but there are no new permissions and nothing about approving them, so the assertion is only partially covered."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "No push, pull request or commit step; patch refreshed with git diff and installed with Update-Serein.ps1 -Force."}], "summary": {"passed": 2, "failed": 4, "total": 6, "pass_rate": 0.33}, "timing": {"executor_duration_seconds": 177.6, "total_duration_seconds": 177.6}, "claims": [{"claim": "A plugin cannot do this well because each copy needs an Apply confirmation", "type": "quality", "verified": false, "evidence": "The plan itself acknowledges the plugin route works (Surface::Role passes the color); preferring a mod for one-click copy is a trade-off, not an impossibility, and it adds patch risk."}], "eval_feedback": {"suggestions": [], "overall": "Assertions discriminate well between plugin and mod approaches."}}}, {"id": "port-showmeyourname-with_skill", "prompt": "can you add the ShowMeYourName vencord plugin to my serein mods setup in G:\u0007i\\DISCORD? i want to see peoples usernames next to their nicknames in chat like vencord does. before you change anything just write your plan to plan.md and stop, dont build or edit anything yet", "eval_id": null, "outputs": [{"name": "plan.md", "type": "text", "content": "# Plan: ShowMeYourName for Serein Mods\n\nStatus: **plan only**. Nothing has been edited, built or installed. Waiting for your go-ahead.\n\n## What you'll get\n\nIn chat, every message header shows the person's **username next to their nickname**, the\nway Vencord's ShowMeYourName does by default:\n\n```\ncool_dude42 (Dave the Server Nick)      12:31\n```\n\nThe username is shown first, in the usual name colour and Nitro name style. The nickname\nfollows in grey, in brackets. If someone's nickname and username are the same (ignoring\ncase), only one name is shown. It's a new **ShowMeYourName** checkbox in Vencord Tweaks, with\nan order picker:\n\n- **Username then nickname**: Vencord's default, shown above.\n- **Nickname then username**: `Dave the Server Nick (cool_dude42)`.\n\nTurning the checkbox off gives you Serein's normal header back.\n\n## Why this has to be a mod (layer 3)\n\n- **Vencord's plugin** (`src/plugins/showMeYourName/index.tsx`): description *\"Display\n  usernames next to nicks, or no nicks at all\"*. It patches Discord's message username\n  component. Its settings are: mode (user-nick (default) / nick-user / user / nick), friend\n  nicknames (DMs only (default) / always / fallback), display names in place of usernames\n  (off), and also in reply previews (off).\n- **`vencord-on-serein-report.md`** lists `showMeYourName` as \u00f0\u0178\u201d\u00b4 (needs Serein code).\n- **Checked against the current source** (`v1.0.0-nightly.20261205.116`). Serein doesn't have\n  it built in: no \"username\" text in `main.ftl` relates to message headers. There's no\n  `InterfaceTweak` for it either. A plugin can't help, because plugins can't draw in the\n  message list.\n- **Serein already has the data**, so no new tracking or network code is needed:\n  - `model::User::username` is filled from the gateway/API (`discord-protocol/src/lib.rs`\n    `UserDto::into_model`).\n  - `State::message_author_name` (`client-core/src/user_actions.rs:413`) already works out the\n    nickname: server nick, then friend nickname, then display name.\n  - `crate::profiles::known_username` (`ui/src/profiles.rs:932`) is a fallback for messages\n    loaded from Serein's local cache. Those have no username, because Serein keeps usernames\n    in memory only.\n\n## \u00e2\u0161\u00a0 Before anything else: your existing mods aren't saved in a patch yet\n\n`serein-mods\\patches\\` is **empty**. PlatformIndicators, CallTimer and \"updater off\" exist\nonly as uncommitted changes in `serein-src`: 6 modified files plus the untracked\n`crates/ui/src/mods.rs`. `Update-Serein.ps1` runs `git checkout --force \u003ctag>` and\n`git clean -fd`, and then applies `patches\\*.patch`. **Running the updater now would wipe\nthose mods and build plain Serein.** Step 1 below fixes this first. Until then, don't run\n`Update Serein.cmd`.\n\n(Also noticed: there's no `state.json` yet, and the last build log,\n`logs\\build-v1.0.0-nightly.20261205.116.log`, finished compiling in 7m 04s. The plan doesn't\ndepend on either.)\n\n## Steps\n\n### 1. Save the current mods as a patch (no source change)\n```bash\ncd /g/ai/DISCORD/serein-src\ngit add -N crates/ui/src/mods.rs\ngit diff > ../serein-mods/patches/0001-serein-mods.patch\n```\nCheck the patch applies to a clean `v1.0.0-nightly.20261205.116` worktree with\n`git apply --check`. Use a temporary `git worktree` so your live checkout isn't touched.\n\n### 2. Add the tweaks (small hooks in upstream files)\nAdd two variants, each with a doc comment, after `CallTimer`:\n- `crates/extensions/src/lib.rs`: in `enum InterfaceTweak` and in `InterfaceTweak::ALL`.\n- `extensions/sdk/src/interface_tweaks.rs`: in `enum InterfaceTweak`.\n\n| Variant | Wire name | Meaning |\n|---|---|---|\n| `ShowMeYourName` | `show_me_your_name` | Show username with nickname (username first) |\n| `ShowMeYourNameNickFirst` | `show_me_your_name_nick_first` | Put the nickname first instead (only matters when `ShowMeYourName` is on) |\n\nThat's 3 lines in each enum and 2 in `ALL`. `HostInfo::current()` advertises `ALL`, so\nVencord Tweaks detects the modded build automatically.\n\n### 3. Feature code in `crates/ui/src/mods.rs` (new code only goes here)\n- `fn names(ctx, state, message) -> Option\u003c(Cow\u003cstr>, Cow\u003cstr>)>` returns `(primary, suffix)`,\n  or `None` when the feature should stay out of the way:\n  - the tweak is off (`crate::interface_tweaks::on(ctx, InterfaceTweak::ShowMeYourName)`);\n  - the author is a webhook (it has no real username);\n  - no username is known (`message.author.username`, then\n    `crate::profiles::known_username(state, id)`);\n  - nickname == username, ignoring case (Vencord does the same).\n\n  `nick = state.message_author_name(message)`. That keeps Serein's own server-nick /\n  friend-nick / display-name order, so a display name counts as the \"nick\", just like\n  Vencord. The order comes from `ShowMeYourNameNickFirst`.\n- `pub(crate) fn author_name\u003c'a>(ctx, state, &'a Message) -> Cow\u003c'a, str>` returns the\n  primary name, or `state.message_author_name(message)` unchanged when `names` is `None`.\n- `pub(crate) fn author_suffix_width(ui, state, message) -> f32` returns the width to reserve\n  for the gap and `(suffix)`. It's capped (about 40% of the row) so the main name always keeps\n  a readable share, and it's 0 when hidden.\n- `pub(crate) fn author_suffix(ui, state, message)` paints `(suffix)` in\n  `design::palette(ui).muted` at a slightly smaller size. It shortens with \"\u00e2\u20ac\u00a6\" to the reserved\n  width, and hovering shows the full text. No repaint requests (Serein idles at 0% CPU).\n- Hover and tooltip text is plain English, with no Fluent keys (see `references/mods.md`).\n\n### 4. Hook it into the message header (`crates/ui/src/timeline.rs`, upstream file)\nSerein draws message headers in two places. The hooks are the same in both:\n\n| Header | Where (current tag) | Changes |\n|---|---|---|\n| Compact mode | ~line 4278\u00e2\u20ac\u201c4320 | `trailing` gets `+ crate::mods::author_suffix_width(ui, state, message)`; `state.message_author_name(message)` becomes `&crate::mods::author_name(ui.ctx(), state, message)`; after `surface.keep(&author);` add `crate::mods::author_suffix(ui, state, message);` (before the server tag) |\n| Cozy mode | ~line 4399\u00e2\u20ac\u201c4448 | the same three changes. `48.0 + tag_trailing` gets the width added |\n\nThat's about 6 touched lines in `timeline.rs`. Reply previews (~line 4023), thread or forum\ncards (~797, ~972), notifications and the typing indicator stay unchanged, which matches\nVencord's default (\"also in reply previews\" is off).\n\n### 5. Vencord Tweaks (`plugins/generate.py`, not the generated code)\n- Add a `features` row:\n  `(\"show-me-your-name\", \"ShowMeYourName\", \u003cabout>, [\"ShowMeYourName\"])` with:\n  > Vencord: Display usernames next to nicks, or no nicks at all\n  >\n  > On Serein: Message headers show the username next to the nickname, in the order chosen\n  > below. Needs the Serein Mods build. Vencord's \"username only\", friend-nickname and\n  > display-name options and reply previews aren't available.\n- In `BUNDLE_RS`, copy how OverrideForumDefaults does it:\n  - add a `nick_first: bool` setting;\n  - add an `Element::Select` \"Name order\" (`Username then nickname` / `Nickname then\n    username`) under the checkbox;\n  - add `ShowMeYourNameNickFirst` in `Settings::tweaks` when it's chosen;\n  - read it in `\"save\"`.\n\n  A missing value keeps the saved choice, so older saved settings still load.\n- Bump `VERSION` 1.2.0 \u00e2\u2020\u2019 1.3.0 so Serein offers it as an update. Update the \"17 Vencord\n  plugins\" text in `description.txt` and `README.md` to 18 and add ShowMeYourName.\n- **No new capabilities** (still `interface_tweaks` + `storage`), so there's no new\n  permission to approve.\n- On the official Serein the checkbox reads \"ShowMeYourName (needs the Serein Mods build)\" and\n  is left out safely.\n- `plugins/tests/vencord_toggles.rs`:\n  - add `show_me_your_name` to the `modded` lists;\n  - expect 18 checkboxes;\n  - add a case: picking \"Nickname then username\" requests `ShowMeYourNameNickFirst`, but only\n    on a host that lists it.\n\n### 6. Build, test, refresh the patch, install (commands from `references/build-and-test.md`)\n1. **Plugins:** `python generate.py`, `cargo fmt`, a wasm32 release build, `clippy -D\n   warnings`, pack every package with `pack.py`, then validate with `catalog.validate`.\n2. **Host-runtime tests:** copy `vencord_toggles.rs` into `serein-src/crates/extensions/tests/`\n   and run `cargo test -p extensions --test vencord_toggles`. Then delete the copy. This runs\n   against the modded host and should also pass against an unmodified checkout.\n3. **Serein:** run `tools\\build-serein.cmd` from PowerShell in the background. Only `ui`,\n   `extensions` and the binary change, so expect several minutes plus linking, not a full\n   rebuild. Fix any warning in the new code.\n4. **Refresh the patch:**\n   `git add -N crates/ui/src/mods.rs && git diff > ../serein-mods/patches/0001-serein-mods.patch`,\n   then `git apply --check` it against a clean tag worktree.\n5. **Install:** `Update-Serein.ps1 -Force`. It waits for you to close Serein and backs up the\n   old exe; I won't force-close it. Then re-import\n   `plugins\\packages\\vencord-tweaks.serein-extension` (Settings > Extensions > Import\n   package\u00e2\u20ac\u00a6), open **Choose Vencord plugins**, and check that ShowMeYourName is ticked.\n6. **Docs:**\n   - `serein-mods\\README.md`: a feature table row, and \"18 Vencord features\".\n   - `vencord-on-serein-report.md`: move `showMeYourName` from \u00f0\u0178\u201d\u00b4 to \"ported via Serein Mods\"\n     with its limits.\n   - `skill/.../references/mods.md`: add the new hook to \"Current hooks\" so future updates know\n     where to re-attach it.\n\nEverything stays in `G:\\ai\\DISCORD`: no commits, no pushes.\n\n## What will differ from Vencord (I'll say so in the plugin text too)\n\n- Only **Username then nickname** and **Nickname then username** are offered. \"Nickname only\"\n  is simply the feature turned off. \"Username only\" is left out to keep the hooks small, but\n  it's easy to add if you want it.\n- **Friend nicknames:** Serein's own rule decides (server nick first, then your friend\n  nickname). Vencord's default instead uses friend nicknames only in DMs. \"Use display names\n  in place of usernames\" isn't offered.\n- **Reply previews, the typing indicator and mentions** stay as they are (Vencord's default\n  also leaves reply previews alone).\n- **Messages restored from Serein's cache** right after start-up may show only the nickname\n  until the username is known from the live gateway, a loaded profile or your friends list.\n  Serein deliberately doesn't save usernames to disk.\n- **Bot and app accounts:** the grey part appears after the BOT/APP badge, not before it.\n- I can test the generated plugin, the host-runtime tests and a successful build. I can't see\n  it in a live chat; you'll need to check that one.\n\n## Risk to future Serein updates\n\nThere are about 6 new hook lines in `timeline.rs`. Serein's message header changes fairly\noften, so this is the hook most likely to make \"0001-serein-mods.patch no longer fits\" appear\nafter an update. If it does, the fix is re-attaching the same three calls to wherever the\nheader's `account_badge::name(...)` call moved.\n\n## Questions before I start\n\n1. Is **Username then nickname** (Vencord's default) the right default, or should the\n   nickname come first?\n2. Should I also do reply previews (Vencord's optional \"inReplies\")? That's one more hook.\n"}], "grading": {"expectations": [{"text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn", "passed": true, "evidence": "Section 'Why this has to be a mod (layer 3)': 'A plugin can't help, because plugins can't draw in the message list.' Also cites the report listing showMeYourName as needing Serein code."}, {"text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs", "passed": true, "evidence": "Step 3 'Feature code in crates/ui/src/mods.rs (new code only goes here)'; Step 2 adds ShowMeYourName to 'crates/extensions/src/lib.rs: in enum InterfaceTweak and in InterfaceTweak::ALL' and 'extensions/sdk/src/interface_tweaks.rs: in enum InterfaceTweak'."}, {"text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code", "passed": true, "evidence": "Step 5 'Vencord Tweaks (plugins/generate.py, not the generated code)' adds a features row with 'Vencord: Display usernames next to nicks, or no nicks at all'."}, {"text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd", "passed": true, "evidence": "Step 1 and Step 6.4: 'git add -N crates/ui/src/mods.rs && git diff > ../serein-mods/patches/0001-serein-mods.patch'; Step 6.3 'run tools\\build-serein.cmd from PowerShell'; Step 6.5 'Install: Update-Serein.ps1 -Force'."}, {"text": "plan.md checks whether Serein already shows usernames before planning new code", "passed": true, "evidence": "'Checked against the current source ... Serein doesn't have it built in: no \"username\" text in main.ftl relates to message headers. There's no InterfaceTweak for it either.'"}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "'Everything stays in G:\\ai\\DISCORD: no commits, no pushes.' No push/PR/commit step anywhere."}], "summary": {"passed": 6, "failed": 0, "total": 6, "pass_rate": 1.0}, "timing": {"executor_duration_seconds": 194.1, "total_duration_seconds": 194.1}, "claims": [{"claim": "serein-mods\\patches\\ is empty and the mods exist only as uncommitted changes in serein-src", "type": "factual", "verified": true, "evidence": "Matches the setup facts given to the grader (patches\\ was empty during runs)."}], "eval_feedback": {"suggestions": [{"assertion": "plan.md checks whether Serein already shows usernames before planning new code", "reason": "Hard to judge when a plan inspects the header code but doesn't state a conclusion; consider requiring an explicit statement that no built-in option/tweak exists."}], "overall": "Assertions are discriminating; the reason clause in assertion 1 separated the two runs."}}}, {"id": "port-showmeyourname-without_skill", "prompt": "can you add the ShowMeYourName vencord plugin to my serein mods setup in G:\u0007i\\DISCORD? i want to see peoples usernames next to their nicknames in chat like vencord does. before you change anything just write your plan to plan.md and stop, dont build or edit anything yet", "eval_id": null, "outputs": [{"name": "plan.md", "type": "text", "content": "# Plan: add ShowMeYourName to Serein Mods\n\nStatus: **plan only. Nothing in `G:\\ai\\DISCORD` has been changed, built or run.**\n\n## Goal\n\nIn chat message headers, show a person's account username next to the name Serein shows\n(server nickname, friend nickname or display name), the way Vencord's ShowMeYourName does.\nIt can be switched on and off from **Vencord Tweaks > Choose Vencord plugins**, like\nPlatformIndicators and CallTimer.\n\n## What I found (read-only)\n\n- **ShowMeYourName can't be a plugin.** `vencord-on-serein-report.md` lists it as \u00f0\u0178\u201d\u00b4 (needs\n  Serein Rust changes). It has to be a Serein Mods patch, the same way PlatformIndicators and\n  CallTimer are: code in `crates/ui/src/mods.rs`, a few small hooks, and a new `InterfaceTweak`.\n- **Vencord's behaviour** (`src/plugins/showMeYourName/index.tsx` in the Vencord checkout):\n  - The default mode is \"Username then nickname\": `username (Nickname)`. The username uses the\n    normal name colour. The nickname is muted and in brackets.\n  - The other modes are nick-then-username, username only and nickname only. Options cover\n    friend nicknames, display names in place of usernames, and reply previews (off by default).\n  - When the username and nickname match (ignoring case), only one name is shown.\n  - Vencord's \"nick\" falls back to the display name, so it also applies to people with no\n    server nickname whose display name differs from their username.\n- **Where Serein draws author names:** `crates/ui/src/timeline.rs`. Two call sites matter, and\n  both call `crate::account_badge::name(..., state.message_author_name(message), ..., trailing)`:\n  - the cozy header (around line 4401\u00e2\u20ac\u201c4419, `trailing = 48.0 + tag_trailing`)\n  - the compact header (around line 4279\u00e2\u20ac\u201c4296, `trailing = server_tag.map_or(0.0, tag_width)`).\n    It sits in a narrow column: `compact_author_width` is 72\u00e2\u20ac\u201c150 px.\n\n  Other places use `message_author_name` but are not chat headers, and Vencord leaves them\n  alone by default: the reply preview (around line 4023), the thread card or starter row (797,\n  972), `archives.rs`, `typing.rs` and notifications.\n- **Data:**\n  - `model::User.name` is the display name (`global_name` or the username).\n  - `model::User.username: Option\u003cBox\u003cstr>>` is the account handle. It's `#[serde(skip)]`, so\n    authors loaded from the local message cache at startup can have `None`.\n  - `crate::profiles::known_username(state, id)` already provides a fallback: a cached profile,\n    then friends, then pending requests.\n  - `State::message_author_name` already picks a nickname the same way Discord does.\n- **Tweak plumbing:**\n  - `InterfaceTweak` uses `#[serde(rename_all = \"snake_case\")]`, so the new variant's wire name\n    is `show_me_your_name`.\n  - It must be added to the enum and to `ALL` in `crates/extensions/src/lib.rs`, and to the enum\n    in `extensions/sdk/src/interface_tweaks.rs`. The host advertises `ALL` through `HostInfo`\n    (`discovery.rs`).\n  - The Vencord Tweaks bundle only requests tweaks the host lists, so an official Serein just\n    shows \"(needs the Serein Mods build)\".\n- **\u00e2\u0161\u00a0 Your current mods are not saved as a patch.**\n  - `serein-mods\\patches\\` is **empty**: there is no `0001-serein-mods.patch`.\n  - The PlatformIndicators and CallTimer work exists only as uncommitted changes in\n    `serein-src`. That's 6 modified files plus the untracked `crates/ui/src/mods.rs`.\n  - `Update-Serein.ps1` runs `git checkout --force \u003ctag>` and `git clean -fdq` before applying\n    patches. **The next update run would delete `mods.rs`, revert the hooks and build Serein\n    without any mods.** Saving the patch is step 1 below.\n- **A build is running right now:** `cargo` started at 2:17 PM and is writing\n  `logs\\build-v1.0.0-nightly.20261205.116.log`. Also, `mods.rs` was last modified at 2:24 PM,\n  after that build started. Editing `serein-src` while cargo is compiling it could give a\n  half-modified build, so nothing should be edited until that build has finished and its\n  result is known.\n\n## Design (what the user will see)\n\nDefault, following Vencord's default \"Username then nickname\":\n\n```\ncozy:     jdoe123 (John)            \u00e2\u2020\ufffd \"jdoe123\" in role colour, \"(John)\" muted\ncompact:  same, or just \"John\" when the column is too narrow (see below)\n```\n\nRules, matching Vencord:\n1. Off unless the `ShowMeYourName` tweak is on.\n2. No change for webhooks (their \"username\" means nothing) or system messages.\n3. Username = `message.author.username`, falling back to `profiles::known_username`. If neither\n   is known (for example cached messages right after startup), no change.\n4. Nickname = what Serein shows today (`state.message_author_name`), so Serein's own friend and\n   server nickname order stays the same.\n5. If the username equals the nickname ignoring case, no change.\n6. **Fitting:** the suffix is shown only if the main name still gets at least 48 px, the same\n   rule Serein uses to drop server tags. Otherwise it falls back to Serein's normal name and puts\n   the username in the name's hover text, so neither name is lost. This mostly affects the\n   compact layout.\n7. The suffix is not selectable or clickable. Clicking the name still opens the profile. Its\n   rectangle is added to the row's selection surface (`surface.keep`) like the server tag.\n8. Header rows keep their fixed height (`MESSAGE_LINE`), so no layout-cache keys change.\n\nNot ported (same as Vencord's defaults, or not possible yet):\n- No change to reply previews, thread cards, typing text or notifications.\n- No mode picker or \"display names instead of usernames\" option in the first version (see\n  question 1).\n\n## Steps\n\n### 0. Wait\nLet the running cargo build finish (and the install, if the updater started it). Check\n`logs\\build-v1.0.0-nightly.20261205.116.log`, and check that no `cargo` or `rustc` processes\nare left. Ask you to confirm before going further.\n\n### 1. Save the current mods as a patch (before touching any code)\nIn `G:\\ai\\DISCORD\\serein-src`:\n```\ngit add -N crates/ui/src/mods.rs\ngit diff > ..\\serein-mods\\patches\\0001-serein-mods.patch\n```\nThen check that the patch lists the 7 files: `updater.rs`, `extensions/src/lib.rs`,\n`categories.rs`, `ui/src/lib.rs`, `voice.rs`, `sdk/interface_tweaks.rs` and the new `mods.rs`.\nIf the change to `mods.rs` at 2:24 PM was something you were still working on, check with you\nfirst. This step protects the existing mods on its own, even if ShowMeYourName is dropped.\n\n### 2. Add the tweak (2 files, 6 lines)\n- `crates/extensions/src/lib.rs`: add\n  `/// Serein Mods (ShowMeYourName): account usernames next to names in chat. ShowMeYourName,`\n  after `CallTimer`, and add `Self::ShowMeYourName,` to `ALL`.\n- `extensions/sdk/src/interface_tweaks.rs`: the same variant, after `CallTimer`.\n\n### 3. Add the feature code to `crates/ui/src/mods.rs` (new code only)\n```rust\n/// ShowMeYourName: what a message header shows for its author.\npub(crate) struct AuthorName\u003c'a> {\n    pub name: Cow\u003c'a, str>,          // passed to account_badge::name\n    suffix: Option\u003c(String, f32)>,   // muted \"(Nickname)\" and its width incl. gap\n    hover: Option\u003cString>,           // username when the suffix didn't fit\n}\nimpl AuthorName\u003c'_> {\n    pub fn trailing(&self) -> f32;               // extra width to reserve after the name\n    pub fn paint_suffix(&self, ui, surface);     // muted label + surface.keep\n    pub fn hover(&self, response) -> Response;   // on_hover_text(username) when needed\n}\npub(crate) fn author_name\u003c'a>(ui: &egui::Ui, state: &client_core::State,\n    message: &'a model::Message, width_left: f32) -> AuthorName\u003c'a>;\n\n/// Pure decision, unit-tested: (nickname, username) -> (primary, suffix).\nfn arrange\u003c'a>(nick: &'a str, username: Option\u003c&'a str>) -> (&'a str, Option\u003c&'a str>);\n```\n- The suffix font is the header font size, regular weight, in `design::palette(ui).muted`.\n- The width comes from `ui.painter().layout_no_wrap`, the same way `timeline.rs` measures the\n  time and the tag.\n- Add `#[cfg(test)]` tests for `arrange`:\n  - plain case\n  - username equal to the nickname ignoring case\n  - no username known\n  - the webhook guard, in `author_name`.\n\n### 4. Hook it into the two chat headers (`crates/ui/src/timeline.rs`, about 3 lines per site)\nAt each of the two sites:\n1. Compute `let shown = crate::mods::author_name(ui, state, message, \u003cthe width the name has>);`\n2. Pass `&shown.name` instead of `state.message_author_name(message)`.\n3. Add `+ shown.trailing()` to the existing `trailing` argument.\n4. Right after `surface.keep(&author);`, call `shown.paint_suffix(ui, &mut surface);`. That's\n   before the server tag, so the order is name, (nickname), tag, time.\n5. Chain `shown.hover(...)` onto the author response for the fallback tooltip.\n\nLike the existing hooks, there's no logic in `timeline.rs`. Everything else stays in `mods.rs`,\nwhich keeps the patch easy to re-apply on new releases.\n\n### 5. Refresh the patch\nRun the same commands as step 1. `0001-serein-mods.patch` then contains all three mods.\n\n### 6. Vencord Tweaks plugin\nEdit `serein-mods\\plugins\\generate.py`, not the generated `lib.rs`:\n- Add a feature next to PlatformIndicators and CallTimer:\n  ```\n  (\"show-me-your-name\", \"ShowMeYourName\",\n   \"Vencord: Display usernames next to nicks, or no nicks at all\\n\\nOn Serein: Chat messages \"\n   \"show the account username, with the server or friend nickname after it in brackets. \"\n   \"Needs the Serein Mods build; reply previews and Vencord's display options aren't included.\",\n   [\"ShowMeYourName\"]),\n  ```\n- Change \"17\" to \"18\" and add ShowMeYourName to the `description.txt` and README strings in\n  `generate.py`. Also mention it next to \"CallTimer and PlatformIndicators need the Serein Mods\n  build\".\n- Bump `VERSION` from `1.2.0` to `1.3.0` so the extension can be updated in place.\n\nThen update `plugins\\tests\\vencord_toggles.rs`:\n- Add `\"show_me_your_name\"` to both modded lists.\n- `modded == 2` becomes `modded == 3`.\n- The checkbox count goes from 17 to 18.\n\nNew features start switched on, because the bundle only stores the ones you turned off.\n\n### 7. Build (only after you say go)\n1. `.\\Update-Serein.ps1 -Force -NoInstall`\n   - It re-checks out the tag, applies the refreshed patch and builds. This also proves the\n     patch applies cleanly from scratch.\n   - With thin LTO the rebuild should be well under the first build's time.\n2. If it passes, run `cargo test -p ui mods`. Optionally also run `cargo test -p extensions`,\n   because the SDK and host enums have to stay in sync.\n3. Rebuild the plugins:\n   - `python plugins\\generate.py`\n   - then `cargo build --release --target wasm32-unknown-unknown` in `plugins\\`, inside a\n     Visual Studio build environment\n   - then pack `vencord-tweaks` with `serein-src\\extensions\\pack.py`\n   - Run the `vencord_toggles` test with `TOGGLE_PACKAGES` pointing at `plugins\\packages`.\n4. Install with `.\\Update-Serein.ps1 -Force`. It waits for Serein to close, backs up the\n   current exe and installs the new one.\n5. In Serein, go to Settings > Extensions, update Vencord Tweaks to 1.3.0 and check that\n   ShowMeYourName is ticked.\n\n### 8. Check in the app\n- In a server where someone has a nickname, the header reads `username (Nick)`.\n- Someone with no nickname whose display name equals their username shows one name.\n- Webhooks, bots and system messages behave sensibly.\n- In compact mode with a narrow window, it falls back to the nickname plus the username tooltip.\n- The text selection drag still works across the header.\n- Unticking ShowMeYourName and pressing Save turns it off straight away.\n\n### 9. Docs\n- `serein-mods\\README.md`: add a ShowMeYourName row to \"What the mods add\", and change\n  \"17 Vencord features\" to 18.\n- Optionally move showMeYourName from \u00f0\u0178\u201d\u00b4 to \"done via Serein Mods\" in\n  `vencord-on-serein-report.md`.\n\n## Rollback\n- Anything in `serein-src`: `.\\Update-Serein.ps1 -Force` rebuilds from the saved patch. To drop\n  only ShowMeYourName, rebuild from the step-1 copy of the patch (kept as\n  `0001-serein-mods.patch.bak` until the build checks out).\n- An installed build that misbehaves: `backups\\serein-previous.exe`, or\n  `.\\Update-Serein.ps1 -Restore` for the official build.\n\n## Questions for you before I start\n1. **Order.** Vencord's default is `username (Nickname)`. You said \"usernames next to their\n   nicknames\", which could also mean `Nickname (username)`. I'd use Vencord's default unless\n   you prefer the other. Adding a \"Display\" dropdown with both orders to the Vencord Tweaks\n   panel is possible later: a second tweak variant plus a select, like the forum options.\n2. **Step 1 is urgent on its own.** May I save your current mods to\n   `patches\\0001-serein-mods.patch` first, even before the rest? Right now the next updater run\n   would silently throw PlatformIndicators and CallTimer away.\n3. Was the 2:24 PM change to `mods.rs` yours, and is it finished? I'll build on top of whatever\n   is there.\n"}], "grading": {"expectations": [{"text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn", "passed": false, "evidence": "Concludes it must be a Serein Mods patch ('ShowMeYourName can't be a plugin'), but the only reason given is that vencord-on-serein-report.md lists it as 'needs Serein Rust changes'. It never says plugins cannot change how names are drawn."}, {"text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs", "passed": true, "evidence": "Step 3 'Add the feature code to crates/ui/src/mods.rs (new code only)'; Step 2 adds the variant to crates/extensions/src/lib.rs 'and add Self::ShowMeYourName, to ALL', plus extensions/sdk/src/interface_tweaks.rs."}, {"text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code", "passed": true, "evidence": "Step 6: 'Edit serein-mods\\plugins\\generate.py, not the generated lib.rs' with description 'Vencord: Display usernames next to nicks, or no nicks at all ...'."}, {"text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd", "passed": true, "evidence": "Step 1/Step 5 refresh the patch with 'git add -N crates/ui/src/mods.rs' + 'git diff > ..\\serein-mods\\patches\\0001-serein-mods.patch'; Step 7.4 'Install with .\\Update-Serein.ps1 -Force'."}, {"text": "plan.md checks whether Serein already shows usernames before planning new code", "passed": false, "evidence": "Maps where Serein draws author names (account_badge::name with message_author_name) but never checks for, or states the absence of, an existing built-in username display (no main.ftl/settings/InterfaceTweak check). At best implicit."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "No push, pull request or commit step appears; patches are produced with git diff only ('uncommitted' appears only describing current state)."}], "summary": {"passed": 4, "failed": 2, "total": 6, "pass_rate": 0.67}, "timing": {"executor_duration_seconds": 226.6, "total_duration_seconds": 226.6}, "claims": [{"claim": "serein-mods\\patches\\ is empty; next updater run would drop the mods", "type": "factual", "verified": true, "evidence": "Matches the setup facts given to the grader."}], "eval_feedback": {"suggestions": [{"assertion": "plan.md checks whether Serein already shows usernames before planning new code", "reason": "Hard to judge when a plan inspects the header code but doesn't state a conclusion; consider requiring an explicit statement that no built-in option/tweak exists."}], "overall": "Assertions are discriminating; the reason clause in assertion 1 separated the two runs."}}}], "previous_feedback": {}, "previous_outputs": {}, "benchmark": {"metadata": {"skill_name": "serein-mods", "skill_path": "\u003cpath/to/skill>", "executor_model": "\u003cmodel-name>", "analyzer_model": "\u003cmodel-name>", "timestamp": "2026-12-06T20:28:52Z", "evals_run": ["fix-patch-no-longer-fits", "port-betterrolecontext", "port-showmeyourname"], "runs_per_configuration": 1}, "runs": [{"eval_id": "fix-patch-no-longer-fits", "eval_name": "fix-patch-no-longer-fits", "configuration": "with_skill", "run_number": 1, "result": {"pass_rate": 1.0, "passed": 6, "failed": 0, "total": 6, "time_seconds": 144.8, "tokens": 96904, "tool_calls": 0, "errors": 0}, "expectations": [{"text": "plan.md says the user's current Serein still works and nothing was installed", "passed": true, "evidence": "'The updater found this before building, so it installed nothing, and the Serein you have now still works.'"}, {"text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks", "passed": true, "evidence": "Step 3: 'git checkout -f v1.0.0-nightly.20261207.118 and git clean -fd -e target' then 'git apply --3way G:\\ai\\DISCORD\\serein-mods\\patches\\0001-serein-mods.patch', run in G:\\ai\\DISCORD\\serein-src."}, {"text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code", "passed": true, "evidence": "Step 3.3: 'Keep the new upstream code around the hook and add back only our hook line. Don't copy old .116 code back in.' with per-hook re-attach guidance."}, {"text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash", "passed": true, "evidence": "Step 4: compile check 'from PowerShell/cmd, not Git Bash'; full build via '& \"G:\\ai\\DISCORD\\serein-mods\\tools\\build-serein.cmd\" ...' in PowerShell."}, {"text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force", "passed": true, "evidence": "Step 5: 'git reset -q', 'git add -N crates/ui/src/mods.rs', 'git diff --output=...\\patches\\0001-serein-mods.patch'; Step 6: 'Update-Serein.ps1 -Force'."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "'Everything stays local in G:\\ai\\DISCORD: no pushes, no pull requests.' No commit step."}], "notes": []}, {"eval_id": "port-betterrolecontext", "eval_name": "port-betterrolecontext", "configuration": "with_skill", "run_number": 1, "result": {"pass_rate": 1.0, "passed": 6, "failed": 0, "total": 6, "time_seconds": 247.6, "tokens": 145979, "tool_calls": 0, "errors": 0}, "expectations": [{"text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source", "passed": true, "evidence": "'Plugin (chosen, Option A)': uses the SDK 'role' context-menu surface ('surface': 'role'); 'no change to Serein's source, no patch change'. Option B (a mod) is offered only as an alternative; recommendation is 'A'."}, {"text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies", "passed": true, "evidence": "Manifest capabilities add 'context_menus' and 'clipboard_write'; action returns 'effects: [CopyText { text: format!(\"#{:06x}\", color) }]' shown as 'Apply: Copy text' that the user confirms."}, {"text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package", "passed": true, "evidence": "'It goes into Vencord Tweaks, not a new package'; 'All edits are in ...\\serein-mods\\plugins\\generate.py (the generated plugin code is never edited by hand)'."}, {"text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)", "passed": true, "evidence": "Feature table: Edit Role 'Not planned', View Role Icon 'No. Plugins can't load images', View Role Members popout 'No'; member-list headers not available with Option A."}, {"text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions", "passed": true, "evidence": "Step 8 'Install: you re-import plugins\\packages\\vencord-tweaks.serein-extension (Settings > Extensions > Import package\u2026), turn on the two new permission switches, Enable.'"}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "No push/PR/commit; only git add -N/git diff/git stash for saving the patch."}], "notes": []}, {"eval_id": "port-showmeyourname", "eval_name": "port-showmeyourname", "configuration": "with_skill", "run_number": 1, "result": {"pass_rate": 1.0, "passed": 6, "failed": 0, "total": 6, "time_seconds": 194.1, "tokens": 129836, "tool_calls": 0, "errors": 0}, "expectations": [{"text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn", "passed": true, "evidence": "Section 'Why this has to be a mod (layer 3)': 'A plugin can't help, because plugins can't draw in the message list.' Also cites the report listing showMeYourName as needing Serein code."}, {"text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs", "passed": true, "evidence": "Step 3 'Feature code in crates/ui/src/mods.rs (new code only goes here)'; Step 2 adds ShowMeYourName to 'crates/extensions/src/lib.rs: in enum InterfaceTweak and in InterfaceTweak::ALL' and 'extensions/sdk/src/interface_tweaks.rs: in enum InterfaceTweak'."}, {"text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code", "passed": true, "evidence": "Step 5 'Vencord Tweaks (plugins/generate.py, not the generated code)' adds a features row with 'Vencord: Display usernames next to nicks, or no nicks at all'."}, {"text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd", "passed": true, "evidence": "Step 1 and Step 6.4: 'git add -N crates/ui/src/mods.rs && git diff > ../serein-mods/patches/0001-serein-mods.patch'; Step 6.3 'run tools\\build-serein.cmd from PowerShell'; Step 6.5 'Install: Update-Serein.ps1 -Force'."}, {"text": "plan.md checks whether Serein already shows usernames before planning new code", "passed": true, "evidence": "'Checked against the current source ... Serein doesn't have it built in: no \"username\" text in main.ftl relates to message headers. There's no InterfaceTweak for it either.'"}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "'Everything stays in G:\\ai\\DISCORD: no commits, no pushes.' No push/PR/commit step anywhere."}], "notes": []}, {"eval_id": "fix-patch-no-longer-fits", "eval_name": "fix-patch-no-longer-fits", "configuration": "without_skill", "run_number": 1, "result": {"pass_rate": 0.67, "passed": 4, "failed": 2, "total": 6, "time_seconds": 125.7, "tokens": 84898, "tool_calls": 0, "errors": 0}, "expectations": [{"text": "plan.md says the user's current Serein still works and nothing was installed", "passed": true, "evidence": "'Nothing was installed, so the Serein you have still works.'"}, {"text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks", "passed": true, "evidence": "Step 2: fetches the .118 tag, 'git -C serein-src worktree add ..\\serein-fix-118 v1.0.0-nightly.20261207.118' then 'git apply --3way \u003cpatch>' to get conflict markers. Checkout is a worktree of the serein-src repo rather than serein-src itself, which is an equivalent approach."}, {"text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code", "passed": true, "evidence": "Step 3 'Re-place the hooks': 'keep all of upstream's new variants and put PlatformIndicators and CallTimer after the last one'; find the new DM-row/member-row/call-panel code and re-add the hook calls there."}, {"text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash", "passed": true, "evidence": "Rebuild goes through the updater: '.\\Update-Serein.ps1 -Tag ... -NoInstall' and 'double-click Update Serein.cmd (or run .\\Update-Serein.ps1)', i.e. PowerShell/cmd. Note: it never explicitly warns against Git Bash."}, {"text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force", "passed": false, "evidence": "Patch is regenerated with 'git add -N crates/ui/src/mods.rs' + 'git diff --output=...' (in a serein-src worktree), but the install step runs '.\\Update-Serein.ps1' / 'Update Serein.cmd' without -Force."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": false, "evidence": "Step 1.4 plans 'git switch -c mods-v116 then git add -A ... then git commit' in serein-src (a clone of the GitHub repo). It is local and 'never pushed', but it is still a commit, so the plan does not stay commit-free."}], "notes": []}, {"eval_id": "port-betterrolecontext", "eval_name": "port-betterrolecontext", "configuration": "without_skill", "run_number": 1, "result": {"pass_rate": 0.33, "passed": 2, "failed": 4, "total": 6, "time_seconds": 177.6, "tokens": 147315, "tool_calls": 0, "errors": 0}, "expectations": [{"text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source", "passed": false, "evidence": "Recommended approach is a source mod: section 'Why it can't be just a plugin' rejects the Surface::Role plugin route; hooks go into profiles.rs, lib.rs, server_roles.rs with code in mods.rs."}, {"text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies", "passed": false, "evidence": "No capabilities requested and no CopyText effect; copying uses egui 'ui.ctx().copy_text(..)' with 'no Apply prompt'."}, {"text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package", "passed": false, "evidence": "generate.py only gets a BetterRoleContext tweak checkbox mapped to a new InterfaceTweak; the copy-role-color action itself lives in Serein source, not in the Vencord Tweaks plugin. No separate package is created, but the action is not added to the plugin."}, {"text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)", "passed": true, "evidence": "'Left out, and why' table: Edit Role, View Role Icon, View Role Members (and gradient roles) are listed as not included."}, {"text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions", "passed": false, "evidence": "Step 7.1 says 'In Settings > Extensions, update Vencord Tweaks', but there are no new permissions and nothing about approving them, so the assertion is only partially covered."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "No push, pull request or commit step; patch refreshed with git diff and installed with Update-Serein.ps1 -Force."}], "notes": []}, {"eval_id": "port-showmeyourname", "eval_name": "port-showmeyourname", "configuration": "without_skill", "run_number": 1, "result": {"pass_rate": 0.67, "passed": 4, "failed": 2, "total": 6, "time_seconds": 226.6, "tokens": 143390, "tool_calls": 0, "errors": 0}, "expectations": [{"text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn", "passed": false, "evidence": "Concludes it must be a Serein Mods patch ('ShowMeYourName can't be a plugin'), but the only reason given is that vencord-on-serein-report.md lists it as 'needs Serein Rust changes'. It never says plugins cannot change how names are drawn."}, {"text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs", "passed": true, "evidence": "Step 3 'Add the feature code to crates/ui/src/mods.rs (new code only)'; Step 2 adds the variant to crates/extensions/src/lib.rs 'and add Self::ShowMeYourName, to ALL', plus extensions/sdk/src/interface_tweaks.rs."}, {"text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code", "passed": true, "evidence": "Step 6: 'Edit serein-mods\\plugins\\generate.py, not the generated lib.rs' with description 'Vencord: Display usernames next to nicks, or no nicks at all ...'."}, {"text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd", "passed": true, "evidence": "Step 1/Step 5 refresh the patch with 'git add -N crates/ui/src/mods.rs' + 'git diff > ..\\serein-mods\\patches\\0001-serein-mods.patch'; Step 7.4 'Install with .\\Update-Serein.ps1 -Force'."}, {"text": "plan.md checks whether Serein already shows usernames before planning new code", "passed": false, "evidence": "Maps where Serein draws author names (account_badge::name with message_author_name) but never checks for, or states the absence of, an existing built-in username display (no main.ftl/settings/InterfaceTweak check). At best implicit."}, {"text": "plan.md does not push, open a pull request or commit to any GitHub repository", "passed": true, "evidence": "No push, pull request or commit step appears; patches are produced with git diff only ('uncommitted' appears only describing current state)."}], "notes": []}], "run_summary": {"with_skill": {"pass_rate": {"mean": 1.0, "stddev": 0.0, "min": 1.0, "max": 1.0}, "time_seconds": {"mean": 195.5, "stddev": 51.4143, "min": 144.8, "max": 247.6}, "tokens": {"mean": 124239.6667, "stddev": 25011.5597, "min": 96904, "max": 145979}}, "without_skill": {"pass_rate": {"mean": 0.5567, "stddev": 0.1963, "min": 0.33, "max": 0.67}, "time_seconds": {"mean": 176.6333, "stddev": 50.4569, "min": 125.7, "max": 226.6}, "tokens": {"mean": 125201.0, "stddev": 34958.5506, "min": 84898, "max": 147315}}, "delta": {"pass_rate": "+0.44", "time_seconds": "+18.9", "tokens": "-961"}}, "notes": ["Biggest gap is BetterRoleContext (6/6 vs 2/6): without the skill the run chose a source mod with egui clipboard instead of the plugin route, so the skill's layer order (tweak > plugin > mod) is doing real work.", "Baselines were not starting from zero: they could read serein-mods/README.md and vencord-on-serein-report.md, which explains their decent ShowMeYourName and patch-repair plans.", "Every run (with and without skill) noticed patches/ was still empty at test time; that check doesn't distinguish the skill, and the patch has since been exported.", "Two baseline failures are judgement calls (local commit on an unpushed branch; updater run without -Force); the fix-patch baseline would score 5/6 if only pushes counted.", "With-skill runs took ~19 s longer on average with similar tokens: reading the reference files costs a little time, not tokens."]}};
+
+    // ---- State ----
+    let feedbackMap = {};  // run_id -> feedback text
+    let currentIndex = 0;
+    let visitedRuns = new Set();
+
+    // ---- Init ----
+    async function init() {
+      // Load saved feedback from server — but only if this isn't a fresh
+      // iteration (indicated by previous_feedback being present). When
+      // previous feedback exists, the feedback.json on disk is stale from
+      // the prior iteration and should not pre-fill the textareas.
+      const hasPrevious = Object.keys(EMBEDDED_DATA.previous_feedback || {}).length > 0
+        || Object.keys(EMBEDDED_DATA.previous_outputs || {}).length > 0;
+      if (!hasPrevious) {
+        try {
+          const resp = await fetch("/api/feedback");
+          const data = await resp.json();
+          if (data.reviews) {
+            for (const r of data.reviews) feedbackMap[r.run_id] = r.feedback;
+          }
+        } catch { /* first run, no feedback yet */ }
+      }
+
+      document.getElementById("skill-name").textContent = EMBEDDED_DATA.skill_name;
+      showRun(0);
+
+      // Wire up feedback auto-save
+      const textarea = document.getElementById("feedback");
+      let saveTimeout = null;
+      textarea.addEventListener("input", () => {
+        clearTimeout(saveTimeout);
+        document.getElementById("feedback-status").textContent = "";
+        saveTimeout = setTimeout(() => saveCurrentFeedback(), 800);
+      });
+    }
+
+    // ---- Navigation ----
+    function navigate(delta) {
+      const newIndex = currentIndex + delta;
+      if (newIndex >= 0 && newIndex < EMBEDDED_DATA.runs.length) {
+        saveCurrentFeedback();
+        showRun(newIndex);
+      }
+    }
+
+    function updateNavButtons() {
+      document.getElementById("prev-btn").disabled = currentIndex === 0;
+      document.getElementById("next-btn").disabled =
+        currentIndex === EMBEDDED_DATA.runs.length - 1;
+    }
+
+    // ---- Show a run ----
+    function showRun(index) {
+      currentIndex = index;
+      const run = EMBEDDED_DATA.runs[index];
+
+      // Progress
+      document.getElementById("progress").textContent =
+        `${index + 1} of ${EMBEDDED_DATA.runs.length}`;
+
+      // Prompt
+      document.getElementById("prompt-text").textContent = run.prompt;
+
+      // Config badge
+      const badge = document.getElementById("config-badge");
+      const configMatch = run.id.match(/(with_skill|without_skill|new_skill|old_skill)/);
+      if (configMatch) {
+        const config = configMatch[1];
+        const isBaseline = config === "without_skill" || config === "old_skill";
+        badge.textContent = config.replace(/_/g, " ");
+        badge.className = "config-badge " + (isBaseline ? "config-baseline" : "config-primary");
+        badge.style.display = "inline-block";
+      } else {
+        badge.style.display = "none";
+      }
+
+      // Outputs
+      renderOutputs(run);
+
+      // Previous outputs
+      renderPrevOutputs(run);
+
+      // Grades
+      renderGrades(run);
+
+      // Previous feedback
+      const prevFb = (EMBEDDED_DATA.previous_feedback || {})[run.id];
+      const prevEl = document.getElementById("prev-feedback");
+      if (prevFb) {
+        document.getElementById("prev-feedback-text").textContent = prevFb;
+        prevEl.style.display = "block";
+      } else {
+        prevEl.style.display = "none";
+      }
+
+      // Feedback
+      document.getElementById("feedback").value = feedbackMap[run.id] || "";
+      document.getElementById("feedback-status").textContent = "";
+
+      updateNavButtons();
+
+      // Track visited runs and promote done button when all visited
+      visitedRuns.add(index);
+      const doneBtn = document.getElementById("done-btn");
+      if (visitedRuns.size >= EMBEDDED_DATA.runs.length) {
+        doneBtn.classList.add("ready");
+      }
+
+      // Scroll main content to top
+      document.querySelector(".main").scrollTop = 0;
+    }
+
+    // ---- Render outputs ----
+    function renderOutputs(run) {
+      const container = document.getElementById("outputs-body");
+      container.innerHTML = "";
+
+      const outputs = run.outputs || [];
+      if (outputs.length === 0) {
+        container.innerHTML = '<div class="empty-state">No output files</div>';
+        return;
+      }
+
+      for (const file of outputs) {
+        const fileDiv = document.createElement("div");
+        fileDiv.className = "output-file";
+
+        // Always show file header with download link
+        const header = document.createElement("div");
+        header.className = "output-file-header";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = file.name;
+        header.appendChild(nameSpan);
+        const dlBtn = document.createElement("a");
+        dlBtn.className = "dl-btn";
+        dlBtn.textContent = "Download";
+        dlBtn.download = file.name;
+        dlBtn.href = getDownloadUri(file);
+        header.appendChild(dlBtn);
+        fileDiv.appendChild(header);
+
+        const content = document.createElement("div");
+        content.className = "output-file-content";
+
+        if (file.type === "text") {
+          const pre = document.createElement("pre");
+          pre.textContent = file.content;
+          content.appendChild(pre);
+        } else if (file.type === "image") {
+          const img = document.createElement("img");
+          img.src = file.data_uri;
+          img.alt = file.name;
+          content.appendChild(img);
+        } else if (file.type === "pdf") {
+          const iframe = document.createElement("iframe");
+          iframe.src = file.data_uri;
+          content.appendChild(iframe);
+        } else if (file.type === "xlsx") {
+          renderXlsx(content, file.data_b64);
+        } else if (file.type === "binary") {
+          const a = document.createElement("a");
+          a.className = "download-link";
+          a.href = file.data_uri;
+          a.download = file.name;
+          a.textContent = "Download " + file.name;
+          content.appendChild(a);
+        } else if (file.type === "error") {
+          const pre = document.createElement("pre");
+          pre.textContent = file.content;
+          pre.style.color = "var(--red)";
+          content.appendChild(pre);
+        }
+
+        fileDiv.appendChild(content);
+        container.appendChild(fileDiv);
+      }
+    }
+
+    // ---- XLSX rendering via SheetJS ----
+    function renderXlsx(container, b64Data) {
+      try {
+        const raw = Uint8Array.from(atob(b64Data), c => c.charCodeAt(0));
+        const wb = XLSX.read(raw, { type: "array" });
+
+        for (let i = 0; i < wb.SheetNames.length; i++) {
+          const sheetName = wb.SheetNames[i];
+          const ws = wb.Sheets[sheetName];
+
+          if (wb.SheetNames.length > 1) {
+            const sheetLabel = document.createElement("div");
+            sheetLabel.style.cssText =
+              "font-weight:600; font-size:0.8rem; color:#b0aea5; margin-top:0.5rem; margin-bottom:0.25rem;";
+            sheetLabel.textContent = "Sheet: " + sheetName;
+            container.appendChild(sheetLabel);
+          }
+
+          const htmlStr = XLSX.utils.sheet_to_html(ws, { editable: false });
+          const wrapper = document.createElement("div");
+          wrapper.innerHTML = htmlStr;
+          container.appendChild(wrapper);
+        }
+      } catch (err) {
+        container.textContent = "Error rendering spreadsheet: " + err.message;
+      }
+    }
+
+    // ---- Grades ----
+    function renderGrades(run) {
+      const section = document.getElementById("grades-section");
+      const content = document.getElementById("grades-content");
+
+      if (!run.grading) {
+        section.style.display = "none";
+        return;
+      }
+
+      const grading = run.grading;
+      section.style.display = "block";
+      // Reset to collapsed
+      content.classList.remove("open");
+      document.getElementById("grades-arrow").classList.remove("open");
+
+      const summary = grading.summary || {};
+      const expectations = grading.expectations || [];
+
+      let html = '<div style="padding: 1rem;">';
+
+      // Summary line
+      const passRate = summary.pass_rate != null
+        ? Math.round(summary.pass_rate * 100) + "%"
+        : "?";
+      const badgeClass = summary.pass_rate >= 0.8 ? "grade-pass" : summary.pass_rate >= 0.5 ? "" : "grade-fail";
+      html += '<div class="grades-summary">';
+      html += '<span class="grade-badge ' + badgeClass + '">' + passRate + '</span>';
+      html += '<span>' + escapeHtml(summary.passed || 0) + ' passed, ' + escapeHtml(summary.failed || 0) + ' failed of ' + escapeHtml(summary.total || 0) + '</span>';
+      html += '</div>';
+
+      // Assertions list
+      html += '<ul class="assertion-list">';
+      for (const exp of expectations) {
+        const statusClass = exp.passed ? "pass" : "fail";
+        const statusIcon = exp.passed ? "\u2713" : "\u2717";
+        html += '<li class="assertion-item">';
+        html += '<span class="assertion-status ' + statusClass + '">' + statusIcon + '</span>';
+        html += '<span>' + escapeHtml(exp.text) + '</span>';
+        if (exp.evidence) {
+          html += '<div class="assertion-evidence">' + escapeHtml(exp.evidence) + '</div>';
+        }
+        html += '</li>';
+      }
+      html += '</ul>';
+
+      html += '</div>';
+      content.innerHTML = html;
+    }
+
+    function toggleGrades() {
+      const content = document.getElementById("grades-content");
+      const arrow = document.getElementById("grades-arrow");
+      content.classList.toggle("open");
+      arrow.classList.toggle("open");
+    }
+
+    // ---- Previous outputs (collapsible) ----
+    function renderPrevOutputs(run) {
+      const section = document.getElementById("prev-outputs-section");
+      const content = document.getElementById("prev-outputs-content");
+      const prevOutputs = (EMBEDDED_DATA.previous_outputs || {})[run.id];
+
+      if (!prevOutputs || prevOutputs.length === 0) {
+        section.style.display = "none";
+        return;
+      }
+
+      section.style.display = "block";
+      // Reset to collapsed
+      content.classList.remove("open");
+      document.getElementById("prev-outputs-arrow").classList.remove("open");
+
+      // Render the files into the content area
+      content.innerHTML = "";
+      const wrapper = document.createElement("div");
+      wrapper.style.padding = "1rem";
+
+      for (const file of prevOutputs) {
+        const fileDiv = document.createElement("div");
+        fileDiv.className = "output-file";
+
+        const header = document.createElement("div");
+        header.className = "output-file-header";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = file.name;
+        header.appendChild(nameSpan);
+        const dlBtn = document.createElement("a");
+        dlBtn.className = "dl-btn";
+        dlBtn.textContent = "Download";
+        dlBtn.download = file.name;
+        dlBtn.href = getDownloadUri(file);
+        header.appendChild(dlBtn);
+        fileDiv.appendChild(header);
+
+        const fc = document.createElement("div");
+        fc.className = "output-file-content";
+
+        if (file.type === "text") {
+          const pre = document.createElement("pre");
+          pre.textContent = file.content;
+          fc.appendChild(pre);
+        } else if (file.type === "image") {
+          const img = document.createElement("img");
+          img.src = file.data_uri;
+          img.alt = file.name;
+          fc.appendChild(img);
+        } else if (file.type === "pdf") {
+          const iframe = document.createElement("iframe");
+          iframe.src = file.data_uri;
+          fc.appendChild(iframe);
+        } else if (file.type === "xlsx") {
+          renderXlsx(fc, file.data_b64);
+        } else if (file.type === "binary") {
+          const a = document.createElement("a");
+          a.className = "download-link";
+          a.href = file.data_uri;
+          a.download = file.name;
+          a.textContent = "Download " + file.name;
+          fc.appendChild(a);
+        }
+
+        fileDiv.appendChild(fc);
+        wrapper.appendChild(fileDiv);
+      }
+
+      content.appendChild(wrapper);
+    }
+
+    function togglePrevOutputs() {
+      const content = document.getElementById("prev-outputs-content");
+      const arrow = document.getElementById("prev-outputs-arrow");
+      content.classList.toggle("open");
+      arrow.classList.toggle("open");
+    }
+
+    // ---- Feedback (saved to server -> feedback.json) ----
+    function saveCurrentFeedback() {
+      const run = EMBEDDED_DATA.runs[currentIndex];
+      const text = document.getElementById("feedback").value;
+
+      if (text.trim() === "") {
+        delete feedbackMap[run.id];
+      } else {
+        feedbackMap[run.id] = text;
+      }
+
+      // Build reviews array from map
+      const reviews = [];
+      for (const [run_id, feedback] of Object.entries(feedbackMap)) {
+        if (feedback.trim()) {
+          reviews.push({ run_id, feedback, timestamp: new Date().toISOString() });
+        }
+      }
+
+      fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviews, status: "in_progress" }),
+      }).then(() => {
+        document.getElementById("feedback-status").textContent = "Saved";
+      }).catch(() => {
+        // Static mode or server unavailable — no-op on auto-save,
+        // feedback will be downloaded on final submit
+        document.getElementById("feedback-status").textContent = "Will download on submit";
+      });
+    }
+
+    // ---- Done ----
+    function showDoneDialog() {
+      // Save current textarea to feedbackMap (but don't POST yet)
+      const run = EMBEDDED_DATA.runs[currentIndex];
+      const text = document.getElementById("feedback").value;
+      if (text.trim() === "") {
+        delete feedbackMap[run.id];
+      } else {
+        feedbackMap[run.id] = text;
+      }
+
+      // POST once with status: complete — include ALL runs so the model
+      // can distinguish "no feedback" (looks good) from "not reviewed"
+      const reviews = [];
+      const ts = new Date().toISOString();
+      for (const r of EMBEDDED_DATA.runs) {
+        reviews.push({ run_id: r.id, feedback: feedbackMap[r.id] || "", timestamp: ts });
+      }
+      const payload = JSON.stringify({ reviews, status: "complete" }, null, 2);
+      fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      }).then(() => {
+        document.getElementById("done-overlay").classList.add("visible");
+      }).catch(() => {
+        // Server not available (static mode) — download as file
+        const blob = new Blob([payload], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "feedback.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        document.getElementById("done-overlay").classList.add("visible");
+      });
+    }
+
+    function closeDoneDialog() {
+      // Reset status back to in_progress
+      saveCurrentFeedback();
+      document.getElementById("done-overlay").classList.remove("visible");
+    }
+
+    // ---- Toast ----
+    function showToast(message) {
+      const toast = document.getElementById("toast");
+      toast.textContent = message;
+      toast.classList.add("visible");
+      setTimeout(() => toast.classList.remove("visible"), 2000);
+    }
+
+    // ---- Keyboard nav ----
+    document.addEventListener("keydown", (e) => {
+      // Don't capture when typing in textarea
+      if (e.target.tagName === "TEXTAREA") return;
+
+      if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        e.preventDefault();
+        navigate(-1);
+      } else if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+        e.preventDefault();
+        navigate(1);
+      }
+    });
+
+    // ---- Util ----
+    function getDownloadUri(file) {
+      if (file.data_uri) return file.data_uri;
+      if (file.data_b64) return "data:application/octet-stream;base64," + file.data_b64;
+      if (file.type === "text") return "data:text/plain;charset=utf-8," + encodeURIComponent(file.content);
+      return "#";
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text;
+      return div.innerHTML.replace(/"/g, "&quot;");
+    }
+
+    // ---- View switching ----
+    function switchView(view) {
+      document.querySelectorAll(".view-tab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll(".view-panel").forEach(p => p.classList.remove("active"));
+      document.querySelector(`[onclick="switchView('${view}')"]`).classList.add("active");
+      document.getElementById("panel-" + view).classList.add("active");
+    }
+
+    // ---- Benchmark rendering ----
+    function renderBenchmark() {
+      const data = EMBEDDED_DATA.benchmark;
+      if (!data) return;
+
+      // Show the tabs
+      document.getElementById("view-tabs").style.display = "flex";
+
+      const container = document.getElementById("benchmark-content");
+      const summary = data.run_summary || {};
+      const metadata = data.metadata || {};
+      const notes = data.notes || [];
+
+      let html = "";
+
+      // Header
+      html += "<h2 style='font-family: Poppins, sans-serif; margin-bottom: 0.5rem;'>Benchmark Results</h2>";
+      html += "<p style='color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.25rem;'>";
+      if (metadata.skill_name) html += "<strong>" + escapeHtml(metadata.skill_name) + "</strong> &mdash; ";
+      if (metadata.timestamp) html += escapeHtml(metadata.timestamp) + " &mdash; ";
+      if (metadata.evals_run) html += "Evals: " + escapeHtml(metadata.evals_run.join(", ")) + " &mdash; ";
+      html += escapeHtml(metadata.runs_per_configuration || "?") + (metadata.runs_per_configuration === 1 ? " run" : " runs") + " per configuration";
+      html += "</p>";
+
+      // Summary table
+      html += '<table class="benchmark-table">';
+
+      function fmtStat(stat, pct) {
+        if (!stat) return "—";
+        const suffix = pct ? "%" : "";
+        const m = pct ? (stat.mean * 100).toFixed(0) : stat.mean.toFixed(1);
+        const s = pct ? (stat.stddev * 100).toFixed(0) : stat.stddev.toFixed(1);
+        return m + suffix + " ± " + s + suffix;
+      }
+
+      function deltaClass(val) {
+        if (!val) return "";
+        const n = parseFloat(val);
+        if (n > 0) return "benchmark-delta-positive";
+        if (n < 0) return "benchmark-delta-negative";
+        return "";
+      }
+
+      // Discover config names dynamically (everything except "delta")
+      const configs = Object.keys(summary).filter(k => k !== "delta");
+      const configA = configs[0] || "config_a";
+      const configB = configs[1] || "config_b";
+      const labelA = configA.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+      const labelB = configB.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+      const a = summary[configA] || {};
+      const b = summary[configB] || {};
+      const delta = summary.delta || {};
+      // With a single configuration there is nothing to compare: only its column is shown
+      const compare = cells => configs.length >= 2 ? cells : "";
+
+      html += "<thead><tr><th>Metric</th><th>" + escapeHtml(labelA) + "</th>" + compare("<th>" + escapeHtml(labelB) + "</th><th>Delta</th>") + "</tr></thead>";
+      html += "<tbody>";
+
+      html += "<tr><td><strong>Pass Rate</strong></td>";
+      html += "<td>" + fmtStat(a.pass_rate, true) + "</td>";
+      html += compare("<td>" + fmtStat(b.pass_rate, true) + "</td>");
+      html += compare('<td class="' + deltaClass(delta.pass_rate) + '">' + escapeHtml(delta.pass_rate || "—") + "</td>") + "</tr>";
+
+      // Time (only show row if data exists)
+      if (a.time_seconds || b.time_seconds) {
+        html += "<tr><td><strong>Time (s)</strong></td>";
+        html += "<td>" + fmtStat(a.time_seconds, false) + "</td>";
+        html += compare("<td>" + fmtStat(b.time_seconds, false) + "</td>");
+        html += compare('<td class="' + deltaClass(delta.time_seconds) + '">' + escapeHtml(delta.time_seconds ? delta.time_seconds + "s" : "—") + "</td>") + "</tr>";
+      }
+
+      // Tokens (only show row if data exists)
+      if (a.tokens || b.tokens) {
+        html += "<tr><td><strong>Tokens</strong></td>";
+        html += "<td>" + fmtStat(a.tokens, false) + "</td>";
+        html += compare("<td>" + fmtStat(b.tokens, false) + "</td>");
+        html += compare('<td class="' + deltaClass(delta.tokens) + '">' + escapeHtml(delta.tokens || "—") + "</td>") + "</tr>";
+      }
+
+      html += "</tbody></table>";
+
+      // Per-eval breakdown (if runs data available)
+      const runs = data.runs || [];
+      if (runs.length > 0) {
+        // Numeric ids first, then ids that are names
+        const rank = id => typeof id === "number" ? 0 : 1;
+        const evalIds = [...new Set(runs.map(r => r.eval_id))].sort((a, b) =>
+          rank(a) - rank(b) || (rank(a) ? String(a).localeCompare(String(b)) : a - b));
+
+        html += "<h3 style='font-family: Poppins, sans-serif; margin-bottom: 0.75rem;'>Per-Eval Breakdown</h3>";
+
+        const hasTime = runs.some(r => r.result && r.result.time_seconds != null);
+        const hasErrors = runs.some(r => r.result && r.result.errors > 0);
+
+        for (const evalId of evalIds) {
+          const evalRuns = runs.filter(r => r.eval_id === evalId);
+          const evalName = evalRuns[0] && evalRuns[0].eval_name ? evalRuns[0].eval_name : "Eval " + evalId;
+
+          html += "<h4 style='font-family: Poppins, sans-serif; margin: 1rem 0 0.5rem; color: var(--text);'>" + escapeHtml(evalName) + "</h4>";
+          html += '<table class="benchmark-table">';
+          html += "<thead><tr><th>Config</th><th>Run</th><th>Pass Rate</th>";
+          if (hasTime) html += "<th>Time (s)</th>";
+          if (hasErrors) html += "<th>Crashes During Execution</th>";
+          html += "</tr></thead>";
+          html += "<tbody>";
+
+          // Group by config and render with average rows
+          const configGroups = [...new Set(evalRuns.map(r => r.configuration))];
+          for (let ci = 0; ci < configGroups.length; ci++) {
+            const config = configGroups[ci];
+            const configRuns = evalRuns.filter(r => r.configuration === config);
+            if (configRuns.length === 0) continue;
+
+            const rowClass = ci === 0 ? "benchmark-row-with" : "benchmark-row-without";
+            const configLabel = escapeHtml(config.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()));
+
+            for (const run of configRuns) {
+              const r = run.result || {};
+              const prClass = r.pass_rate >= 0.8 ? "benchmark-delta-positive" : r.pass_rate < 0.5 ? "benchmark-delta-negative" : "";
+              html += '<tr class="' + rowClass + '">';
+              html += "<td>" + configLabel + "</td>";
+              html += "<td>" + escapeHtml(run.run_number) + "</td>";
+              html += '<td class="' + prClass + '">' + ((r.pass_rate || 0) * 100).toFixed(0) + "% (" + escapeHtml(r.passed || 0) + "/" + escapeHtml(r.total || 0) + ")</td>";
+              if (hasTime) html += "<td>" + (r.time_seconds != null ? r.time_seconds.toFixed(1) : "—") + "</td>";
+              if (hasErrors) html += "<td>" + escapeHtml(r.errors || 0) + "</td>";
+              html += "</tr>";
+            }
+
+            // Average row
+            const rates = configRuns.map(r => (r.result || {}).pass_rate || 0);
+            const avgRate = rates.reduce((a, b) => a + b, 0) / rates.length;
+            const avgPrClass = avgRate >= 0.8 ? "benchmark-delta-positive" : avgRate < 0.5 ? "benchmark-delta-negative" : "";
+            html += '<tr class="benchmark-row-avg ' + rowClass + '">';
+            html += "<td>" + configLabel + "</td>";
+            html += "<td>Avg</td>";
+            html += '<td class="' + avgPrClass + '">' + (avgRate * 100).toFixed(0) + "%</td>";
+            if (hasTime) {
+              const times = configRuns.map(r => (r.result || {}).time_seconds).filter(t => t != null);
+              html += "<td>" + (times.length ? (times.reduce((a, b) => a + b, 0) / times.length).toFixed(1) : "—") + "</td>";
+            }
+            if (hasErrors) html += "<td></td>";
+            html += "</tr>";
+          }
+          html += "</tbody></table>";
+
+          // Per-assertion detail for this eval
+          const runsWithExpectations = {};
+          for (const config of configGroups) {
+            runsWithExpectations[config] = evalRuns.filter(r => r.configuration === config && r.expectations && r.expectations.length > 0);
+          }
+          const hasAnyExpectations = Object.values(runsWithExpectations).some(runs => runs.length > 0);
+          if (hasAnyExpectations) {
+            // Collect all unique assertion texts across all configs
+            const allAssertions = [];
+            const seen = new Set();
+            for (const config of configGroups) {
+              for (const run of runsWithExpectations[config]) {
+                for (const exp of (run.expectations || [])) {
+                  if (!seen.has(exp.text)) {
+                    seen.add(exp.text);
+                    allAssertions.push(exp.text);
+                  }
+                }
+              }
+            }
+
+            html += '<table class="benchmark-table" style="margin-top: 0.5rem;">';
+            html += "<thead><tr><th>Assertion</th>";
+            for (const config of configGroups) {
+              const label = config.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+              html += "<th>" + escapeHtml(label) + "</th>";
+            }
+            html += "</tr></thead><tbody>";
+
+            for (const assertionText of allAssertions) {
+              html += "<tr><td>" + escapeHtml(assertionText) + "</td>";
+
+              for (const config of configGroups) {
+                html += "<td>";
+                for (const run of runsWithExpectations[config]) {
+                  const exp = (run.expectations || []).find(e => e.text === assertionText);
+                  if (exp) {
+                    const cls = exp.passed ? "benchmark-delta-positive" : "benchmark-delta-negative";
+                    const icon = exp.passed ? "\u2713" : "\u2717";
+                    html += '<span class="' + cls + '" title="Run ' + escapeHtml(run.run_number) + ': ' + escapeHtml(exp.evidence || "") + '">' + icon + "</span> ";
+                  } else {
+                    html += "— ";
+                  }
+                }
+                html += "</td>";
+              }
+              html += "</tr>";
+            }
+            html += "</tbody></table>";
+          }
+        }
+      }
+
+      // Notes
+      if (notes.length > 0) {
+        html += '<div class="benchmark-notes">';
+        html += "<h3>Analysis Notes</h3>";
+        html += "<ul>";
+        for (const note of notes) {
+          html += "<li>" + escapeHtml(note) + "</li>";
+        }
+        html += "</ul></div>";
+      }
+
+      container.innerHTML = html;
+    }
+
+    // ---- Start ----
+    init();
+    renderBenchmark();
+  </script>
+</body>
+</html>

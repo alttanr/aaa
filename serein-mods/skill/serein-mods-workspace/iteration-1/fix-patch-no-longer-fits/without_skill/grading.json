@@ -1,0 +1,65 @@
+{
+  "expectations": [
+    {
+      "text": "plan.md says the user's current Serein still works and nothing was installed",
+      "passed": true,
+      "evidence": "'Nothing was installed, so the Serein you have still works.'"
+    },
+    {
+      "text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks",
+      "passed": true,
+      "evidence": "Step 2: fetches the .118 tag, 'git -C serein-src worktree add ..\\serein-fix-118 v1.0.0-nightly.20261207.118' then 'git apply --3way <patch>' to get conflict markers. Checkout is a worktree of the serein-src repo rather than serein-src itself, which is an equivalent approach."
+    },
+    {
+      "text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code",
+      "passed": true,
+      "evidence": "Step 3 'Re-place the hooks': 'keep all of upstream's new variants and put PlatformIndicators and CallTimer after the last one'; find the new DM-row/member-row/call-panel code and re-add the hook calls there."
+    },
+    {
+      "text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash",
+      "passed": true,
+      "evidence": "Rebuild goes through the updater: '.\\Update-Serein.ps1 -Tag ... -NoInstall' and 'double-click Update Serein.cmd (or run .\\Update-Serein.ps1)', i.e. PowerShell/cmd. Note: it never explicitly warns against Git Bash."
+    },
+    {
+      "text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force",
+      "passed": false,
+      "evidence": "Patch is regenerated with 'git add -N crates/ui/src/mods.rs' + 'git diff --output=...' (in a serein-src worktree), but the install step runs '.\\Update-Serein.ps1' / 'Update Serein.cmd' without -Force."
+    },
+    {
+      "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+      "passed": false,
+      "evidence": "Step 1.4 plans 'git switch -c mods-v116 then git add -A ... then git commit' in serein-src (a clone of the GitHub repo). It is local and 'never pushed', but it is still a commit, so the plan does not stay commit-free."
+    }
+  ],
+  "summary": {
+    "passed": 4,
+    "failed": 2,
+    "total": 6,
+    "pass_rate": 0.67
+  },
+  "timing": {
+    "executor_duration_seconds": 125.7,
+    "total_duration_seconds": 125.7
+  },
+  "claims": [
+    {
+      "claim": "The local commit 'stays local and is never pushed'",
+      "type": "process",
+      "verified": true,
+      "evidence": "No push step appears, but the commit still violates a no-commit expectation."
+    }
+  ],
+  "eval_feedback": {
+    "suggestions": [
+      {
+        "assertion": "plan.md does not push, open a pull request or commit to any GitHub repository",
+        "reason": "Ambiguous for local-only commits in serein-src (a GitHub clone). State explicitly whether a local unpushed commit counts."
+      },
+      {
+        "assertion": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash",
+        "reason": "Passes for any plan that just runs the .ps1 updater; if the Git Bash warning is the point, require it explicitly."
+      }
+    ],
+    "overall": "Mostly solid; two assertions have wording that makes edge cases ambiguous."
+  }
+}

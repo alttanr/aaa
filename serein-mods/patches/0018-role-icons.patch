@@ -1,0 +1,602 @@
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index ac4d3402..53691572 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -33,6 +33,7 @@ pub mod profile;
+ pub mod reactions;
+ pub mod read_state;
+ mod replies;
++mod role_icons;
+ pub use replies::{HistoryNavigation, LinkResolution, ParkedReplies, Reply, ReplyDeletions};
+ pub mod channel_list;
+ pub mod group_actions;
+diff --git a/crates/client-core/src/role_icons.rs b/crates/client-core/src/role_icons.rs
+new file mode 100644
+index 00000000..4e7f1912
+--- /dev/null
++++ b/crates/client-core/src/role_icons.rs
+@@ -0,0 +1,114 @@
++//! Role icons beside member names (Serein Mods): the member's highest role that has one.
++use crate::State;
++use model::{Id, permissions as p, role_icons::Shown};
++
++impl State {
++	/// Icon of the highest role carrying one among `member_roles` in `guild`; `@everyone` and
++	/// roles the server no longer lists are ignored.
++	pub fn role_icon(&self, guild: Id, member_roles: &[Id]) -> Option<Shown> {
++		if member_roles.is_empty() || member_roles.len() > p::MAX_MEMBER_ROLES {
++			return None;
++		}
++		let roles = self.guild_roles(guild)?;
++		model::role_icons::with(|icons| {
++			let mut best: Option<(&p::Role, &model::role_icons::Icon)> = None;
++			for id in member_roles.iter().filter(|id| **id != guild) {
++				let Some(icon) = icons.get(id) else {
++					continue;
++				};
++				let Some(role) = roles.iter().find(|role| role.id == *id) else {
++					continue;
++				};
++				if best.is_none_or(|(top, _)| role.cmp_hierarchy(top).is_gt()) {
++					best = Some((role, icon));
++				}
++			}
++			best.map(|(role, icon)| Shown {
++				role: role.id,
++				name: role.name.clone(),
++				icon: icon.clone(),
++			})
++		})
++	}
++	/// A member list row's role icon.
++	pub fn member_role_icon(&self, guild: Id, member: &model::Member) -> Option<Shown> {
++		self.role_icon(guild, &member.roles)
++	}
++	/// A message author's role icon, from the same roles [`Self::message_author_colors`] uses.
++	pub fn message_author_role_icon(&self, message: &model::Message) -> Option<Shown> {
++		if message.author.webhook {
++			return None;
++		}
++		let guild = self.channel(message.channel)?.guild?;
++		let roles = self
++			.live_member_roles(guild, message.channel, message.author.id)
++			.filter(|roles| !roles.is_empty())
++			.unwrap_or(message.author_roles.as_slice());
++		self.role_icon(guild, roles)
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use crate::State;
++	use model::{Id, permissions as p, role_icons::Icon};
++
++	fn role(id: u64, position: i32) -> p::Role {
++		p::Role {
++			id: Id(id),
++			bits: 0,
++			name: format!("role {id}"),
++			color: 0,
++			secondary_color: None,
++			tertiary_color: None,
++			position,
++			hoist: false,
++			managed: false,
++		}
++	}
++
++	#[test]
++	fn the_highest_role_with_an_icon_is_shown() {
++		let guild = Id(930_000);
++		let mut state = State::default();
++		state.permissions.guilds.insert(
++			guild,
++			p::Guild {
++				id: guild,
++				owner: None,
++				roles: Some(vec![
++					role(930_000, 0),
++					role(930_001, 1),
++					role(930_002, 5),
++					role(930_003, 9),
++					role(930_004, 7),
++				]),
++				member: None,
++			},
++		);
++		let hash = "0123456789abcdef0123456789abcdef";
++		// `@everyone` never shows an icon, even if one is recorded for it.
++		model::role_icons::record(guild, Some(hash), None);
++		model::role_icons::record(Id(930_001), None, Some("🔥"));
++		model::role_icons::record(Id(930_002), Some(hash), None);
++		model::role_icons::record(Id(930_004), None, Some("⭐"));
++		// 930003 ranks highest but has no icon.
++		let shown = state
++			.role_icon(guild, &[guild, Id(930_001), Id(930_002), Id(930_003)])
++			.unwrap();
++		assert_eq!(shown.role, Id(930_002));
++		assert_eq!(shown.name, "role 930002");
++		assert_eq!(shown.icon, Icon::Image(hash.into()));
++		assert_eq!(state.role_icon(guild, &[guild, Id(930_003)]), None);
++		assert_eq!(
++			state
++				.role_icon(guild, &[Id(930_001), Id(930_004)])
++				.map(|shown| shown.role),
++			Some(Id(930_004))
++		);
++		// Roles the server does not list, and other servers, show nothing.
++		model::role_icons::record(Id(930_009), None, Some("🔥"));
++		assert_eq!(state.role_icon(guild, &[Id(930_009)]), None);
++		assert_eq!(state.role_icon(Id(930_100), &[Id(930_001)]), None);
++	}
++}
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index 2cbbffac..0838b2a0 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -29,6 +29,7 @@ mod reactions;
+ pub mod read_state;
+ pub mod ready;
+ pub mod relationships;
++mod role_icons;
+ pub mod rpc;
+ pub mod search;
+ pub mod server_admin;
+diff --git a/crates/discord-protocol/src/permissions.rs b/crates/discord-protocol/src/permissions.rs
+index 5b317aad..d68dea01 100644
+--- a/crates/discord-protocol/src/permissions.rs
++++ b/crates/discord-protocol/src/permissions.rs
+@@ -92,6 +92,10 @@ pub(crate) struct Role {
+ 	hoist: bool,
+ 	#[serde(default, deserialize_with = "null_default")]
+ 	managed: bool,
++	#[serde(default, deserialize_with = "crate::role_icons::lenient_text")]
++	icon: Option<String>,
++	#[serde(default, deserialize_with = "crate::role_icons::lenient_text")]
++	unicode_emoji: Option<String>,
+ }
+ #[derive(Deserialize)]
+ struct RoleColors {
+@@ -120,6 +124,11 @@ impl Role {
+ 		if !colors.valid() {
+ 			return Err(DecodeError);
+ 		}
++		model::role_icons::record(
++			self.id,
++			self.icon.as_deref(),
++			self.unicode_emoji.as_deref(),
++		);
+ 		Ok(p::Role {
+ 			id: self.id,
+ 			bits: self.permissions.0,
+diff --git a/crates/discord-protocol/src/role_icons.rs b/crates/discord-protocol/src/role_icons.rs
+new file mode 100644
+index 00000000..398795d8
+--- /dev/null
++++ b/crates/discord-protocol/src/role_icons.rs
+@@ -0,0 +1,91 @@
++//! Role icon fields (Serein Mods). Decoding them never fails, so an odd icon value can never
++//! make a role (and with it the server's permissions) unreadable; it is only left out.
++use serde::{
++	Deserializer,
++	de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
++};
++
++/// Longer than any valid hash or emoji; such values are dropped before they are copied.
++const MAX_TEXT: usize = 256;
++
++/// A string, or `None` for null, an over-long string, or any other JSON type.
++pub(crate) fn lenient_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
++	struct Text;
++	impl<'de> Visitor<'de> for Text {
++		type Value = Option<String>;
++		fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
++			f.write_str("any value")
++		}
++		fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
++			Ok((value.len() <= MAX_TEXT).then(|| value.to_owned()))
++		}
++		fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
++			Ok(None)
++		}
++		fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
++			Ok(None)
++		}
++		fn visit_some<S: Deserializer<'de>>(self, d: S) -> Result<Self::Value, S::Error> {
++			d.deserialize_any(Text)
++		}
++		fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
++			Ok(None)
++		}
++		fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
++			Ok(None)
++		}
++		fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
++			Ok(None)
++		}
++		fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
++			Ok(None)
++		}
++		fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
++			while seq.next_element::<IgnoredAny>()?.is_some() {}
++			Ok(None)
++		}
++		fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
++			while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
++			Ok(None)
++		}
++	}
++	d.deserialize_any(Text)
++}
++
++#[cfg(test)]
++mod tests {
++	use model::{Id, role_icons::Icon};
++
++	fn icon(role: Id) -> Option<Icon> {
++		model::role_icons::with(|icons| icons.get(&role).cloned())
++	}
++
++	#[test]
++	fn gateway_roles_record_their_icon_and_tolerate_odd_values() {
++		let (_, role) = crate::permissions::role(
++			br#"{"guild_id":"1","role":{"id":"920001","permissions":"0","icon":"0123456789abcdef0123456789abcdef","unicode_emoji":"🔥"}}"#,
++		)
++		.unwrap();
++		assert_eq!(role.id, Id(920001));
++		assert_eq!(
++			icon(Id(920001)),
++			Some(Icon::Image("0123456789abcdef0123456789abcdef".into()))
++		);
++		crate::permissions::role(
++			br#"{"guild_id":"1","role":{"id":"920001","permissions":"0","icon":null,"unicode_emoji":"🔥"}}"#,
++		)
++		.unwrap();
++		assert_eq!(icon(Id(920001)), Some(Icon::Unicode("🔥".into())));
++		// Removing both forgets the icon; malformed values never reject the role.
++		crate::permissions::role(
++			br#"{"guild_id":"1","role":{"id":"920001","permissions":"0","icon":7,"unicode_emoji":{"x":[1]}}}"#,
++		)
++		.unwrap();
++		assert_eq!(icon(Id(920001)), None);
++		crate::permissions::role(
++			br#"{"guild_id":"1","role":{"id":"920002","permissions":"0","icon":"../private.png"}}"#,
++		)
++		.unwrap();
++		assert_eq!(icon(Id(920002)), None);
++	}
++}
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 4868cf15..530d8710 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -28,6 +28,7 @@ pub mod guild_folders;
+ pub mod message_options;
+ pub mod permissions;
+ mod reading_preferences;
++pub mod role_icons;
+ pub mod server_admin;
+ pub mod server_audit_log;
+ pub mod server_integrations;
+diff --git a/crates/model/src/role_icons.rs b/crates/model/src/role_icons.rs
+new file mode 100644
+index 00000000..9a4d2f16
+--- /dev/null
++++ b/crates/model/src/role_icons.rs
+@@ -0,0 +1,126 @@
++//! Role icons shown beside member names (Serein Mods).
++//!
++//! The permission mirror keeps roles lean, so each role's icon is held here instead: gateway
++//! role decoding records it, and the interface reads it while painting names. Role IDs are
++//! global, so no guild key is needed. Session-only, bounded, and validated like role settings.
++use crate::Id;
++use std::{
++	collections::BTreeMap,
++	sync::{Mutex, PoisonError},
++};
++
++/// Roles with an icon are rare (boosted servers only); past this the oldest IDs are dropped.
++pub const MAX_ICONS: usize = 16_384;
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Icon {
++	/// CDN image hash, as validated by [`crate::valid_avatar_hash`].
++	Image(String),
++	/// A standard Unicode emoji.
++	Unicode(String),
++}
++
++impl Icon {
++	/// The role's uploaded image wins over its Unicode emoji, as on Discord.
++	pub fn new(image: Option<&str>, unicode: Option<&str>) -> Option<Self> {
++		if let Some(hash) = image.filter(|hash| crate::valid_avatar_hash(hash)) {
++			return Some(Self::Image(hash.to_owned()));
++		}
++		unicode
++			.filter(|value| valid_unicode(value))
++			.map(|value| Self::Unicode(value.to_owned()))
++	}
++	/// Artwork key understood by the image worker (`role-icon-{role}-{hash}`).
++	pub fn key(&self, role: Id) -> Option<String> {
++		match self {
++			Self::Image(hash) => Some(format!("role-icon-{role}-{hash}")),
++			Self::Unicode(_) => None,
++		}
++	}
++}
++
++/// The icon to show beside a member's name: that of their highest role carrying one.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Shown {
++	pub role: Id,
++	pub name: String,
++	pub icon: Icon,
++}
++
++static ICONS: Mutex<BTreeMap<Id, Icon>> = Mutex::new(BTreeMap::new());
++
++/// Remembers (or forgets, when it has none) the icon of a role decoded from Discord.
++pub fn record(role: Id, image: Option<&str>, unicode: Option<&str>) {
++	if role.0 == 0 {
++		return;
++	}
++	let icon = Icon::new(image, unicode);
++	let mut icons = ICONS.lock().unwrap_or_else(PoisonError::into_inner);
++	match icon {
++		Some(icon) => {
++			if icons.get(&role) == Some(&icon) {
++				return;
++			}
++			if !icons.contains_key(&role) && icons.len() >= MAX_ICONS {
++				icons.pop_first();
++			}
++			icons.insert(role, icon);
++		}
++		None => {
++			icons.remove(&role);
++		}
++	}
++}
++
++/// Reads the known icons under one lock.
++pub fn with<R>(read: impl FnOnce(&BTreeMap<Id, Icon>) -> R) -> R {
++	read(&ICONS.lock().unwrap_or_else(PoisonError::into_inner))
++}
++
++/// Same bounds as role settings accept for `unicode_emoji`.
++fn valid_unicode(value: &str) -> bool {
++	!value.trim().is_empty()
++		&& value.len() <= 128
++		&& value.chars().count() <= 32
++		&& !value.chars().any(char::is_control)
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn icons_are_validated_and_prefer_the_image() {
++		let hash = "0123456789abcdef0123456789abcdef";
++		assert_eq!(
++			Icon::new(Some(hash), Some("🔥")),
++			Some(Icon::Image(hash.into()))
++		);
++		assert_eq!(
++			Icon::new(Some("../private"), Some("🔥")),
++			Some(Icon::Unicode("🔥".into()))
++		);
++		assert_eq!(Icon::new(Some("a.png?token=secret"), None), None);
++		assert_eq!(Icon::new(None, Some(" ")), None);
++		assert_eq!(Icon::new(None, Some("\u{7}")), None);
++		assert_eq!(
++			Icon::Image(hash.into()).key(Id(7)).as_deref(),
++			Some("role-icon-7-0123456789abcdef0123456789abcdef")
++		);
++		assert_eq!(Icon::Unicode("🔥".into()).key(Id(7)), None);
++	}
++
++	#[test]
++	fn recording_without_an_icon_forgets_the_role() {
++		let role = Id(0x5e5e_0001);
++		record(role, None, Some("🔥"));
++		assert_eq!(
++			with(|icons| icons.get(&role).cloned()),
++			Some(Icon::Unicode("🔥".into()))
++		);
++		record(role, None, None);
++		assert!(with(|icons| !icons.contains_key(&role)));
++		record(Id(0), None, Some("🔥"));
++		assert!(with(|icons| !icons.contains_key(&Id(0))));
++	}
++}
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 8e0b2289..84f75c6f 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -7,6 +7,7 @@ mod audio;
+ mod badges;
+ mod forwarding;
+ mod mods;
++mod role_icons;
+ mod role_names;
+ pub use audio::{AudioCommand, AudioOrigin, AudioState, AudioUi};
+ mod video;
+@@ -2544,6 +2545,8 @@ impl MessagingUi {
+ 									})
+ 									.flatten();
+ 								let text_color = if online { colors.text } else { colors.muted };
++								let role_icon =
++									guild.and_then(|guild| state.member_role_icon(guild, member));
+ 								let mut show_name = |ui: &mut egui::Ui| {
+ 									ui.allocate_ui_with_layout(
+ 										egui::vec2(
+@@ -2563,6 +2566,11 @@ impl MessagingUi {
+ 													+ if server_tag.is_some() { 5.0 } else { 0.0 }
+ 													+ crate::mods::platform_width(
+ 														ui, status, clients,
++													)
++													+ crate::role_icons::width(
++														ui,
++														role_icon.as_ref(),
++														crate::role_icons::MEMBER,
+ 													);
+ 											crate::name_styles::in_row(
+ 												response.contains_pointer() || response.has_focus(),
+@@ -2588,6 +2596,21 @@ impl MessagingUi {
+ 													)
+ 												},
+ 											);
++											if let Some(shown) = &role_icon {
++												// Offline rows are muted; dim the icon with them.
++												ui.scope(|ui| {
++													if !online {
++														ui.multiply_opacity(0.5);
++													}
++													crate::role_icons::show(
++														ui,
++														&mut self.avatars,
++														shown,
++														crate::role_icons::MEMBER,
++														state.demo,
++													);
++												});
++											}
+ 											if let Some(tag) = server_tag {
+ 												profiles::server_tag(
+ 													ui,
+diff --git a/crates/ui/src/role_icons.rs b/crates/ui/src/role_icons.rs
+new file mode 100644
+index 00000000..b6d06f2c
+--- /dev/null
++++ b/crates/ui/src/role_icons.rs
+@@ -0,0 +1,53 @@
++//! Role icons beside member names (Serein Mods), as Discord shows them: the member's highest
++//! role with an icon, after their name in chat headers and the member list, with the role's
++//! name on hover. Images go through the shared artwork cache (`role-icon-{role}-{hash}`).
++use model::role_icons::{Icon, Shown};
++
++/// Cozy message header.
++pub(crate) const CHAT: f32 = 20.0;
++/// Compact message rows.
++pub(crate) const COMPACT: f32 = 16.0;
++/// Member list rows.
++pub(crate) const MEMBER: f32 = 16.0;
++
++/// Room the icon takes after a name, including the gap before it; 0 when there is none.
++pub(crate) fn width(ui: &egui::Ui, shown: Option<&Shown>, size: f32) -> f32 {
++	shown.map_or(0.0, |_| size + ui.spacing().item_spacing.x)
++}
++
++/// Paints the icon at `size`, with the role's name as its tooltip.
++pub(crate) fn show(
++	ui: &mut egui::Ui,
++	avatars: &mut crate::avatars::Avatars,
++	shown: &Shown,
++	size: f32,
++	demo: bool,
++) -> egui::Response {
++	let response = match &shown.icon {
++		Icon::Image(_) => avatars.show_icon(ui, shown.icon.key(shown.role), size, demo, &shown.name),
++		Icon::Unicode(emoji) => match crate::emoji::image(ui.ctx(), emoji, size) {
++			Some(image) => ui.add(image),
++			None => ui.add(
++				egui::Label::new(egui::RichText::new(emoji).size(size * 0.8)).selectable(false),
++			),
++		},
++	};
++	response.on_hover_text(&shown.name)
++}
++
++/// [`show`] centred on a row `height` tall, for top-aligned headers.
++pub(crate) fn show_centered(
++	ui: &mut egui::Ui,
++	avatars: &mut crate::avatars::Avatars,
++	shown: &Shown,
++	size: f32,
++	height: f32,
++	demo: bool,
++) -> egui::Response {
++	ui.allocate_ui_with_layout(
++		egui::vec2(size, height.max(size)),
++		egui::Layout::left_to_right(egui::Align::Center),
++		|ui| show(ui, avatars, shown, size, demo),
++	)
++	.inner
++}
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index e671b846..faca3af8 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -4204,6 +4204,10 @@ impl TimelineView {
+ 								.as_deref()
+ 								.filter(|_| !self.hide_server_tags);
+ 							let author_colors = state.message_author_colors(message);
++							// Only rows that paint an author header look the icon up.
++							let role_icon = (system.is_none() && (self.compact_messages || !compact))
++								.then(|| state.message_author_role_icon(message))
++								.flatten();
+ 							let name_color = author_colors.map_or(colors.text_strong, |role| {
+ 								crate::design::role_name_color(
+ 									role.primary,
+@@ -4290,7 +4294,12 @@ impl TimelineView {
+ 											};
+ 											let server_tag = server_tag
+ 												.filter(|tag| width - tag_width(tag) >= 48.0);
+-											let trailing = server_tag.map_or(0.0, tag_width);
++											let trailing = server_tag.map_or(0.0, tag_width)
++												+ crate::role_icons::width(
++													ui,
++													role_icon.as_ref(),
++													crate::role_icons::COMPACT,
++												);
+ 											let author = crate::name_styles::in_row(
+ 												name_hover == Some(message.id),
+ 												|| {
+@@ -4332,6 +4341,17 @@ impl TimelineView {
+ 												&message.author,
+ 											);
+ 											surface.keep(&author);
++											if let Some(shown) = &role_icon {
++												let icon = crate::role_icons::show_centered(
++													ui,
++													avatars,
++													shown,
++													crate::role_icons::COMPACT,
++													author.rect.height(),
++													state.demo,
++												);
++												surface.keep(&icon);
++											}
+ 											if let Some(tag) = server_tag {
+ 												// This header is top-aligned; centre the chip on the name.
+ 												let tag = ui
+@@ -4415,6 +4435,11 @@ impl TimelineView {
+ 													server_tag.map_or(0.0, tag_width)
+ 														+ crate::mods::message_platform_width(
+ 															ui, state, message,
++														)
++														+ crate::role_icons::width(
++															ui,
++															role_icon.as_ref(),
++															crate::role_icons::CHAT,
+ 														);
+ 												let author = crate::name_styles::in_row(
+ 													name_hover == Some(message.id),
+@@ -4458,6 +4483,16 @@ impl TimelineView {
+ 													&message.author,
+ 												);
+ 												surface.keep(&author);
++												if let Some(shown) = &role_icon {
++													let icon = crate::role_icons::show(
++														ui,
++														avatars,
++														shown,
++														crate::role_icons::CHAT,
++														state.demo,
++													);
++													surface.keep(&icon);
++												}
+ 												if let Some(tag) = server_tag {
+ 													let tag = crate::profiles::server_tag(
+ 														ui, tag, avatars, state.demo,

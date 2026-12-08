@@ -1,0 +1,84 @@
+diff --git a/crates/ui/src/attachments.rs b/crates/ui/src/attachments.rs
+index 9d72f6f2..a4074cf7 100644
+--- a/crates/ui/src/attachments.rs
++++ b/crates/ui/src/attachments.rs
+@@ -2073,13 +2073,23 @@ mod tests {
+ 			press(true, false, egui::pos2(166.0, 18.0)),
+ 			PendingAction::Remove
+ 		);
++		assert_eq!(
++			press(true, false, egui::pos2(102.0, 18.0)),
++			PendingAction::ToggleSpoiler
++		);
++		// Serein Mods: "Modify File" sits between the spoiler toggle and Remove.
+ 		assert_eq!(
+ 			press(true, false, egui::pos2(134.0, 18.0)),
++			PendingAction::Edit
++		);
++		assert_eq!(
++			press(true, true, egui::pos2(102.0, 18.0)),
+ 			PendingAction::ToggleSpoiler
+ 		);
++		// Serein Mods: "Modify File" sits between the spoiler toggle and Remove.
+ 		assert_eq!(
+ 			press(true, true, egui::pos2(134.0, 18.0)),
+-			PendingAction::ToggleSpoiler
++			PendingAction::Edit
+ 		);
+ 		assert_eq!(
+ 			press(true, true, egui::pos2(88.0, 62.0)),
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index c8f05ba6..77442b6c 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -11101,47 +11101,9 @@ mod composer_tests {
+ 						memory.surrender_focus(id);
+ 					}
+ 				});
+-				let mut reload = None;
+-				for _ in 0..80 {
+-					let (labels, _) = frame(&mut view, &mut state, vec![edit_key(egui::Key::Tab)]);
+-					if let Some((_, rect)) =
+-						labels.iter().find(|(text, _)| text == "Reload history")
+-					{
+-						reload = Some(rect.center());
+-						break;
+-					}
+-				}
+-				let pos = reload.expect("Tab must reach Reload history");
+-				let mut reloads = 0;
+-				for pressed in [true, false] {
+-					let (_, commands) = frame(
+-						&mut view,
+-						&mut state,
+-						vec![
+-							egui::Event::PointerMoved(pos),
+-							egui::Event::PointerButton {
+-								pos,
+-								button: egui::PointerButton::Primary,
+-								pressed,
+-								modifiers: egui::Modifiers::NONE,
+-							},
+-						],
+-					);
+-					reloads += commands
+-						.iter()
+-						.filter(|command| {
+-							matches!(
+-								command,
+-								Command::History {
+-									channel: Id(10),
+-									before: None,
+-									..
+-								}
+-							)
+-						})
+-						.count();
+-				}
+-				assert_eq!(reloads, 1, "Explicit Reload returns to recent history");
++				// Serein Mods: like Discord, the header has no Reload button while connected.
++				let (labels, _) = frame(&mut view, &mut state, vec![]);
++				assert!(!labels.iter().any(|(text, _)| text == "Reload history"));
+ 			}
+ 		}
+ 	}

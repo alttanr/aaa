@@ -1,0 +1,235 @@
+diff --git a/crates/ui/src/design.rs b/crates/ui/src/design.rs
+index 92420f59..4a34e0bf 100644
+--- a/crates/ui/src/design.rs
++++ b/crates/ui/src/design.rs
+@@ -80,12 +80,12 @@ pub fn rail_name(response: &egui::Response, name: impl AsRef<str>) {
+ #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+ #[repr(u8)]
+ pub enum Variant {
+-	/// The house palette: neutral grey surfaces, following the light/dark preference.
++	/// Discord's Dark and Light themes, following the light/dark preference.
+ 	#[default]
+ 	Standard = 0,
+-	/// Deep black surfaces for OLED displays.
++	/// Discord's Onyx: black surfaces for OLED displays.
+ 	Eclipse = 1,
+-	/// Lighter blue-grey surfaces.
++	/// Discord's Ash: lighter grey surfaces.
+ 	Slate = 2,
+ 	Nightfall = 3,
+ 	Ember = 4,
+@@ -104,9 +104,9 @@ impl Variant {
+ 	];
+ 	pub fn label(self) -> &'static str {
+ 		match self {
+-			Variant::Standard => "Serein",
+-			Variant::Eclipse => "Eclipse",
+-			Variant::Slate => "Slate",
++			Variant::Standard => "Default",
++			Variant::Eclipse => "Onyx",
++			Variant::Slate => "Ash",
+ 			Variant::Nightfall => "Nightfall",
+ 			Variant::Ember => "Ember",
+ 			Variant::Verdant => "Verdant",
+@@ -248,7 +248,7 @@ pub struct Palette {
+ 	pub surface: Color32,
+ }
+ /// Dark themes' default danger red, tuned for red text and outlines on dark surfaces.
+-const DARK_DANGER: Color32 = rgb(0xef5561);
++const DARK_DANGER: Color32 = rgb(0xf23f43);
+ /// Discord's solid count-badge and LIVE-pill red, deeper so white text stays crisp.
+ const BADGE_RED: Color32 = rgb(0xd22d39);
+ impl Palette {
+@@ -273,8 +273,8 @@ const fn rgba(value: u32, alpha: u8) -> Color32 {
+ 		alpha,
+ 	)
+ }
+-/// Serein azure: the house accent, packed for call sites that speak in integer colours.
+-pub const DEFAULT_PRIMARY_RGB: u32 = 0x1a72e8;
++/// Discord blurple: the default accent, packed for call sites that speak in integer colours.
++pub const DEFAULT_PRIMARY_RGB: u32 = 0x5865f2;
+ pub const DEFAULT_PRIMARY_COLOR: [u8; 3] = [
+ 	(DEFAULT_PRIMARY_RGB >> 16) as u8,
+ 	(DEFAULT_PRIMARY_RGB >> 8) as u8,
+@@ -285,7 +285,8 @@ const PRIMARY: Color32 = Color32::from_rgb(
+ 	DEFAULT_PRIMARY_COLOR[1],
+ 	DEFAULT_PRIMARY_COLOR[2],
+ );
+-const MENTION_BG: Color32 = rgba(DEFAULT_PRIMARY_RGB, 76);
++/// Discord's mention highlight: the accent at 24% opacity.
++const MENTION_BG: Color32 = rgba(DEFAULT_PRIMARY_RGB, 61);
+ fn dark_common(
+ 	base: Color32,
+ 	sidebar: Color32,
+@@ -309,8 +310,8 @@ fn dark_common(
+ 		link: rgb(0x54abff),
+ 		accent: PRIMARY,
+ 		accent_text: Color32::WHITE,
+-		positive: rgb(0x2fb87a),
+-		warning: rgb(0xe8a33d),
++		positive: rgb(0x23a55a),
++		warning: rgb(0xf0b232),
+ 		danger: DARK_DANGER,
+ 		mention_bg: MENTION_BG,
+ 		mention_text: rgb(0xbcd9ff),
+@@ -319,6 +320,26 @@ fn dark_common(
+ 		surface: sidebar,
+ 	}
+ }
++/// One of Discord's dark themes: surfaces from its background tokens, then its own text,
++/// link and mention colours. Hover, selected and border are Discord's translucent
++/// modifiers composited over the channel list.
++fn discord_dark(
++	surfaces: [u32; 7],
++	text_strong: u32,
++	text: u32,
++	muted: u32,
++	link: u32,
++	mention_text: u32,
++) -> Palette {
++	let [base, sidebar, chat, raised, hover, selected, border] = surfaces.map(rgb);
++	let mut p = dark_common(base, sidebar, chat, raised, hover, selected, border);
++	p.text_strong = rgb(text_strong);
++	p.text = rgb(text);
++	p.muted = rgb(muted);
++	p.link = rgb(link);
++	p.mention_text = rgb(mention_text);
++	p
++}
+ /// Gradient preset with an opaque border, like the flat presets, for stable fractional-scale edges.
+ fn gradient(stops: [u32; 2], border: u32) -> Palette {
+ 	let mut p = dark_common(
+@@ -338,55 +359,56 @@ fn gradient(stops: [u32; 2], border: u32) -> Palette {
+ /// Resolve a built-in preset with the current accent, before extension overrides or surface blending.
+ pub fn builtin_colors(dark: bool, variant: Variant) -> Palette {
+ 	let palette = match variant {
+-		Variant::Standard if dark => dark_common(
+-			rgb(0x0e0e10),
+-			rgb(0x141416),
+-			rgb(0x18181b),
+-			rgb(0x202023),
+-			rgb(0x242427),
+-			rgb(0x2e2e32),
+-			rgb(0x27272a),
++		// Discord "Dark" (theme-darker).
++		Variant::Standard if dark => discord_dark(
++			[0x121214, 0x1a1a1e, 0x1a1a1e, 0x222327, 0x29292d, 0x333338, 0x29292d],
++			0xfbfbfb,
++			0xefeff1,
++			0x96979e,
++			0x4d96ee,
++			0xa9bbff,
+ 		),
++		// Discord "Light".
+ 		Variant::Standard => Palette {
+-			base: rgb(0xe4e4e7),
+-			sidebar: rgb(0xf2f2f4),
+-			chat: Color32::WHITE,
+-			raised: rgb(0xebebee),
+-			hover: rgb(0xe8e8eb),
+-			selected: rgb(0xdadade),
+-			border: rgb(0xe0e0e4),
+-			text_strong: rgb(0x0f0f11),
+-			text: rgb(0x2f2f34),
+-			muted: rgb(0x62626a),
+-			link: rgb(0x0b63d6),
++			base: rgb(0xf3f3f4),
++			sidebar: rgb(0xfbfbfb),
++			chat: rgb(0xfbfbfb),
++			raised: Color32::WHITE,
++			hover: rgb(0xefeff0),
++			selected: rgb(0xe3e3e5),
++			border: rgb(0xdfdfe1),
++			text_strong: rgb(0x28282d),
++			text: rgb(0x2e2e34),
++			muted: rgb(0x6c6d76),
++			link: rgb(0x006dd4),
+ 			accent: PRIMARY,
+ 			accent_text: Color32::WHITE,
+-			positive: rgb(0x1c9c63),
+-			warning: rgb(0xc8860f),
+-			danger: rgb(0xd23742),
++			positive: rgb(0x24934e),
++			warning: rgb(0xaf7615),
++			danger: rgb(0xda373c),
+ 			mention_bg: MENTION_BG,
+-			mention_text: rgb(0x14508f),
++			mention_text: rgb(0x2e3c88),
+ 			backdrop: None,
+-			canvas: Color32::WHITE,
+-			surface: rgb(0xf2f2f4),
++			canvas: rgb(0xfbfbfb),
++			surface: rgb(0xfbfbfb),
+ 		},
+-		Variant::Eclipse => dark_common(
+-			Color32::BLACK,
+-			rgb(0x070708),
+-			rgb(0x070708),
+-			rgb(0x141416),
+-			rgb(0x17171a),
+-			rgb(0x222226),
+-			rgb(0x1c1c20),
++		// Discord "Onyx" (theme-midnight).
++		Variant::Eclipse => discord_dark(
++			[0x000000, 0x000000, 0x000000, 0x101013, 0x121213, 0x242426, 0x1e1e20],
++			0xdcdcdf,
++			0xd4d5d8,
++			0x81828a,
++			0x2781e7,
++			0x8ca0fd,
+ 		),
+-		Variant::Slate => dark_common(
+-			rgb(0x1b1f2a),
+-			rgb(0x262b38),
+-			rgb(0x2c3140),
+-			rgb(0x343a4b),
+-			rgb(0x313747),
+-			rgb(0x3d4456),
+-			rgb(0x3a4152),
++		// Discord "Ash" (theme-dark).
++		Variant::Slate => discord_dark(
++			[0x2c2d32, 0x323339, 0x323339, 0x393a41, 0x3e3f45, 0x46474d, 0x3e3f45],
++			0xffffff,
++			0xf3f3f4,
++			0xabacb2,
++			0x76aff6,
++			0xcdd7ff,
+ 		),
+ 		Variant::Nightfall => gradient([0x35519f, 0x1b1440], 0x2f3451),
+ 		Variant::Ember => gradient([0x8c2340, 0x140609], 0x41262e),
+@@ -944,7 +966,7 @@ fn customize(mut palette: Palette, primary: Option<[u8; 3]>) -> Palette {
+ 			Color32::BLACK
+ 		};
+ 		// Mention pills tint with the user's accent too, not just the default house colour.
+-		palette.mention_bg = palette.accent.gamma_multiply(76.0 / 255.0);
++		palette.mention_bg = palette.accent.gamma_multiply(61.0 / 255.0);
+ 		palette.mention_text = readable_tint(palette.accent, palette.chat);
+ 	}
+ 	palette
+@@ -1847,9 +1869,9 @@ fn wide_button(
+ 	}
+ 	response
+ }
+-/// Deterministic fallback avatar colours drawn from the Serein palette, keyed by the display name.
++/// Deterministic fallback avatar colours from Discord's default avatars, keyed by the display name.
+ fn fallback_avatar_color(name: &str) -> Color32 {
+-	const COLORS: [u32; 5] = [DEFAULT_PRIMARY_RGB, 0x6b7a94, 0x2fb87a, 0xe8a33d, 0xef5561];
++	const COLORS: [u32; 6] = [0x5865f2, 0x757e8a, 0x3ba55c, 0xfaa61a, 0xed4245, 0xeb459f];
+ 	let hash = name
+ 		.bytes()
+ 		.fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+diff --git a/crates/ui/src/notifications.rs b/crates/ui/src/notifications.rs
+index 97ca6dd4..366b9933 100644
+--- a/crates/ui/src/notifications.rs
++++ b/crates/ui/src/notifications.rs
+@@ -3,8 +3,8 @@ use client_core::{Command, State};
+ use egui::{Align2, Color32, FontId};
+ use model::Id;
+ 
+-/// Fixed width of the server rail column.
+-pub(super) const RAIL_WIDTH: f32 = 64.0;
++/// Fixed width of the server rail column: Discord's 40 px icons with 16 px on each side.
++pub(super) const RAIL_WIDTH: f32 = 72.0;
+ /// Home, server and folder tiles on the rail.
+ pub(super) const RAIL_TILE: f32 = 40.0;
+ /// Direct-message avatars, a touch larger than server tiles like Discord's.

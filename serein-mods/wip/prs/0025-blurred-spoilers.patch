@@ -1,0 +1,1645 @@
+diff --git a/apps/desktop/src/app_settings.rs b/apps/desktop/src/app_settings.rs
+index 9500d6a9..35d4185e 100644
+--- a/apps/desktop/src/app_settings.rs
++++ b/apps/desktop/src/app_settings.rs
+@@ -58,6 +58,7 @@ impl Settings {
+ 			hide_blocked_messages: ui.hide_blocked_messages,
+ 			hide_ignored_messages: ui.hide_ignored_messages,
+ 			hide_chat_server_tags: ui.hide_chat_server_tags,
++			spoiler_media_style: ui.spoiler_media_style,
+ 			preload_on_hover: ui.preload_on_hover,
+ 			auto_idle: ui.auto_idle,
+ 			hide_title_bar: ui.hide_title_bar,
+@@ -123,6 +124,7 @@ impl Settings {
+ 		ui.hide_blocked_messages = value.hide_blocked_messages;
+ 		ui.hide_ignored_messages = value.hide_ignored_messages;
+ 		ui.hide_chat_server_tags = value.hide_chat_server_tags;
++		ui.spoiler_media_style = value.spoiler_media_style;
+ 		ui.preload_on_hover = value.preload_on_hover;
+ 		ui.auto_idle = value.auto_idle;
+ 		ui.hide_title_bar = value.hide_title_bar;
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index 8807b6df..aa70b49d 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -106,6 +106,8 @@ pub struct AppPreferences {
+ 	pub hide_ignored_messages: bool,
+ 	/// Leave server tags out of message headers; older preferences keep them shown.
+ 	pub hide_chat_server_tags: bool,
++	/// How concealed spoiler images and videos appear in chat; older preferences use blurred previews.
++	pub spoiler_media_style: model::SpoilerMediaStyle,
+ 	/// Request a conversation's page while the pointer rests on it. Off unless the owner turns
+ 	/// it on: the official client makes no such requests. A saved value is kept as it is.
+ 	pub preload_on_hover: bool,
+@@ -198,6 +200,7 @@ impl Default for AppPreferences {
+ 			hide_blocked_messages: false,
+ 			hide_ignored_messages: false,
+ 			hide_chat_server_tags: false,
++			spoiler_media_style: model::SpoilerMediaStyle::default(),
+ 			preload_on_hover: false,
+ 			auto_idle: true,
+ 			hide_title_bar: false,
+@@ -2498,6 +2501,7 @@ mod tests {
+ 		assert!(!legacy.hide_blocked_messages && !legacy.hide_ignored_messages);
+ 		// Preferences saved before the chat switch existed keep server tags in messages.
+ 		assert!(!legacy.hide_chat_server_tags);
++		assert_eq!(legacy.spoiler_media_style, model::SpoilerMediaStyle::Blur);
+ 		assert!(!legacy.setup_done);
+ 		// Older preferences leave every plugin's entries where the plugin placed them.
+ 		assert!(legacy.grouped_plugins.is_empty() && !legacy.plugin_bar_left);
+@@ -2571,6 +2575,7 @@ mod tests {
+ 			},
+ 			hide_blocked_messages: true,
+ 			hide_ignored_messages: true,
++			spoiler_media_style: model::SpoilerMediaStyle::Button,
+ 			voice_noise_suppression: true,
+ 			voice_processing: Some(model::voice_settings::VoiceProcessing::from_legacy(true)),
+ 			voice_muted: true,
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 530d8710..0524b097 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -35,7 +35,7 @@ pub mod server_integrations;
+ pub mod server_invites;
+ pub mod server_roles;
+ pub mod server_settings;
+-pub use reading_preferences::{ReadingPreferences, TextSizes};
++pub use reading_preferences::{ReadingPreferences, SpoilerMediaStyle, TextSizes};
+ mod cache_preferences;
+ pub use cache_preferences::*;
+ pub mod badges;
+diff --git a/crates/model/src/reading_preferences.rs b/crates/model/src/reading_preferences.rs
+index 8a11c87b..1664c98a 100644
+--- a/crates/model/src/reading_preferences.rs
++++ b/crates/model/src/reading_preferences.rs
+@@ -7,6 +7,17 @@ pub struct TextSizes {
+ 	pub members: u8,
+ }
+ 
++/// How concealed spoiler images and videos appear in chat before the reader reveals them.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum SpoilerMediaStyle {
++	/// Classic Discord style: show spoilered images and videos inline as blurred previews.
++	#[default]
++	Blur,
++	/// Hide spoilered media behind a reveal button without fetching previews.
++	Button,
++}
++
+ impl Default for TextSizes {
+ 	fn default() -> Self {
+ 		Self {
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index a537b87d..a9edf210 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Otevřít originál…
+ attachments-mark-spoiler = Označit přílohu jako spoiler
+ attachments-remove-spoiler = Zrušit označení spoileru
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Kliknutím odkryjete spoiler
+ attachments-pending-card-remove-attachment = Odstraňte přílohu
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Náhled v plné velikosti není k dispozici
+@@ -2325,6 +2326,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Před otevřením o
+ reading-chat-reading-settings-hide-image-and-gif-links = Skrýt odkazy na obrázky a GIF
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Skrýt samostatné odkazy, když se zobrazí jejich obrázek nebo náhled GIF.
++reading-chat-reading-settings-blur-spoiler-media = Rozmazat média se spoilerem
++reading-chat-reading-settings-blur-spoiler-media-description = Zobrazit obrázky a videa označená jako spoiler jako rozmazané náhledy místo tlačítka pro odkrytí.
+ reading-chat-reading-settings-hide-blocked-messages = Skrýt zprávy blokovaných uživatelů
+ reading-chat-reading-settings-hide-blocked-messages-description = Zprávy blokovaných uživatelů se ve výchozím stavu sbalí do řádku „Blokované zprávy“. Po zapnutí se tyto řádky na tomto zařízení úplně odstraní. Zprávy na Discordu zůstanou a stav přečtení se nezmění.
+ reading-chat-reading-settings-hide-ignored-messages = Skrýt také zprávy ignorovaných uživatelů
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 6febeb45..02e695e8 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Original öffnen…
+ attachments-mark-spoiler = Anhang als Spoiler markieren
+ attachments-remove-spoiler = Spoilermarkierung entfernen
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Klicken, um Spoiler anzuzeigen
+ attachments-pending-card-remove-attachment = Anhang entfernen
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Vorschau in voller Größe nicht verfügbar
+@@ -2315,6 +2316,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Bestätigen Sie die
+ reading-chat-reading-settings-hide-image-and-gif-links = Bild- und GIF-Links ausblenden
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Blenden Sie eigenständige Links aus, wenn deren Bild- oder GIF-Vorschau angezeigt wird.
++reading-chat-reading-settings-blur-spoiler-media = Spoiler-Medien weichzeichnen
++reading-chat-reading-settings-blur-spoiler-media-description = Als Spoiler markierte Bilder und Videos als weichgezeichnete Vorschau statt einer Schaltfläche anzeigen.
+ reading-chat-reading-settings-hide-blocked-messages = Nachrichten blockierter Benutzer ausblenden
+ reading-chat-reading-settings-hide-blocked-messages-description = Nachrichten blockierter Benutzer werden standardmäßig in einer Zeile „Blockierte Nachrichten“ zusammengefasst. Aktivieren Sie diese Option, um diese Zeilen auf diesem Gerät vollständig zu entfernen. Die Nachrichten bleiben auf Discord, und der Gelesen-Status ändert sich nicht.
+ reading-chat-reading-settings-hide-ignored-messages = Auch Nachrichten ignorierter Benutzer ausblenden
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index c3997b89..dd5134c8 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Open original…
+ attachments-mark-spoiler = Mark attachment as spoiler
+ attachments-remove-spoiler = Remove attachment spoiler
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Click to reveal spoiler
+ attachments-pending-card-remove-attachment = Remove attachment
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Full-size preview unavailable
+@@ -2370,6 +2371,8 @@ reading-chat-reading-settings-hide-image-and-gif-links = Hide image and GIF link
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Hide standalone links when their image or GIF preview is shown.
+ # Context: chat_reading_settings
++reading-chat-reading-settings-blur-spoiler-media = Blur spoiler media
++reading-chat-reading-settings-blur-spoiler-media-description = Show spoilered images and videos as blurred previews instead of a reveal button.
+ reading-chat-reading-settings-hide-blocked-messages = Hide blocked users' messages
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-blocked-messages-description = Blocked users' messages fold into a "Blocked Messages" row by default. Turn this on to remove those rows entirely on this device. Messages stay on Discord, and unread/read state does not change.
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index b8d08a7d..e50a36c8 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Abrir original…
+ attachments-mark-spoiler = Marcar el archivo adjunto como spoiler
+ attachments-remove-spoiler = Quitar la marca de spoiler
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Haz clic para mostrar el spoiler
+ attachments-pending-card-remove-attachment = Quitar archivo adjunto
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Vista previa a tamaño completo no disponible
+@@ -2315,6 +2316,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Confirmar antes de
+ reading-chat-reading-settings-hide-image-and-gif-links = Ocultar enlaces de imágenes y GIF
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Oculte enlaces independientes cuando se muestre su imagen o vista previa GIF.
++reading-chat-reading-settings-blur-spoiler-media = Desenfocar archivos multimedia con spoiler
++reading-chat-reading-settings-blur-spoiler-media-description = Mostrar imágenes y videos marcados como spoiler con vista previa desenfocada en lugar de un botón.
+ reading-chat-reading-settings-hide-blocked-messages = Ocultar mensajes de usuarios bloqueados
+ reading-chat-reading-settings-hide-blocked-messages-description = Los mensajes de usuarios bloqueados se agrupan por defecto en una fila «Mensajes bloqueados». Actívalo para quitar esas filas por completo en este dispositivo. Los mensajes siguen en Discord y el estado de leído/no leído no cambia.
+ reading-chat-reading-settings-hide-ignored-messages = Ocultar también los mensajes de usuarios ignorados
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 399ccf50..c27f7ac5 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Ouvrir l'original…
+ attachments-mark-spoiler = Marquer la pièce jointe comme spoiler
+ attachments-remove-spoiler = Retirer le marquage spoiler
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Cliquez pour afficher le spoiler
+ attachments-pending-card-remove-attachment = Supprimer la pièce jointe
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Aperçu en taille réelle indisponible
+@@ -2315,6 +2316,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Confirmez avant d'o
+ reading-chat-reading-settings-hide-image-and-gif-links = Masquer les liens image et GIF
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Masquez les liens autonomes lorsque leur image ou leur aperçu GIF est affiché.
++reading-chat-reading-settings-blur-spoiler-media = Flouter les médias sous spoiler
++reading-chat-reading-settings-blur-spoiler-media-description = Afficher les images et vidéos marquées comme spoiler en aperçu flouté au lieu d’un bouton.
+ reading-chat-reading-settings-hide-blocked-messages = Masquer les messages des utilisateurs bloqués
+ reading-chat-reading-settings-hide-blocked-messages-description = Par défaut, les messages des utilisateurs bloqués sont regroupés dans une ligne « Messages bloqués ». Activez cette option pour supprimer entièrement ces lignes sur cet appareil. Les messages restent sur Discord et l'état lu/non lu ne change pas.
+ reading-chat-reading-settings-hide-ignored-messages = Masquer aussi les messages des utilisateurs ignorés
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 1202f5b9..8263094f 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Apri originale...
+ attachments-mark-spoiler = Contrassegna l’allegato come spoiler
+ attachments-remove-spoiler = Rimuovi il contrassegno spoiler
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Fai clic per mostrare lo spoiler
+ attachments-pending-card-remove-attachment = Rimuovi l'allegato
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Anteprima a grandezza intera non disponibile
+@@ -2315,6 +2316,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Conferma prima di a
+ reading-chat-reading-settings-hide-image-and-gif-links = Nascondi collegamenti a immagini e GIF
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Nascondi i collegamenti autonomi quando viene mostrata l'immagine o l'anteprima GIF.
++reading-chat-reading-settings-blur-spoiler-media = Sfoca i contenuti multimediali con spoiler
++reading-chat-reading-settings-blur-spoiler-media-description = Mostra immagini e video contrassegnati come spoiler come anteprime sfocate invece di un pulsante.
+ reading-chat-reading-settings-hide-blocked-messages = Nascondi i messaggi degli utenti bloccati
+ reading-chat-reading-settings-hide-blocked-messages-description = Per impostazione predefinita, i messaggi degli utenti bloccati vengono raggruppati in una riga "Messaggi bloccati". Attiva questa opzione per rimuovere del tutto quelle righe su questo dispositivo. I messaggi restano su Discord e lo stato letto/non letto non cambia.
+ reading-chat-reading-settings-hide-ignored-messages = Nascondi anche i messaggi degli utenti ignorati
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 3744eb52..14d0fc18 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -323,6 +323,7 @@ attachments-open-original-open-original = オリジナルを開く…
+ attachments-mark-spoiler = 添付ファイルをネタバレとしてマーク
+ attachments-remove-spoiler = ネタバレ指定を解除
+ attachments-spoiler-label = ネタバレ
++attachments-reveal-spoiler-hint = クリックしてスポイラーを表示
+ attachments-pending-card-remove-attachment = 添付ファイルを削除する
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = フルサイズのプレビューを表示できません
+@@ -5159,6 +5160,8 @@ invites-show-in-voice = ボイスチャンネルに { $count } 人参加中
+ invites-show-members-see-voice = ボイスチャンネルの参加者はサーバーメンバーのみ確認できます
+ invites-show-established = 開設日：{ $date }
+ keybinds-side-modifier-needs-global = このキーを使用するには、グローバルキーバインドを有効にしてください。
++reading-chat-reading-settings-blur-spoiler-media = スポイラーメディアをぼかす
++reading-chat-reading-settings-blur-spoiler-media-description = スポイラー付きの画像や動画をボタンではなくぼかしたプレビューとして表示します。
+ reading-chat-reading-settings-hide-blocked-messages = ブロックしたユーザーのメッセージを非表示にする
+ reading-chat-reading-settings-hide-blocked-messages-description = 通常、ブロックしたユーザーのメッセージは「ブロックしたメッセージ」の行に折りたたまれます。有効にすると、このデバイスではその行も表示されなくなります。Discord上のメッセージや既読・未読の状態は変わりません。
+ reading-chat-reading-settings-hide-ignored-messages = 無視したユーザーのメッセージも非表示にする
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index 8903c8bb..3622b205 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = 원본 열기…
+ attachments-mark-spoiler = 첨부 파일을 스포일러로 표시
+ attachments-remove-spoiler = 첨부 파일의 스포일러 표시 해제
+ attachments-spoiler-label = 스포일러
++attachments-reveal-spoiler-hint = 클릭하여 스포일러 보기
+ attachments-pending-card-remove-attachment = 첨부 파일 제거
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = 전체 크기 미리보기를 사용할 수 없음
+@@ -5277,6 +5278,8 @@ extensions-ui-tag-menus = 메뉴
+ extensions-ui-tag-utility = 유틸리티
+ 
+ # Context: reading_chat
++reading-chat-reading-settings-blur-spoiler-media = 스포일러 미디어 흐리게 표시
++reading-chat-reading-settings-blur-spoiler-media-description = 스포일러로 표시된 이미지와 동영상을 버튼 대신 흐린 미리보기로 표시합니다.
+ reading-chat-reading-settings-hide-blocked-messages = 차단한 사용자의 메시지 숨기기
+ # Context: reading_chat
+ reading-chat-reading-settings-hide-blocked-messages-description = 차단한 사용자의 메시지는 기본적으로 "차단한 메시지" 행으로 접힙니다. 이 옵션을 켜면 이 기기에서 해당 행을 완전히 없앱니다. 메시지는 Discord에 그대로 남으며 읽음 상태는 바뀌지 않습니다.
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 3fb724d3..d8ee9ca8 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -322,6 +322,7 @@ attachments-open-original-open-original = Otwórz oryginał…
+ attachments-mark-spoiler = Oznacz załącznik jako spoiler
+ attachments-remove-spoiler = Usuń oznaczenie spoilera
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Kliknij, aby odkryć spoiler
+ attachments-pending-card-remove-attachment = Usuń załącznik
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Podgląd w pełnym rozmiarze jest niedostępny
+@@ -5142,6 +5143,8 @@ invites-show-no-one-in-voice = Obecnie nikt nie jest na kanale głosowym
+ invites-show-in-voice = Na kanale głosowym: { $count }
+ invites-show-members-see-voice = Tylko członkowie serwera mogą zobaczyć uczestników kanału głosowego
+ invites-show-established = Utworzono { $date }
++reading-chat-reading-settings-blur-spoiler-media = Rozmywaj multimedia ze spoilerem
++reading-chat-reading-settings-blur-spoiler-media-description = Pokazuj obrazy i filmy oznaczone jako spoiler jako rozmyte podglądy zamiast przycisku odkrywania.
+ reading-chat-reading-settings-hide-blocked-messages = Ukrywaj wiadomości zablokowanych użytkowników
+ reading-chat-reading-settings-hide-blocked-messages-description = Domyślnie wiadomości zablokowanych osób są zwinięte w wiersz „Zablokowane wiadomości”. Włącz, aby całkowicie usunąć te wiersze na tym urządzeniu. Wiadomości pozostaną na Discordzie i zachowają oznaczenia przeczytania.
+ reading-chat-reading-settings-hide-ignored-messages = Ukrywaj również wiadomości ignorowanych użytkowników
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index 932b1e35..248c2e14 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Abra o original…
+ attachments-mark-spoiler = Marcar anexo como spoiler
+ attachments-remove-spoiler = Remover marcação de spoiler
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Clique para revelar o spoiler
+ attachments-pending-card-remove-attachment = Remover anexo
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Prévia em tamanho original indisponível
+@@ -2315,6 +2316,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Confirme antes de a
+ reading-chat-reading-settings-hide-image-and-gif-links = Ocultar links de imagens e GIFs
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Oculte links independentes quando a visualização de sua imagem ou GIF for exibida.
++reading-chat-reading-settings-blur-spoiler-media = Desfocar mídia com spoiler
++reading-chat-reading-settings-blur-spoiler-media-description = Mostrar imagens e vídeos marcados como spoiler como prévias desfocadas em vez de um botão.
+ reading-chat-reading-settings-hide-blocked-messages = Ocultar mensagens de usuários bloqueados
+ reading-chat-reading-settings-hide-blocked-messages-description = Por padrão, mensagens de usuários bloqueados ficam recolhidas em uma linha "Mensagens bloqueadas". Ative esta opção para remover essas linhas por completo neste dispositivo. As mensagens continuam no Discord, e o estado de lido/não lido não muda.
+ reading-chat-reading-settings-hide-ignored-messages = Ocultar também mensagens de usuários ignorados
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 38a874b8..494b645d 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -328,6 +328,7 @@ attachments-open-original-open-original = Открыть оригинал…
+ attachments-mark-spoiler = Пометить вложение как спойлер
+ attachments-remove-spoiler = Снять пометку спойлера
+ attachments-spoiler-label = Спойлер
++attachments-reveal-spoiler-hint = Нажмите, чтобы показать спойлер
+ attachments-pending-card-remove-attachment = Удалить вложение
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Полноразмерный просмотр недоступен
+@@ -2343,6 +2344,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Подтвержд
+ reading-chat-reading-settings-hide-image-and-gif-links = Скрывать ссылки на изображения и GIF
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Скрывать отдельные ссылки, когда показано превью их изображения или GIF.
++reading-chat-reading-settings-blur-spoiler-media = Размывать медиа со спойлером
++reading-chat-reading-settings-blur-spoiler-media-description = Показывать изображения и видео со спойлером как размытый предпросмотр вместо кнопки показа.
+ reading-chat-reading-settings-hide-blocked-messages = Скрывать сообщения заблокированных пользователей
+ reading-chat-reading-settings-hide-blocked-messages-description = По умолчанию сообщения заблокированных пользователей свёрнуты в строку «Заблокированные сообщения». Включите, чтобы полностью убрать эти строки на этом устройстве. Сообщения остаются в Discord, статус прочтения не меняется.
+ reading-chat-reading-settings-hide-ignored-messages = Скрывать также сообщения игнорируемых пользователей
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 6e9f7db8..33f80a41 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -328,6 +328,7 @@ attachments-open-original-open-original = Orijinali aç…
+ attachments-mark-spoiler = Eki spoiler olarak işaretle
+ attachments-remove-spoiler = Spoiler işaretini kaldır
+ attachments-spoiler-label = Spoiler
++attachments-reveal-spoiler-hint = Spoilerı göstermek için tıklayın
+ attachments-pending-card-remove-attachment = Eki kaldır
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Tam boyutlu önizleme kullanılamıyor
+@@ -2316,6 +2317,8 @@ reading-chat-reading-settings-confirm-before-opening-links = Bağlantıları aç
+ reading-chat-reading-settings-hide-image-and-gif-links = Resim ve GIF bağlantılarını gizle
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Resimleri veya GIF önizlemesi gösterildiğinde bağımsız bağlantıları gizleyin.
++reading-chat-reading-settings-blur-spoiler-media = Spoiler medyalarını bulanıklaştır
++reading-chat-reading-settings-blur-spoiler-media-description = Spoiler olarak işaretlenen görsel ve videoları düğme yerine bulanık önizleme olarak gösterir.
+ reading-chat-reading-settings-hide-blocked-messages = Engellenen kullanıcıların mesajlarını gizle
+ reading-chat-reading-settings-hide-blocked-messages-description = Engellenen kullanıcıların mesajları varsayılan olarak "Engellenen mesajlar" satırında katlanır. Bu satırları bu cihazda tamamen kaldırmak için bunu açın. Mesajlar Discord'da kalır ve okundu/okunmadı durumu değişmez.
+ reading-chat-reading-settings-hide-ignored-messages = Yok sayılan kullanıcıların mesajlarını da gizle
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index f093d750..5746b04e 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = Mở bản gốc…
+ attachments-mark-spoiler = Đánh dấu tệp đính kèm là nội dung tiết lộ
+ attachments-remove-spoiler = Bỏ đánh dấu nội dung tiết lộ
+ attachments-spoiler-label = Nội dung tiết lộ
++attachments-reveal-spoiler-hint = Nhấp để hiện nội dung ẩn
+ attachments-pending-card-remove-attachment = Xóa tệp đính kèm
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = Không thể xem trước kích thước đầy đủ
+@@ -2376,6 +2377,8 @@ reading-chat-reading-settings-hide-image-and-gif-links = Ẩn liên kết hình
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Ẩn các liên kết độc lập khi bản xem trước hình ảnh hoặc GIF của chúng được hiển thị.
+ # Context: chat_reading_settings
++reading-chat-reading-settings-blur-spoiler-media = Làm mờ ảnh và video ẩn
++reading-chat-reading-settings-blur-spoiler-media-description = Hiển thị ảnh và video đánh dấu spoiler dưới dạng bản xem trước bị làm mờ thay vì nút hiện.
+ reading-chat-reading-settings-hide-blocked-messages = Ẩn tin nhắn của người dùng bị chặn
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-blocked-messages-description = Theo mặc định, tin nhắn của người dùng bị chặn được thu gọn thành một hàng "Tin nhắn bị chặn". Bật tùy chọn này để xóa hẳn các hàng đó trên thiết bị này. Tin nhắn vẫn ở trên Discord và trạng thái chưa đọc/đã đọc không thay đổi.
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index 62c195b4..e7f968d5 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = 打开原始文件…
+ attachments-mark-spoiler = 将附件标记为剧透
+ attachments-remove-spoiler = 取消附件剧透标记
+ attachments-spoiler-label = 剧透
++attachments-reveal-spoiler-hint = 点击显示剧透内容
+ attachments-pending-card-remove-attachment = 移除附件
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = 无法显示原尺寸预览
+@@ -2337,6 +2338,8 @@ reading-chat-reading-settings-confirm-before-opening-links = 开启链接前先
+ reading-chat-reading-settings-hide-image-and-gif-links = 隐藏图片与 GIF 链接
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = 已显示图片或 GIF 预览时，隐藏独立链接。
++reading-chat-reading-settings-blur-spoiler-media = 模糊显示剧透媒体
++reading-chat-reading-settings-blur-spoiler-media-description = 将标记为剧透的图片和视频显示为模糊预览，而不是隐藏在显示按钮后。
+ reading-chat-reading-settings-hide-blocked-messages = 隐藏已屏蔽用户的消息
+ reading-chat-reading-settings-hide-blocked-messages-description = 默认情况下，已屏蔽用户的消息会折叠为一行“已屏蔽的消息”。开启后，此设备上将完全移除这些行。消息仍保留在 Discord 上，已读/未读状态也不会改变。
+ reading-chat-reading-settings-hide-ignored-messages = 同时隐藏已忽略用户的消息
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index 9b669661..9e4b8abe 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -327,6 +327,7 @@ attachments-open-original-open-original = 開啟原始檔案…
+ attachments-mark-spoiler = 將附件標記為暴雷內容
+ attachments-remove-spoiler = 取消附件的暴雷標記
+ attachments-spoiler-label = 暴雷內容
++attachments-reveal-spoiler-hint = 點擊顯示劇透內容
+ attachments-pending-card-remove-attachment = 移除附件
+ # Context: pending_viewer
+ attachments-pending-viewer-full-size-unavailable = 無法顯示原尺寸預覽
+@@ -2337,6 +2338,8 @@ reading-chat-reading-settings-confirm-before-opening-links = 開啟連結前先
+ reading-chat-reading-settings-hide-image-and-gif-links = 隱藏圖片與 GIF 連結
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = 已顯示圖片或 GIF 預覽時，隱藏獨立連結。
++reading-chat-reading-settings-blur-spoiler-media = 模糊顯示劇透媒體
++reading-chat-reading-settings-blur-spoiler-media-description = 將標記為劇透的圖片與影片顯示為模糊預覽，而不是隱藏在顯示按鈕後。
+ reading-chat-reading-settings-hide-blocked-messages = 隱藏已封鎖使用者的訊息
+ reading-chat-reading-settings-hide-blocked-messages-description = 已封鎖使用者的訊息預設會收合成一列「已封鎖的訊息」。開啟後，這台裝置會完全移除這些列。訊息仍保留在 Discord 上，已讀／未讀狀態也不會改變。
+ reading-chat-reading-settings-hide-ignored-messages = 也隱藏已忽略使用者的訊息
+diff --git a/crates/ui/src/attachments.rs b/crates/ui/src/attachments.rs
+index 92d0037f..ac58d62b 100644
+--- a/crates/ui/src/attachments.rs
++++ b/crates/ui/src/attachments.rs
+@@ -205,6 +205,35 @@ pub(crate) fn spoiler_cover(ui: &egui::Ui, rect: Rect) {
+ 	);
+ }
+ 
++/// Paints the classic Discord-style dark scrim and centered "SPOILER" pill over blurred media.
++pub(crate) fn paint_spoiler_overlay(ui: &egui::Ui, rect: Rect, radius: u8, hovered: bool) {
++	let scrim = if hovered {
++		egui::Color32::from_black_alpha(64)
++	} else {
++		egui::Color32::from_black_alpha(96)
++	};
++	let painter = ui.painter().with_clip_rect(rect);
++	painter.rect_filled(rect, radius, scrim);
++
++	let label = crate::i18n::translate("attachments-spoiler-label").to_uppercase();
++	let font = egui::FontId::new(12.5, design::semibold_family(ui.ctx()));
++	let galley = painter.layout_no_wrap(label, font, egui::Color32::WHITE);
++	let pad = egui::vec2(14.0, 6.0);
++	let pill_size = (galley.size() + pad * 2.0).min(rect.size());
++	let pill_rect = Rect::from_center_size(rect.center(), pill_size);
++	let pill_fill = if hovered {
++		egui::Color32::from_black_alpha(220)
++	} else {
++		egui::Color32::from_black_alpha(185)
++	};
++	painter.rect_filled(pill_rect, pill_size.y * 0.5, pill_fill);
++	painter.galley(
++		pill_rect.center() - galley.size() * 0.5,
++		galley,
++		egui::Color32::WHITE,
++	);
++}
++
+ /// Card for a file that will be uploaded with the next message.
+ pub fn pending_card(
+ 	ui: &mut egui::Ui,
+@@ -494,6 +523,7 @@ pub fn show(
+ 		demo,
+ 		surface,
+ 		card_surface,
++		None,
+ 	);
+ }
+ 
+@@ -511,6 +541,7 @@ pub(crate) fn show_subset(
+ 	demo: bool,
+ 	surface: &mut crate::select::Surface,
+ 	card_surface: design::MessageCardSurface,
++	mut spoiler_reveals: Option<&mut Vec<Id>>,
+ ) {
+ 	for group in attachments.chunk_by(|a, b| a.is_image() == b.is_image()) {
+ 		if group[0].is_image() {
+@@ -521,6 +552,33 @@ pub(crate) fn show_subset(
+ 					ui.horizontal_top(|ui| {
+ 						for attachment in row {
+ 							ui.push_id(("attachment", attachment.id), |ui| {
++								let concealed =
++									spoiler_reveals.as_deref().is_some_and(|revealed| {
++										crate::embeds::attachment_spoiler(attachment)
++											&& !revealed.contains(&attachment.id)
++									});
++								if concealed {
++									let response = images.show_spoiler_media(
++										ui,
++										&attachment.media,
++										artwork_size(attachment, size),
++										demo,
++										if columns == 3 {
++											Surface::Banner
++										} else {
++											Surface::Inline
++										},
++									);
++									surface.keep(&response);
++									if response.clicked()
++										&& let Some(revealed) = spoiler_reveals.as_deref_mut()
++										&& !revealed.contains(&attachment.id)
++										&& revealed.len() < model::MAX_ATTACHMENTS
++									{
++										revealed.push(attachment.id);
++									}
++									return;
++								}
+ 								let image = images
+ 									.show_media(
+ 										ui,
+@@ -599,17 +657,33 @@ pub(crate) fn show_subset(
+ 			for attachment in group {
+ 				ui.push_id(("attachment", attachment.id), |ui| {
+ 					if attachment.is_video() {
+-						let response = video.show(
+-							ui,
+-							message,
+-							attachment,
+-							crate::video::VideoOrigin::Attachment,
+-							download,
+-							opening,
+-							demo,
+-						);
+-						surface.keep(&response);
+-						media_context_menu(&response, attachment, download, opening, demo);
++						let concealed = spoiler_reveals.as_deref().is_some_and(|revealed| {
++							crate::embeds::attachment_spoiler(attachment)
++								&& !revealed.contains(&attachment.id)
++						});
++						if concealed {
++							let response = video.show_spoiler(ui, attachment);
++							surface.keep(&response);
++							if response.clicked()
++								&& let Some(revealed) = spoiler_reveals.as_deref_mut()
++								&& !revealed.contains(&attachment.id)
++								&& revealed.len() < model::MAX_ATTACHMENTS
++							{
++								revealed.push(attachment.id);
++							}
++						} else {
++							let response = video.show(
++								ui,
++								message,
++								attachment,
++								crate::video::VideoOrigin::Attachment,
++								download,
++								opening,
++								demo,
++							);
++							surface.keep(&response);
++							media_context_menu(&response, attachment, download, opening, demo);
++						}
+ 					} else if attachment.is_audio() {
+ 						let response = audio.show(
+ 							ui,
+diff --git a/crates/ui/src/avatars.rs b/crates/ui/src/avatars.rs
+index 87392f0a..41916daf 100644
+--- a/crates/ui/src/avatars.rs
++++ b/crates/ui/src/avatars.rs
+@@ -11,7 +11,7 @@ use std::{
+ 	time::{Duration, Instant},
+ };
+ 
+-pub(crate) use media::{Quality, Surface};
++pub(crate) use media::{Quality, Surface, blur_for_spoiler};
+ 
+ pub type GifFrames = Vec<(Duration, std::sync::Arc<ColorImage>)>;
+ const ANIMATIONS: usize = 128;
+diff --git a/crates/ui/src/avatars/media.rs b/crates/ui/src/avatars/media.rs
+index f6f6a4e9..b191fb51 100644
+--- a/crates/ui/src/avatars/media.rs
++++ b/crates/ui/src/avatars/media.rs
+@@ -30,9 +30,93 @@ const HELD: usize = 4;
+ const ATTEMPTS: usize = 8;
+ const FADE: Duration = Duration::from_millis(150);
+ const DIM: f32 = 48.0;
++const SPOILER_BLUR_EDGE: usize = 24;
+ // Keep recent scroll-back cheap without retaining a day's inline image textures.
+ const IDLE_TEXTURES: Duration = Duration::from_secs(60);
+ 
++/// Downscales an image to a tiny bounded grid and runs two separable box-blur passes so
++/// GPU bilinear filtering presents a smooth, unrecognizable blurred spoiler preview.
++pub(crate) fn blur_for_spoiler(image: &ColorImage) -> ColorImage {
++	let [src_w, src_h] = image.resolution();
++	if src_w == 0 || src_h == 0 {
++		return ColorImage::filled([1, 1], Color32::TRANSPARENT);
++	}
++	let (dst_w, dst_h) = fit_edge(src_w as u32, src_h as u32, SPOILER_BLUR_EDGE as u32);
++	let (dst_w, dst_h) = (dst_w as usize, dst_h as usize);
++	let src = image.pixels();
++	let mut pixels = vec![Color32::TRANSPARENT; dst_w * dst_h];
++	for y in 0..dst_h {
++		let y0 = y * src_h / dst_h;
++		let y1 = ((y + 1) * src_h / dst_h).max(y0 + 1).min(src_h);
++		for x in 0..dst_w {
++			let x0 = x * src_w / dst_w;
++			let x1 = ((x + 1) * src_w / dst_w).max(x0 + 1).min(src_w);
++			let (mut r, mut g, mut b, mut a, mut count) = (0u64, 0u64, 0u64, 0u64, 0u64);
++			for sy in y0..y1 {
++				let row = sy * src_w;
++				for sx in x0..x1 {
++					let [pr, pg, pb, pa] = src[row + sx].to_array();
++					r += u64::from(pr);
++					g += u64::from(pg);
++					b += u64::from(pb);
++					a += u64::from(pa);
++					count += 1;
++				}
++			}
++			let count = count.max(1);
++			pixels[y * dst_w + x] = Color32::from_rgba_premultiplied(
++				(r / count) as u8,
++				(g / count) as u8,
++				(b / count) as u8,
++				(a / count) as u8,
++			);
++		}
++	}
++	let mut scratch = vec![Color32::TRANSPARENT; dst_w * dst_h];
++	for _ in 0..2 {
++		for y in 0..dst_h {
++			let row = y * dst_w;
++			for x in 0..dst_w {
++				let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
++				for dx in -2isize..=2 {
++					let sx = (x as isize + dx).clamp(0, dst_w as isize - 1) as usize;
++					let [pr, pg, pb, pa] = pixels[row + sx].to_array();
++					r += u32::from(pr);
++					g += u32::from(pg);
++					b += u32::from(pb);
++					a += u32::from(pa);
++				}
++				scratch[row + x] = Color32::from_rgba_premultiplied(
++					(r / 5) as u8,
++					(g / 5) as u8,
++					(b / 5) as u8,
++					(a / 5) as u8,
++				);
++			}
++		}
++		for y in 0..dst_h {
++			for x in 0..dst_w {
++				let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
++				for dy in -2isize..=2 {
++					let sy = (y as isize + dy).clamp(0, dst_h as isize - 1) as usize;
++					let [pr, pg, pb, pa] = scratch[sy * dst_w + x].to_array();
++					r += u32::from(pr);
++					g += u32::from(pg);
++					b += u32::from(pb);
++					a += u32::from(pa);
++				}
++				pixels[y * dst_w + x] = Color32::from_rgba_premultiplied(
++					(r / 5) as u8,
++					(g / 5) as u8,
++					(b / 5) as u8,
++					(a / 5) as u8,
++				);
++			}
++		}
++	}
++	ColorImage::new([dst_w, dst_h], pixels)
++}
++
+ /// Scale `width`×`height` so the longer side is at most `edge`, never upscaling.
+ pub fn fit_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
+ 	let longest = u64::from(width.max(height)).max(u64::from(edge));
+@@ -344,6 +428,10 @@ struct Slot {
+ 	/// The decoded media had more than one frame, so it is a clip even when no frames
+ 	/// are held right now. Kept across animation toggles, unlike `learned`.
+ 	animated: bool,
++	/// Whether a spoiler preview has asked for a tiny blurred texture of this source.
++	wants_blur: bool,
++	/// Tiny (<=24px) blurred texture painted for concealed spoiler images without ThumbHash.
++	blurred: Option<TextureHandle>,
+ 	used: u64,
+ }
+ 
+@@ -659,6 +747,14 @@ impl MediaLibrary {
+ 		if motion == Motion::Still {
+ 			slot.forget(motion, size);
+ 		}
++		if slot.wants_blur && slot.blurred.is_none() {
++			slot.blurred = Some(ctx.load_texture(
++				"spoiler-blur",
++				blur_for_spoiler(&image),
++				egui::TextureOptions::LINEAR,
++			));
++			slot.wants_blur = false;
++		}
+ 		let texture = ctx.load_texture("service-image", image, egui::TextureOptions::LINEAR);
+ 		self.clock += 1;
+ 		let used = self.clock;
+@@ -1386,6 +1482,132 @@ impl Avatars {
+ 		Shown { response, quality }
+ 	}
+ 
++	/// Renders a concealed spoiler image at its normal inline size using a blurred preview
++	/// (ThumbHash when present, otherwise a tiny blurred still) and a click-to-reveal overlay.
++	pub(crate) fn show_spoiler_media(
++		&mut self,
++		ui: &mut egui::Ui,
++		media: &model::EmbedMedia,
++		max_size: egui::Vec2,
++		demo: bool,
++		surface: Surface,
++	) -> egui::Response {
++		let bound = surface.point_limit();
++		let max_size = egui::vec2(
++			max_size.x.min(ui.available_width()).clamp(1.0, bound),
++			max_size.y.clamp(1.0, bound),
++		);
++		let native = (media.width > 0 && media.height > 0)
++			.then(|| [media.width.min(16384), media.height.min(16384)]);
++		let original = self
++			.media_dimensions(media)
++			.map_or(egui::vec2(320.0, 180.0), |[width, height]| {
++				egui::vec2(width as f32, height as f32)
++			});
++		let scale = (max_size.x / original.x).min(max_size.y / original.y).min(
++			if surface.allows_upscale() || native.is_none() {
++				f32::INFINITY
++			} else {
++				1.0
++			},
++		);
++		let size = if surface.covers() {
++			max_size
++		} else {
++			(original * scale).max(egui::vec2(1.0, 1.0))
++		};
++		let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
++		if ui.is_rect_visible(rect) {
++			let cover = surface.covers();
++			let radius = if cover { 8 } else { 5 };
++			let painted = self.paint_placeholder(ui, &media.placeholder, rect, radius, cover)
++				|| self.paint_blurred_source(ui, media, rect, native, radius, cover, demo);
++			if !painted {
++				let colors = crate::design::palette(ui);
++				ui.painter().rect_filled(rect, radius, colors.canvas);
++			}
++			crate::attachments::paint_spoiler_overlay(
++				ui,
++				rect,
++				radius,
++				response.hovered() || response.has_focus(),
++			);
++		}
++		let hint = crate::i18n::translate("attachments-reveal-spoiler-hint");
++		response.widget_info(|| {
++			egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint.clone())
++		});
++		response
++			.on_hover_cursor(egui::CursorIcon::PointingHand)
++			.on_hover_text(hint)
++	}
++
++	#[allow(clippy::too_many_arguments)]
++	fn paint_blurred_source(
++		&mut self,
++		ui: &mut egui::Ui,
++		media: &model::EmbedMedia,
++		rect: egui::Rect,
++		native: Option<[u32; 2]>,
++		radius: u8,
++		cover: bool,
++		demo: bool,
++	) -> bool {
++		let Some((raw, _)) = pick(media, false) else {
++			return false;
++		};
++		let Some(source) = self.media.source(raw) else {
++			return false;
++		};
++		let pass = ui.ctx().cumulative_pass_nr();
++		self.media.sweep(pass);
++		if let Some(blurred) = self.media.slot(&source).blurred.clone() {
++			paint_texture(ui, &blurred, rect, radius, cover, Color32::WHITE);
++			return true;
++		}
++		let size = Size::new(
++			Edge::for_target(64.0, native.map(|[width, height]| width.max(height))),
++			native,
++		);
++		let rendition = Rendition {
++			source: source.clone(),
++			motion: Motion::Still,
++			size,
++			lane: Lane::Inline,
++		};
++		self.media.slot(&source).wants_blur = true;
++		#[cfg(any(test, feature = "demo"))]
++		if demo {
++			self.media.accept_demo(ui.ctx(), &rendition);
++			if let Some(blurred) = self.media.slot(&source).blurred.clone() {
++				paint_texture(ui, &blurred, rect, radius, cover, Color32::WHITE);
++				return true;
++			}
++		}
++		let now = Instant::now();
++		let attempt = self.media.slot(&source).attempt(Motion::Still, size);
++		let should_request = match attempt {
++			Some(Attempt::Pending | Attempt::Rejected) => false,
++			Some(Attempt::Failed(at)) => now.saturating_duration_since(at) >= RETRY,
++			None => true,
++		};
++		if !demo
++			&& (!self.viewport_pending.is_empty()
++				|| matches!(attempt, Some(Attempt::Pending))
++				|| should_request)
++		{
++			let key = rendition.key();
++			self.touch_viewport_pending(&key);
++			if should_request && self.requests.len() < REQUESTS {
++				self.request_viewport_key(key);
++				self.media
++					.slot(&source)
++					.record(Motion::Still, size, Attempt::Pending);
++			}
++		}
++		false
++	}
++
+ 	#[allow(clippy::too_many_arguments)]
+ 	fn paint_media(
+ 		&mut self,
+@@ -1705,3 +1927,18 @@ pub fn debug_heic_layout_check() {
+ 	let rect = frame(&mut images, Surface::Viewer);
+ 	assert!((rect.width() / rect.height() - 4.0 / 3.0).abs() < 0.01);
+ }
++
++#[test]
++fn blur_for_spoiler_bounds_dimensions_and_softens_sharp_edges() {
++	let mut image = ColorImage::filled([128, 64], Color32::BLACK);
++	for y in 0..64 {
++		for x in 64..128 {
++			image.pixels_mut()[y * 128 + x] = Color32::WHITE;
++		}
++	}
++	let blurred = blur_for_spoiler(&image);
++	assert_eq!(blurred.resolution(), [24, 12]);
++	// The sharp black/white boundary at the middle must blend into intermediate grays.
++	let center = blurred.pixels()[6 * 24 + 12];
++	assert!(center.r() > 40 && center.r() < 215, "center={center:?}");
++}
+diff --git a/crates/ui/src/components.rs b/crates/ui/src/components.rs
+index c4bf4aec..f6b797f4 100644
+--- a/crates/ui/src/components.rs
++++ b/crates/ui/src/components.rs
+@@ -14,6 +14,7 @@ pub(crate) struct MediaUi<'a> {
+ 	pub download: &'a mut crate::attachments::DownloadUi,
+ 	pub audio: &'a mut crate::audio::AudioUi,
+ 	pub video: &'a mut crate::video::VideoUi,
++	pub blur_spoilers: bool,
+ }
+ 
+ #[derive(Default)]
+@@ -1146,6 +1147,34 @@ fn show_media(
+ 		))
+ 		.value();
+ 		if attachment.spoiler && !revealed.contains(&reveal_id) {
++			if media_ui.blur_spoilers && (attachment.is_image() || attachment.is_video()) {
++				let mut comp_revealed = Vec::new();
++				let mut surface =
++					crate::select::Surface::new(ui, ("component-attachment", attachment.id));
++				crate::attachments::show_subset(
++					ui,
++					message,
++					std::slice::from_ref(attachment),
++					avatars,
++					media_ui.viewing,
++					opening,
++					media_ui.download,
++					media_ui.audio,
++					media_ui.video,
++					demo,
++					&mut surface,
++					card_surface,
++					Some(&mut comp_revealed),
++				);
++				surface.finish(ui);
++				if comp_revealed.contains(&attachment.id) {
++					if revealed.len() >= 256 {
++						revealed.clear();
++					}
++					revealed.insert(reveal_id);
++				}
++				return;
++			}
+ 			if ui
+ 				.button(crate::i18n::translate(
+ 					"components-show-media-reveal-spoiler-attachment",
+@@ -1174,6 +1203,7 @@ fn show_media(
+ 			demo,
+ 			&mut surface,
+ 			card_surface,
++			None,
+ 		);
+ 		surface.finish(ui);
+ 		if *media_ui.viewing != previous_view
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 905dbc4a..9011cdac 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -446,6 +446,8 @@ pub struct MessagingUi {
+ 	pub hide_ignored_messages: bool,
+ 	/// Server tags stay in profiles and lists; this only leaves them out of message headers.
+ 	pub hide_chat_server_tags: bool,
++	/// How concealed spoiler images and videos appear in chat before the reader reveals them.
++	pub spoiler_media_style: model::SpoilerMediaStyle,
+ 	pub show_hidden_channels: bool,
+ 	pub text_sizes: model::TextSizes,
+ 	/// Folds the home list's message requests away; the device preference restores it.
+@@ -1718,6 +1720,7 @@ impl MessagingUi {
+ 			hide_blocked_messages: self.hide_blocked_messages,
+ 			hide_ignored_messages: self.hide_ignored_messages,
+ 			hide_chat_server_tags: self.hide_chat_server_tags,
++			spoiler_media_style: self.spoiler_media_style,
+ 			startup_enabled: self.startup_enabled,
+ 			startup_minimized: self.startup_minimized,
+ 			startup_available: self.startup_available,
+@@ -6759,6 +6762,7 @@ impl MessagingUi {
+ 				self.timeline.hide_ignored_messages = self.hide_ignored_messages;
+ 				self.timeline.hide_server_tags =
+ 					self.hide_chat_server_tags || self.cosmetics.hide_clan_tags;
++				self.timeline.spoiler_media_style = self.spoiler_media_style;
+ 				self.timeline.compact_messages = self.reading_preferences.compact_messages;
+ 				self.timeline.double_click_reaction = self
+ 					.reading_preferences
+diff --git a/crates/ui/src/reading.rs b/crates/ui/src/reading.rs
+index 25c3cad3..c9fde158 100644
+--- a/crates/ui/src/reading.rs
++++ b/crates/ui/src/reading.rs
+@@ -167,6 +167,22 @@ impl MessagingUi {
+ 				&mut value.hide_media_links,
+ 			);
+ 			design::card_divider(ui);
++			let mut blur_spoilers = self.spoiler_media_style == model::SpoilerMediaStyle::Blur;
++			if design::switch(
++				ui,
++				"reading-chat-reading-settings-blur-spoiler-media",
++				Some("reading-chat-reading-settings-blur-spoiler-media-description"),
++				&mut blur_spoilers,
++			)
++			.changed()
++			{
++				self.spoiler_media_style = if blur_spoilers {
++					model::SpoilerMediaStyle::Blur
++				} else {
++					model::SpoilerMediaStyle::Button
++				};
++			}
++			design::card_divider(ui);
+ 			design::switch(
+ 				ui,
+ 				"reading-chat-reading-settings-hide-blocked-messages",
+@@ -282,6 +298,7 @@ impl MessagingUi {
+ 			self.hide_blocked_messages = false;
+ 			self.hide_ignored_messages = false;
+ 			self.hide_chat_server_tags = false;
++			self.spoiler_media_style = model::SpoilerMediaStyle::default();
+ 			value.compact_messages = defaults.compact_messages;
+ 			value.double_click_reaction_enabled = defaults.double_click_reaction_enabled;
+ 			value.double_click_reaction = defaults.double_click_reaction;
+@@ -380,7 +397,7 @@ mod tests {
+ 				egui::RawInput {
+ 					screen_rect: Some(egui::Rect::from_min_size(
+ 						egui::Pos2::ZERO,
+-						egui::vec2(480.0, 1400.0),
++						egui::vec2(480.0, 1800.0),
+ 					)),
+ 					events,
+ 					..Default::default()
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index bd3e0157..d1fe6f23 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -159,7 +159,7 @@ impl Page {
+ 				"appearance customization font typography import ttf otf primary accent hex window effects transparency blur gradient names cosmetics decorations theme dark light system mode zoom scale layout sidebar width people members member list reset colour color preset"
+ 			}
+ 			Self::Chat => {
+-				"chat messages media reading animate animated gifs autoplay hide image links confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert"
++				"chat messages media reading animate animated gifs autoplay hide image links spoiler spoilers blur blurred reveal confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert"
+ 			}
+ 			Self::MessagingPermissions => {
+ 				"messaging permissions spam filters direct messages dm friend requests personalized connected games"
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index faca3af8..fdba2800 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -72,6 +72,8 @@ pub struct TimelineView {
+ 	applied_hide_ignored_messages: bool,
+ 	pub(super) compact_messages: bool,
+ 	applied_compact_messages: bool,
++	pub(super) spoiler_media_style: model::SpoilerMediaStyle,
++	applied_spoiler_media_style: model::SpoilerMediaStyle,
+ 	pub(super) gif_favorite: Option<model::Gif>,
+ 	pub(super) invite_requests: Vec<String>,
+ 	pub(super) invite_action: Option<crate::invites::Action>,
+@@ -211,6 +213,8 @@ struct Revealed {
+ 	content: u64,
+ 	text: u32,
+ 	media: bool,
++	/// Individually revealed spoiler attachments (bounded by `model::MAX_ATTACHMENTS`).
++	attachments: Vec<Id>,
+ }
+ impl Revealed {
+ 	fn fingerprint(message: &Message) -> u64 {
+@@ -220,16 +224,24 @@ impl Revealed {
+ 		message.attachments.hash(&mut hasher);
+ 		hasher.finish()
+ 	}
++	#[cfg(test)]
+ 	fn new(message: &Message, text: u32, media: bool) -> Self {
++		Self::with_attachments(message, text, media, Vec::new())
++	}
++	fn with_attachments(message: &Message, text: u32, media: bool, attachments: Vec<Id>) -> Self {
+ 		Self {
+ 			content: Self::fingerprint(message),
+ 			text,
+ 			media,
++			attachments,
+ 		}
+ 	}
+ 	fn matches(&self, message: &Message) -> bool {
+ 		self.content == Self::fingerprint(message)
+ 	}
++	fn attachment_revealed(&self, attachment_id: Id) -> bool {
++		self.media || self.attachments.contains(&attachment_id)
++	}
+ }
+ pub fn visible_range(rows: &[(Id, f32)], min: f32, max: f32) -> (usize, usize, f32) {
+ 	let mut top = 0.0;
+@@ -2701,21 +2713,25 @@ impl TimelineView {
+ 		attachment: &model::Attachment,
+ 		origin: crate::video::VideoOrigin,
+ 	) -> bool {
+-		self.revealed
+-			.get(&message.id)
+-			.is_some_and(|reveal| reveal.media && reveal.matches(message))
+-			|| match origin {
+-				crate::video::VideoOrigin::Embed => !crate::embeds::has_embed_spoilers(message),
+-				crate::video::VideoOrigin::Attachment => {
+-					!crate::embeds::attachment_spoiler(attachment)
+-						|| self.component_viewing
+-							== Some((
+-								message.id,
+-								egui::Id::unique((&message.components, &message.attachments))
+-									.value(),
+-							))
++		self.revealed.get(&message.id).is_some_and(|reveal| {
++			reveal.matches(message)
++				&& match origin {
++					crate::video::VideoOrigin::Embed => reveal.media,
++					crate::video::VideoOrigin::Attachment => {
++						reveal.attachment_revealed(attachment.id)
++					}
+ 				}
++		}) || match origin {
++			crate::video::VideoOrigin::Embed => !crate::embeds::has_embed_spoilers(message),
++			crate::video::VideoOrigin::Attachment => {
++				!crate::embeds::attachment_spoiler(attachment)
++					|| self.component_viewing
++						== Some((
++							message.id,
++							egui::Id::unique((&message.components, &message.attachments)).value(),
++						))
+ 			}
++		}
+ 	}
+ 
+ 	/// Fixture-only: open the media viewer on one attachment.
+@@ -2959,6 +2975,8 @@ impl TimelineView {
+ 				hide_blocked_messages: self.hide_blocked_messages,
+ 				hide_ignored_messages: self.hide_ignored_messages,
+ 				hide_server_tags: self.hide_server_tags,
++				spoiler_media_style: self.spoiler_media_style,
++				applied_spoiler_media_style: self.spoiler_media_style,
+ 				instant_scrolling: self.instant_scrolling,
+ 				suppressed_deleted_highlight: std::mem::take(
+ 					&mut self.suppressed_deleted_highlight,
+@@ -3070,13 +3088,15 @@ impl TimelineView {
+ 			|| self.hide_blocked_messages != self.applied_hide_blocked_messages
+ 			|| self.hide_ignored_messages != self.applied_hide_ignored_messages
+ 			|| self.compact_messages != self.applied_compact_messages
+-			|| self.hide_server_tags != self.applied_hide_server_tags;
++			|| self.hide_server_tags != self.applied_hide_server_tags
++			|| self.spoiler_media_style != self.applied_spoiler_media_style;
+ 		let dimensions_changed = width_changed || content_dimensions_changed;
+ 		self.applied_hide_media_links = self.hide_media_links;
+ 		self.applied_hide_blocked_messages = self.hide_blocked_messages;
+ 		self.applied_hide_ignored_messages = self.hide_ignored_messages;
+ 		self.applied_compact_messages = self.compact_messages;
+ 		self.applied_hide_server_tags = self.hide_server_tags;
++		self.applied_spoiler_media_style = self.spoiler_media_style;
+ 		// The extension tweak and the device preference are alternatives for the same filter; a
+ 		// plugin can only turn blocked rows off, and only the preference widens it to ignored
+ 		// authors.
+@@ -4590,9 +4610,16 @@ impl TimelineView {
+ 												.revealed
+ 												.get(&id)
+ 												.filter(|reveal| reveal.matches(message));
+-											let before = reveal.map_or((0, false), |reveal| {
+-												(reveal.text, reveal.media)
+-											});
++											let before = reveal.map_or_else(
++												|| (0, false, Vec::new()),
++												|reveal| {
++													(
++														reveal.text,
++														reveal.media,
++														reveal.attachments.clone(),
++													)
++												},
++											);
+ 											let mut text =
+ 												if formatted.spoilers { before.0 } else { 0 };
+ 											queue_missing_channel_reference(
+@@ -4602,6 +4629,7 @@ impl TimelineView {
+ 												text,
+ 											);
+ 											let mut media = before.1;
++											let mut revealed_attachments = before.2.clone();
+ 											let content_shown =
+ 												system.as_ref().is_some_and(|s| s.content_shown);
+ 											let mut edit_marker = message.edited.then_some(
+@@ -4690,18 +4718,35 @@ impl TimelineView {
+ 													.color(colors.muted),
+ 												);
+ 											}
+-											let concealed =
+-												crate::embeds::has_media_spoilers(message)
++											let blur_spoilers = self.spoiler_media_style
++												== model::SpoilerMediaStyle::Blur;
++											let is_blur_media = |a: &model::Attachment| {
++												a.is_image() || a.is_video()
++											};
++											let embed_concealed =
++												crate::embeds::has_embed_spoilers(message)
+ 													&& !media;
++											let button_concealed_attachment =
++												|a: &model::Attachment| {
++													!media
++														&& crate::embeds::attachment_spoiler(a)
++														&& !before.2.contains(&a.id)
++														&& !(blur_spoilers && is_blur_media(a))
++												};
++											let show_reveal_button = embed_concealed
++												|| (!message.extra_content.components_v2
++													&& message
++														.attachments
++														.iter()
++														.any(button_concealed_attachment));
+ 											if !message.extra_content.components_v2 {
+ 												let previous_view = self.viewing;
+-												// Unmarked attachments stay visible; only spoilered ones wait for the reveal.
++												// Unmarked attachments stay visible; in blur mode, spoilered
++												// images and videos stay inline behind a blurred overlay while
++												// other spoilered files wait for the reveal button.
+ 												for run in message
+ 													.attachments
+-													.split(|a| {
+-														concealed
+-															&& crate::embeds::attachment_spoiler(a)
+-													})
++													.split(button_concealed_attachment)
+ 													.filter(|run| !run.is_empty())
+ 												{
+ 													crate::attachments::show_subset(
+@@ -4717,6 +4762,8 @@ impl TimelineView {
+ 														state.demo,
+ 														&mut surface,
+ 														crate::design::MessageCardSurface::Conversation,
++														(blur_spoilers && !media)
++															.then_some(&mut revealed_attachments),
+ 													);
+ 												}
+ 												if self.viewing != previous_view {
+@@ -4724,18 +4771,17 @@ impl TimelineView {
+ 													self.embed_viewing = None;
+ 												}
+ 											}
+-											if concealed {
++											if show_reveal_button {
+ 												let reveal = ui.button(crate::i18n::translate(
+ 													"timeline-show-with-scroll-reveal-spoiler-media",
+ 												));
+ 												surface.keep(&reveal);
+ 												if reveal.clicked() {
+ 													media = true;
++													revealed_attachments.clear();
+ 												}
+ 											}
+-											if !concealed
+-												|| !crate::embeds::has_embed_spoilers(message)
+-											{
++											if !embed_concealed {
+ 												let invite_top = ui.cursor().top();
+ 												crate::invites::show(
+ 													ui,
+@@ -4789,13 +4835,22 @@ impl TimelineView {
+ 													),
+ 												));
+ 											}
+-											if before != (text, media) {
+-												if text == 0 && !media {
++											if before != (text, media, revealed_attachments.clone())
++											{
++												if text == 0
++													&& !media
++													&& revealed_attachments.is_empty()
++												{
+ 													self.revealed.remove(&id);
+ 												} else {
+ 													self.revealed.insert(
+ 														id,
+-														Revealed::new(message, text, media),
++														Revealed::with_attachments(
++															message,
++															text,
++															media,
++															revealed_attachments,
++														),
+ 													);
+ 												}
+ 												self.heights.remove(&id);
+@@ -4816,6 +4871,8 @@ impl TimelineView {
+ 															download: &mut self.download,
+ 															audio: &mut self.audio,
+ 															video: &mut self.video,
++															blur_spoilers: self.spoiler_media_style
++																== model::SpoilerMediaStyle::Blur,
+ 														},
+ 													)
+ 												});
+@@ -6267,10 +6324,10 @@ impl TimelineView {
+ 			}
+ 		}
+ 		if let Some((message_id, attachment_id)) = self.viewing {
+-			let revealed = |m: &Message| {
+-				self.revealed
+-					.get(&m.id)
+-					.is_some_and(|reveal| reveal.media && reveal.matches(m))
++			let attachment_revealed = |m: &Message, target_id: Id| {
++				self.revealed.get(&m.id).is_some_and(|reveal| {
++					reveal.attachment_revealed(target_id) && reveal.matches(m)
++				})
+ 			};
+ 			let message = state
+ 				.timeline
+@@ -6292,22 +6349,23 @@ impl TimelineView {
+ 								egui::Id::unique((&m.components, &m.attachments)).value(),
+ 							)
+ 					} else {
+-						revealed(m)
+-							|| m.attachments.iter().any(|a| {
+-								a.id == attachment_id && !crate::embeds::attachment_spoiler(a)
+-							})
++						m.attachments.iter().any(|a| {
++							a.id == attachment_id
++								&& (!crate::embeds::attachment_spoiler(a)
++									|| attachment_revealed(m, a.id))
++						})
+ 					}
+ 				});
+ 			self.viewing = message.and_then(|m| {
+ 				// Paging an unrevealed message never steps onto a spoilered attachment.
+-				let gallery = if revealed(m) {
+-					&m.attachments[..]
+-				} else {
+-					m.attachments
+-						.split(crate::embeds::attachment_spoiler)
+-						.find(|run| run.iter().any(|a| a.id == attachment_id))
+-						.unwrap_or(&[])
+-				};
++				let gallery: Vec<model::Attachment> = m
++					.attachments
++					.iter()
++					.filter(|a| {
++						!crate::embeds::attachment_spoiler(a) || attachment_revealed(m, a.id)
++					})
++					.cloned()
++					.collect();
+ 				crate::attachments::viewer(
+ 					ui,
+ 					if self.component_viewing.is_some() {
+@@ -6317,7 +6375,7 @@ impl TimelineView {
+ 							.map(std::slice::from_ref)
+ 							.unwrap_or(&[])
+ 					} else {
+-						gallery
++						&gallery
+ 					},
+ 					attachment_id,
+ 					crate::attachments::Floor::Fit,
+@@ -11823,17 +11881,76 @@ mod tests {
+ 		state.demo = false; // Only collects image request keys; there is no network worker in this test.
+ 		state.timeline.insert(message.clone(), true, false).unwrap();
+ 		state.revision += 1;
++		// Button mode: hidden attachments make zero media requests and stay behind the button.
++		view.spoiler_media_style = model::SpoilerMediaStyle::Button;
+ 		view.viewing = Some((message.id, Id(7)));
+ 		let hidden = render(&mut view, &mut state, &mut images);
+ 		assert!(!hidden.contains("SPOILER_hidden.png"));
++		assert!(hidden.contains("Reveal spoiler media"));
+ 		assert!(view.viewing.is_none());
+ 		assert!(
+ 			images
+ 				.take_requests()
+ 				.iter()
+ 				.all(|key| !key.starts_with("media:")),
+-			"Hidden attachments must not request media; the visible author avatar is independent"
++			"Hidden attachments must not request media in button mode; the visible author avatar is independent"
++		);
++		// Switching channels in Button mode must keep Button mode on the very first frame.
++		let previous_channel = state.selected;
++		state.selected = Some(Id(999));
++		render(&mut view, &mut state, &mut images);
++		assert_eq!(view.spoiler_media_style, model::SpoilerMediaStyle::Button);
++		state.selected = previous_channel;
++		let after_switch = render(&mut view, &mut state, &mut images);
++		assert_eq!(view.spoiler_media_style, model::SpoilerMediaStyle::Button);
++		assert!(after_switch.contains("Reveal spoiler media"));
++		assert!(
++			images
++				.take_requests()
++				.iter()
++				.all(|key| !key.starts_with("media:")),
++			"Switching channels in button mode must not leak a blur-mode media request"
+ 		);
++		// Blur mode (default): spoilered images render inline with a SPOILER pill, never leak
++		// their filename, never open the viewer before reveal, and request only a tiny blurred
++		// still when no ThumbHash placeholder is present.
++		view.spoiler_media_style = model::SpoilerMediaStyle::Blur;
++		view.viewing = Some((message.id, Id(7)));
++		let blurred = render(&mut view, &mut state, &mut images);
++		assert!(!blurred.contains("SPOILER_hidden.png"));
++		assert!(!blurred.contains("Reveal spoiler media"));
++		assert!(blurred.contains("SPOILER"));
++		assert!(view.viewing.is_none());
++		let blur_requests = images.take_requests();
++		assert!(
++			blur_requests
++				.iter()
++				.any(|key| key.contains("/2/7/") && key.contains(":64x24:")),
++			"Expected tiny blurred still request, got {blur_requests:?}"
++		);
++		// A spoilered image with a ThumbHash placeholder uses it locally with zero media requests.
++		let mut with_thumb = message.clone();
++		with_thumb.attachments[0].id = Id(9);
++		with_thumb.attachments[0].media.url =
++			Some("https://cdn.discordapp.com/attachments/2/9/thumb.png".into());
++		with_thumb.attachments[0].media.placeholder = vec![
++			0xd5, 0x07, 0x12, 0x1d, 0x04, 0x67, 0x87, 0x8f, 0x77, 0x57, 0x87, 0x48, 0x87, 0x87,
++			0x97, 0x87, 0x58, 0x78, 0x90, 0x95, 0x08,
++		];
++		state.timeline.insert(with_thumb, true, false).unwrap();
++		state.revision += 1;
++		render(&mut view, &mut state, &mut images);
++		assert!(
++			images
++				.take_requests()
++				.iter()
++				.all(|key| !key.contains("/2/9/")),
++			"ThumbHash spoiler must not request media before reveal"
++		);
++		// Restore original spoiler message and test reveal + edit invalidation.
++		state.timeline.insert(message.clone(), true, false).unwrap();
++		state.revision += 1;
++		view.spoiler_media_style = model::SpoilerMediaStyle::Button;
+ 		view.revealed
+ 			.insert(message.id, Revealed::new(&message, u32::MAX, true));
+ 		view.viewing = Some((message.id, Id(7)));
+@@ -11882,6 +11999,27 @@ mod tests {
+ 			view.viewing.is_none(),
+ 			"the spoiler cannot open before its reveal"
+ 		);
++		// Per-attachment reveal opens only the revealed spoiler without exposing another spoiler.
++		let mut second_spoiler = spoiler.clone();
++		second_spoiler.id = Id(10);
++		second_spoiler.media.url =
++			Some("https://cdn.discordapp.com/attachments/2/10/hidden-2.png".into());
++		message.attachments = vec![plain(6), spoiler.clone(), second_spoiler];
++		state.timeline.insert(message.clone(), true, false).unwrap();
++		state.revision += 1;
++		view.revealed.insert(
++			message.id,
++			Revealed::with_attachments(&message, 0, false, vec![Id(7)]),
++		);
++		view.viewing = Some((message.id, Id(7)));
++		render(&mut view, &mut state, &mut images);
++		assert_eq!(view.viewing, Some((message.id, Id(7))));
++		view.viewing = Some((message.id, Id(10)));
++		render(&mut view, &mut state, &mut images);
++		assert!(
++			view.viewing.is_none(),
++			"revealing one spoiler attachment must not allow opening a sibling spoiler"
++		);
+ 		view.viewing = Some((message.id, Id(6)));
+ 		render(&mut view, &mut state, &mut images);
+ 		render(&mut view, &mut state, &mut images);
+@@ -11890,7 +12028,7 @@ mod tests {
+ 			images
+ 				.take_requests()
+ 				.iter()
+-				.all(|key| !key.contains("/2/7/"))
++				.all(|key| !key.contains("/2/10/"))
+ 		);
+ 	}
+ 
+diff --git a/crates/ui/src/video.rs b/crates/ui/src/video.rs
+index 7505a561..e8f61e20 100644
+--- a/crates/ui/src/video.rs
++++ b/crates/ui/src/video.rs
+@@ -53,6 +53,12 @@ pub enum VideoCommand {
+ 	Volume(f32),
+ 	Stop,
+ }
++/// Decoded video poster frame and its optional tiny blurred spoiler variant.
++pub(crate) struct Poster {
++	texture: egui::TextureHandle,
++	blurred: Option<egui::TextureHandle>,
++	bytes: usize,
++}
+ pub struct VideoUi {
+ 	pub active: Option<(Id, Id, Attachment)>,
+ 	/// Origin of [`Self::active`]; the desktop admits a played URL by it.
+@@ -75,13 +81,17 @@ pub struct VideoUi {
+ 	shade: Option<egui::TextureHandle>,
+ 	/// Decoded first frames by attachment id, painted on idle stages instead of
+ 	/// black. Byte-bounded below; Discord ships no video placeholders to reuse.
+-	pub(crate) posters: HashMap<Id, (egui::TextureHandle, usize)>,
++	pub(crate) posters: HashMap<Id, Poster>,
+ 	/// Oldest-first poster insertion order for budget eviction.
+ 	poster_order: VecDeque<Id>,
+ 	/// Live poster bytes against [`POSTER_BUDGET`].
+ 	poster_bytes: usize,
+ 	/// Attachments already asked (or answered) for a poster; no retry until eviction.
+ 	pub(crate) poster_seen: HashSet<Id>,
++	/// Video attachments that requested a blurred spoiler poster.
++	spoiler_posters: HashSet<Id>,
++	/// Video attachments whose spoiler blur upgrade failed; no retry until eviction.
++	spoiler_blur_failed: HashSet<Id>,
+ 	/// Idle attachments awaiting one decoded poster. Drained by the desktop each
+ 	/// frame through its own queue so poster work never consumes the single
+ 	/// playback command slot (and a later click cannot strand a request).
+@@ -117,6 +127,8 @@ impl Default for VideoUi {
+ 			poster_order: VecDeque::new(),
+ 			poster_bytes: 0,
+ 			poster_seen: HashSet::new(),
++			spoiler_posters: HashSet::new(),
++			spoiler_blur_failed: HashSet::new(),
+ 			poster_queue: Vec::new(),
+ 			controls_focused: false,
+ 			position_shown: false,
+@@ -321,6 +333,7 @@ impl VideoUi {
+ 			return false;
+ 		}
+ 		let bytes = rgba.len();
++		let want_blur = self.spoiler_posters.contains(&id);
+ 		// Reinserting refreshes recency; eviction below drops textures (GPU freed).
+ 		self.evict_poster(&id);
+ 		while self.poster_bytes + bytes > POSTER_BUDGET || self.posters.len() >= POSTER_MAX {
+@@ -330,24 +343,42 @@ impl VideoUi {
+ 			self.evict_poster(&oldest);
+ 		}
+ 		let image = egui::ColorImage::new([width, height], video_pixels(rgba).to_vec());
++		let blurred = want_blur.then(|| {
++			ctx.load_texture(
++				"inline-video-poster-blur",
++				crate::avatars::blur_for_spoiler(&image),
++				egui::TextureOptions::LINEAR,
++			)
++		});
+ 		self.posters.insert(
+ 			id,
+-			(
+-				ctx.load_texture("inline-video-poster", image, egui::TextureOptions::LINEAR),
++			Poster {
++				texture: ctx.load_texture(
++					"inline-video-poster",
++					image,
++					egui::TextureOptions::LINEAR,
++				),
++				blurred,
+ 				bytes,
+-			),
++			},
+ 		);
+ 		self.poster_order.push_back(id);
+ 		self.poster_bytes += bytes;
+ 		self.poster_seen.insert(id);
++		if want_blur {
++			self.spoiler_posters.insert(id);
++			self.spoiler_blur_failed.remove(&id);
++		}
+ 		true
+ 	}
+ 	/// Drops one cached poster and its retry guard, freeing its budget share.
+ 	fn evict_poster(&mut self, id: &Id) {
+-		if let Some((_, bytes)) = self.posters.remove(id) {
+-			self.poster_bytes = self.poster_bytes.saturating_sub(bytes);
++		if let Some(poster) = self.posters.remove(id) {
++			self.poster_bytes = self.poster_bytes.saturating_sub(poster.bytes);
+ 			self.poster_order.retain(|queued| queued != id);
+ 			self.poster_seen.remove(id);
++			self.spoiler_posters.remove(id);
++			self.spoiler_blur_failed.remove(id);
+ 		}
+ 	}
+ 	/// Marks one cached poster as recently used so repeat views keep it.
+@@ -364,6 +395,75 @@ impl VideoUi {
+ 			self.poster_seen.retain(|seen| posters.contains_key(seen));
+ 		}
+ 		self.poster_seen.insert(id);
++		if self.spoiler_posters.contains(&id) {
++			if self.spoiler_blur_failed.len() >= POSTER_SEEN_MAX {
++				let posters = &self.posters;
++				self.spoiler_blur_failed
++					.retain(|seen| posters.contains_key(seen));
++			}
++			self.spoiler_blur_failed.insert(id);
++		}
++	}
++	/// Shows a concealed spoiler video at its normal stage size with a blurred poster
++	/// and click-to-reveal overlay, without exposing playback controls or starting decode.
++	pub fn show_spoiler(&mut self, ui: &mut egui::Ui, attachment: &Attachment) -> egui::Response {
++		let width = ui.available_width().clamp(1.0, MAX_WIDTH);
++		let size = stage_size(attachment, width);
++		let (stage, response) = ui.allocate_exact_size(size, egui::Sense::click());
++		if ui.is_rect_visible(stage) {
++			let painter = ui.painter().with_clip_rect(stage);
++			painter.rect_filled(stage, CORNER, egui::Color32::BLACK);
++			if let Some(blurred) = self
++				.posters
++				.get(&attachment.id)
++				.and_then(|poster| poster.blurred.as_ref())
++			{
++				let poster_size = blurred.resolution_vec2();
++				if poster_size.x > 0.0 && poster_size.y > 0.0 {
++					let scale = (stage.width() / poster_size.x).min(stage.height() / poster_size.y);
++					let rect = egui::Rect::from_center_size(stage.center(), poster_size * scale);
++					egui::Image::new(egui::load::SizedTexture::new(blurred.id(), rect.size()))
++						.corner_radius(CORNER)
++						.paint_at(ui, rect);
++					self.touch_poster(&attachment.id);
++				}
++			} else {
++				let needs_blur_upgrade = self
++					.posters
++					.get(&attachment.id)
++					.is_some_and(|poster| poster.blurred.is_none())
++					&& !self.spoiler_blur_failed.contains(&attachment.id);
++				if (!self.poster_seen.contains(&attachment.id) || needs_blur_upgrade)
++					&& attachment.size > 0
++					&& attachment.size <= 100 * 1024 * 1024
++					&& !self
++						.poster_queue
++						.iter()
++						.any(|(queued, _)| queued.id == attachment.id)
++				{
++					if self.spoiler_posters.len() >= POSTER_SEEN_MAX {
++						let posters = &self.posters;
++						self.spoiler_posters.retain(|id| posters.contains_key(id));
++					}
++					self.spoiler_posters.insert(attachment.id);
++					self.poster_queue
++						.push((attachment.clone(), VideoOrigin::Attachment));
++				}
++			}
++			crate::attachments::paint_spoiler_overlay(
++				ui,
++				stage,
++				CORNER,
++				response.hovered() || response.has_focus(),
++			);
++		}
++		let hint = crate::i18n::translate("attachments-reveal-spoiler-hint");
++		response.widget_info(|| {
++			egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint.clone())
++		});
++		response
++			.on_hover_cursor(egui::CursorIcon::PointingHand)
++			.on_hover_text(hint)
+ 	}
+ 	#[allow(clippy::too_many_arguments)]
+ 	pub fn show(
+@@ -419,17 +519,20 @@ impl VideoUi {
+ 		let painter = ui.painter().with_clip_rect(stage);
+ 		painter.rect_filled(stage, CORNER, egui::Color32::BLACK);
+ 		if self.texture.as_ref().filter(|_| active).is_none() {
+-			if let Some((poster, _)) = self.posters.get(&attachment.id) {
+-				let size = poster.resolution_vec2();
++			if let Some(poster) = self.posters.get(&attachment.id) {
++				let size = poster.texture.resolution_vec2();
+ 				if size.x > 0.0 && size.y > 0.0 {
+ 					// Contain, like playback: the decoded aspect can differ
+ 					// from the attachment metadata, and cover would paint
+ 					// outside the allocated stage over nearby content.
+ 					let scale = (stage.width() / size.x).min(stage.height() / size.y);
+ 					let rect = egui::Rect::from_center_size(stage.center(), size * scale);
+-					egui::Image::new(egui::load::SizedTexture::new(poster.id(), rect.size()))
+-						.corner_radius(CORNER)
+-						.paint_at(ui, rect);
++					egui::Image::new(egui::load::SizedTexture::new(
++						poster.texture.id(),
++						rect.size(),
++					))
++					.corner_radius(CORNER)
++					.paint_at(ui, rect);
+ 					self.touch_poster(&attachment.id);
+ 				}
+ 			} else if state == VideoState::Idle
+@@ -443,6 +546,13 @@ impl VideoUi {
+ 					.iter()
+ 					.any(|(queued, _)| queued.id == attachment.id)
+ 			{
++				if crate::embeds::attachment_spoiler(attachment) {
++					if self.spoiler_posters.len() >= POSTER_SEEN_MAX {
++						let posters = &self.posters;
++						self.spoiler_posters.retain(|id| posters.contains_key(id));
++					}
++					self.spoiler_posters.insert(attachment.id);
++				}
+ 				// Queued, not commanded: playback clicks keep the command slot.
+ 				self.poster_queue.push((attachment.clone(), origin));
+ 			}
+@@ -1374,9 +1484,31 @@ mod tests {
+ 		assert!(video.accept_poster(&ctx, Id(3), 2, 1, &[9, 9, 9, 255, 1, 1, 1, 255]));
+ 		assert_eq!(video.posters.len(), 1);
+ 		assert_eq!(video.poster_bytes, 8);
++		assert!(video.posters[&Id(3)].blurred.is_none());
+ 		show(&mut video);
+ 		assert!(video.command.is_none());
+ 		assert_eq!(video.posters.len(), 1);
++		// Concealing a sharp-only cached poster requests one blur upgrade and then reuses it.
++		video.poster_queue.clear();
++		let show_spoiler = |video: &mut VideoUi| {
++			let output = ctx.run_ui(egui::RawInput::default(), |ui| {
++				egui::CentralPanel::default().show(ui, |ui| {
++					let _ = video.show_spoiler(ui, &attachment);
++				});
++			});
++			output.drop_without_applying_deltas();
++		};
++		show_spoiler(&mut video);
++		assert_eq!(video.poster_queue.len(), 1);
++		// If desktop admission drops the upgrade (queue full), a later pass can retry.
++		video.poster_queue.clear();
++		show_spoiler(&mut video);
++		assert_eq!(video.poster_queue.len(), 1);
++		assert!(video.accept_poster(&ctx, Id(3), 2, 1, &[9, 9, 9, 255, 1, 1, 1, 255]));
++		assert!(video.posters[&Id(3)].blurred.is_some());
++		video.poster_queue.clear();
++		show_spoiler(&mut video);
++		assert!(video.poster_queue.is_empty());
+ 		// Budget eviction drops the oldest texture and its retry guard together.
+ 		let big = vec![7; 1920 * 1080 * 4];
+ 		assert!(video.accept_poster(&ctx, Id(4), 1920, 1080, &big));

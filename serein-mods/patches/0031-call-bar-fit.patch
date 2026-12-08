@@ -1,0 +1,14 @@
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index c19109e2..747671bd 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -5066,7 +5066,8 @@ impl MessagingUi {
+ 		let bar = ui.max_rect();
+ 		// A narrow stage sheds secondary controls (view toggles, device chevrons, then
+ 		// share/more) before shrinking the primary call controls.
+-		let actions = 2.0 * 48.0;
++		// Serein Mods: while sharing, the stream menu's 24 px caret sits beside the share button.
++		let actions = 2.0 * 48.0 + if self.screen.busy { 24.0 } else { 0.0 };
+ 		let media_button =
+ 			((bar.width() - 2.0 * STAGE_MARGIN - BAR_GAP - HANG_UP) / 3.0).clamp(32.0, 48.0);
+ 		let media_buttons = 3.0 * media_button;

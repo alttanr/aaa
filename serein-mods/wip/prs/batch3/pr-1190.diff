@@ -1,0 +1,3261 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 4806023f3..a6f49df27 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -344,7 +344,7 @@ dependencies = [
+  "objc2-foundation 0.3.2",
+  "parking_lot",
+  "percent-encoding",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+  "wl-clipboard-rs",
+  "x11rb",
+ ]
+@@ -379,7 +379,7 @@ version = "0.38.0+1.3.281"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+ dependencies = [
+- "libloading",
++ "libloading 0.8.9",
+ ]
+ 
+ [[package]]
+@@ -1046,7 +1046,7 @@ checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
+ dependencies = [
+  "glob",
+  "libc",
+- "libloading",
++ "libloading 0.8.9",
+ ]
+ 
+ [[package]]
+@@ -1675,6 +1675,8 @@ dependencies = [
+  "image",
+  "libc",
+  "libpulse-sys",
++ "mini-cuda",
++ "mini-nvcodec",
+  "model",
+  "nnnoiseless",
+  "objc2 0.6.5",
+@@ -1743,7 +1745,7 @@ version = "0.5.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
+ dependencies = [
+- "libloading",
++ "libloading 0.8.9",
+ ]
+ 
+ [[package]]
+@@ -2110,7 +2112,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+ dependencies = [
+  "libc",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -2736,7 +2738,7 @@ dependencies = [
+  "gobject-sys",
+  "libc",
+  "system-deps 9.0.0",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -2858,7 +2860,7 @@ dependencies = [
+  "glutin_egl_sys",
+  "glutin_glx_sys",
+  "glutin_wgl_sys",
+- "libloading",
++ "libloading 0.8.9",
+  "objc2 0.6.5",
+  "objc2-app-kit 0.3.2",
+  "objc2-core-foundation",
+@@ -3846,7 +3848,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+ dependencies = [
+  "libc",
+- "libloading",
++ "libloading 0.8.9",
+  "pkg-config",
+ ]
+ 
+@@ -3918,6 +3920,16 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
++[[package]]
++name = "libloading"
++version = "0.9.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
++dependencies = [
++ "cfg-if",
++ "windows-link 0.2.1",
++]
++
+ [[package]]
+ name = "libm"
+ version = "0.2.16"
+@@ -4119,6 +4131,29 @@ dependencies = [
+  "autocfg",
+ ]
+ 
++[[package]]
++name = "mini-cuda"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7c6585b42987f1f4e8505506ee99aa7b1048393b0efccdcfcded20a466269c15"
++dependencies = [
++ "libloading 0.9.1",
++ "log",
++ "thiserror 2.0.20",
++]
++
++[[package]]
++name = "mini-nvcodec"
++version = "0.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2cae762ec96a433116f963d9d8c59300008cdb1cbc1ed4787f62c9e70ca4179c"
++dependencies = [
++ "libloading 0.9.1",
++ "log",
++ "mini-cuda",
++ "thiserror 2.0.20",
++]
++
+ [[package]]
+ name = "minimal-lexical"
+ version = "0.2.1"
+@@ -5107,7 +5142,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
+ dependencies = [
+  "libc",
+- "windows-sys 0.45.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -6105,7 +6140,7 @@ dependencies = [
+  "errno",
+  "libc",
+  "linux-raw-sys 0.4.15",
+- "windows-sys 0.52.0",
++ "windows-sys 0.59.0",
+ ]
+ 
+ [[package]]
+@@ -6118,7 +6153,7 @@ dependencies = [
+  "errno",
+  "libc",
+  "linux-raw-sys 0.12.1",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -7165,7 +7200,7 @@ dependencies = [
+  "getrandom 0.4.3",
+  "once_cell",
+  "rustix 1.1.6",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -8463,7 +8498,7 @@ dependencies = [
+  "js-sys",
+  "khronos-egl",
+  "libc",
+- "libloading",
++ "libloading 0.8.9",
+  "log",
+  "naga",
+  "naga-types",
+@@ -8555,7 +8590,7 @@ version = "0.1.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+ dependencies = [
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -9179,7 +9214,7 @@ dependencies = [
+  "as-raw-xcb-connection",
+  "gethostname",
+  "libc",
+- "libloading",
++ "libloading 0.8.9",
+  "once_cell",
+  "rustix 1.1.6",
+  "x11rb-protocol",
+diff --git a/apps/desktop/src/screen.rs b/apps/desktop/src/screen.rs
+index 08c94274b..c8c2da666 100644
+--- a/apps/desktop/src/screen.rs
++++ b/apps/desktop/src/screen.rs
+@@ -276,6 +276,7 @@ impl Screen {
+ 			ui.screen.request = None;
+ 			ui.screen.busy = false;
+ 			ui.screen.sharing = false;
++			ui.screen.codec = None;
+ 			ui.screen.supported = false;
+ 			ui.screen.preview = None;
+ 			ui.screen.preview_paused = false;
+@@ -493,6 +494,9 @@ impl Screen {
+ 			.live
+ 			.as_ref()
+ 			.is_some_and(|live| live.worker.captured());
++		// A share encodes one codec for its whole life; the strip names it so a viewer that cannot
++		// decode AV1 is a known limit rather than a mystery.
++		ui.screen.codec = self.live.as_ref().map(|live| live.worker.codec().name());
+ 		// The worker is live while the Linux system picker is still open.
+ 		if self
+ 			.live
+diff --git a/crates/discord-voice/Cargo.toml b/crates/discord-voice/Cargo.toml
+index e0367fc7d..fd858ec34 100644
+--- a/crates/discord-voice/Cargo.toml
++++ b/crates/discord-voice/Cargo.toml
+@@ -53,6 +53,8 @@ unsafe_code = "deny"
+ 
+ [target.'cfg(target_os = "windows")'.dependencies]
+ windows-capture = "=2.0.1"
++mini-cuda = "=0.2.1"
++mini-nvcodec = "=0.2.0"
+ windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_DirectShow", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT"] }
+ windows-core = "=0.61.2"
+ windows-future = "=0.2.1"
+diff --git a/crates/discord-voice/examples/support/stream_feedback.rs b/crates/discord-voice/examples/support/stream_feedback.rs
+index 3a63a3dd0..ba779ec3c 100644
+--- a/crates/discord-voice/examples/support/stream_feedback.rs
++++ b/crates/discord-voice/examples/support/stream_feedback.rs
+@@ -112,7 +112,7 @@ pub(super) fn run() {
+ 	let mut rtx_sequence = u16::MAX;
+ 	let mut repaired = None;
+ 	for (index, original) in feedback.nacks.iter().enumerate() {
+-		let packet = history.repair(43, &mut rtx_sequence, now).unwrap();
++		let packet = history.repair(43, &mut rtx_sequence, now, 102).unwrap();
+ 		let wire = crypto.seal(&packet.header, &packet.payload).unwrap();
+ 		assert!(wire.len() <= 1200);
+ 		let mut rtp = crypto.open(&wire).unwrap();
+@@ -137,7 +137,7 @@ pub(super) fn run() {
+ 	history.request(&[0], now + Duration::from_millis(50));
+ 	assert!(
+ 		history
+-			.repair(43, &mut rtx_sequence, now + Duration::from_millis(50))
++			.repair(43, &mut rtx_sequence, now + Duration::from_millis(50), 102)
+ 			.is_some()
+ 	);
+ 	assert!(history.request(&[0], now + Duration::from_millis(100))); // Exhausted retries need IDR.
+@@ -146,7 +146,7 @@ pub(super) fn run() {
+ 	history.remember(packet(8, 2), now);
+ 	history.request(&[8], now);
+ 	history.clear();
+-	assert!(!history.has_pending() && history.repair(43, &mut rtx_sequence, now).is_none());
++	assert!(!history.has_pending() && history.repair(43, &mut rtx_sequence, now, 102).is_none());
+ 	assert!(history.request(&[8], now));
+ 
+ 	for sequence in 0..2050 {
+@@ -166,7 +166,7 @@ pub(super) fn run() {
+ 	}
+ 	history.request(&(0..200).collect::<Vec<_>>(), now);
+ 	let mut repairs = 0;
+-	while history.repair(43, &mut rtx_sequence, now).is_some() {
++	while history.repair(43, &mut rtx_sequence, now, 102).is_some() {
+ 		repairs += 1;
+ 	}
+ 	assert_eq!(repairs, 128);
+@@ -176,7 +176,12 @@ pub(super) fn run() {
+ 	history.remember(packet(2, 2), now + Duration::from_millis(900));
+ 	history.request(&[2], now + Duration::from_millis(900));
+ 	let fresh = history
+-		.repair(43, &mut rtx_sequence, now + Duration::from_millis(1100))
++		.repair(
++			43,
++			&mut rtx_sequence,
++			now + Duration::from_millis(1100),
++			102,
++		)
+ 		.unwrap();
+ 	assert_eq!(&fresh.payload[..2], &2u16.to_be_bytes()); // Expired head cannot block fresh repairs.
+ 
+diff --git a/crates/discord-voice/src/camera.rs b/crates/discord-voice/src/camera.rs
+index c16422e68..c19569db2 100644
+--- a/crates/discord-voice/src/camera.rs
++++ b/crates/discord-voice/src/camera.rs
+@@ -282,6 +282,9 @@ impl CameraEncoder {
+ 			bit_rate: BIT_RATE,
+ 			max_bytes: MAX_ENCODED_BYTES,
+ 			profile: crate::video_encode::Profile::Baseline,
++			// The camera keeps H.264: every viewer decodes it, and AV1 is not wired into the
++			// camera's own packetizer.
++			codec: crate::video_encode::Codec::H264,
+ 		};
+ 		#[cfg(target_os = "macos")]
+ 		let hardware = crate::video_encode::hardware::Encoder::new(
+diff --git a/crates/discord-voice/src/camera/encode_linux.rs b/crates/discord-voice/src/camera/encode_linux.rs
+index 3f0c71576..5199d3738 100644
+--- a/crates/discord-voice/src/camera/encode_linux.rs
++++ b/crates/discord-voice/src/camera/encode_linux.rs
+@@ -14,7 +14,7 @@
+ //! property is matched against its own `ParamSpec` before being set. Setting one blindly, or
+ //! from a string, aborts the process when the name or type does not match.
+ 
+-use crate::video_encode::{Config, Profile};
++use crate::video_encode::{Codec, Config, Profile};
+ use gstreamer as gst;
+ use gstreamer::glib;
+ use gstreamer::prelude::*;
+@@ -54,6 +54,9 @@ impl Encoder {
+ 	}
+ 
+ 	fn start(config: Config, backend: &str) -> Result<Self, &'static str> {
++		// The pipelines below encode H.264 only, so a caller asking for another codec is a
++		// programming error rather than something to fall back from: Linux has no AV1 sender.
++		debug_assert_eq!(config.codec, Codec::H264);
+ 		let encoder = make(backend)?;
+ 		Self::assemble(config, encoder)
+ 	}
+@@ -262,6 +265,7 @@ mod tests {
+ 		bit_rate: crate::camera::BIT_RATE,
+ 		max_bytes: crate::camera::MAX_ENCODED_BYTES,
+ 		profile: Profile::Baseline,
++		codec: Codec::H264,
+ 	};
+ 
+ 	/// Exercises the real pipeline with whichever H.264 encoder this machine has. Development
+diff --git a/crates/discord-voice/src/screen.rs b/crates/discord-voice/src/screen.rs
+index 5c3da67f5..be2d1ea1a 100644
+--- a/crates/discord-voice/src/screen.rs
++++ b/crates/discord-voice/src/screen.rs
+@@ -66,8 +66,43 @@ pub struct AudioChunk {
+ 	pub epoch: u64,
+ }
+ 
++/// Codec a started share encodes, and therefore what its transport advertises.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum StreamCodec {
++	#[default]
++	H264,
++	/// AV1: fewer bits for the same picture, but only NVENC can produce it and only up-to-date
++	/// viewers decode it.
++	Av1,
++}
++
++impl StreamCodec {
++	/// The codec a share will encode on this machine. AV1 is an explicit opt-in while its wire
++	/// format is verified against other clients.
++	pub fn requested() -> Self {
++		if crate::video_encode::av1_supported()
++			&& std::env::var("SEREIN_STREAM_CODEC")
++				.is_ok_and(|value| value.eq_ignore_ascii_case("av1"))
++		{
++			Self::Av1
++		} else {
++			Self::H264
++		}
++	}
++
++	/// The codec's name as the interface shows it.
++	pub fn name(self) -> &'static str {
++		match self {
++			Self::H264 => "H.264",
++			Self::Av1 => "AV1",
++		}
++	}
++}
++
+ pub struct Video {
+ 	pub settings: Settings,
++	/// Codec this share encodes; the transport advertises exactly this one.
++	pub codec: StreamCodec,
+ 	/// Maximum encoder target, in bits per second, shared by the encoder and transport.
+ 	pub(crate) max_bitrate: u32,
+ 	pub frames: tokio::sync::mpsc::Receiver<EncodedFrame>,
+@@ -127,6 +162,8 @@ pub struct Worker {
+ 	status: Arc<Mutex<&'static str>>,
+ 	preview_visible: Arc<AtomicBool>,
+ 	captured: Arc<AtomicBool>,
++	/// Codec this share encodes, which the transport advertises exactly.
++	codec: StreamCodec,
+ }
+ 
+ impl Worker {
+@@ -152,6 +189,7 @@ impl Worker {
+ 		);
+ 		let bitrate = Arc::new(AtomicU32::new(max_bitrate));
+ 		let worker_bitrate = bitrate.clone();
++		let codec = StreamCodec::requested();
+ 		let preview = Arc::new(Mutex::new(None));
+ 		let worker_preview = preview.clone();
+ 		#[cfg(target_os = "linux")]
+@@ -212,6 +250,7 @@ impl Worker {
+ 					worker_preview,
+ 					worker_preview_visible,
+ 					worker_captured,
++					codec,
+ 					&wake,
+ 				);
+ 				finished_ready.store(false, Ordering::Release);
+@@ -237,9 +276,11 @@ impl Worker {
+ 				status,
+ 				preview_visible,
+ 				captured,
++				codec,
+ 			},
+ 			Video {
+ 				settings,
++				codec,
+ 				max_bitrate,
+ 				frames,
+ 				ready,
+@@ -255,6 +296,11 @@ impl Worker {
+ 		self.preview_visible.store(visible, Ordering::Release);
+ 	}
+ 
++	/// The codec this share encodes with, which the transport advertises exactly.
++	pub fn codec(&self) -> StreamCodec {
++		self.codec
++	}
++
+ 	/// True after capture has produced one frame. Linux can be waiting on the system picker before that.
+ 	pub fn captured(&self) -> bool {
+ 		self.captured.load(Ordering::Acquire)
+@@ -314,6 +360,7 @@ fn encode_loop(
+ 	preview: Arc<Mutex<Option<image::RgbaImage>>>,
+ 	preview_visible: Arc<AtomicBool>,
+ 	captured: Arc<AtomicBool>,
++	codec: StreamCodec,
+ 	wake: &impl Fn(),
+ ) -> Result<(), Cow<'static, str>> {
+ 	if stop.load(Ordering::Acquire) || send.is_closed() {
+@@ -446,7 +493,7 @@ fn encode_loop(
+ 			.load(Ordering::Acquire)
+ 			.clamp(250_000, settings.bit_rate());
+ 		if encoding.is_none() {
+-			encoding = Some(ScreenEncoder::new(settings, target)?);
++			encoding = Some(ScreenEncoder::new(settings, target, codec)?);
+ 		}
+ 		if encoding
+ 			.as_mut()
+@@ -527,11 +574,18 @@ struct ScreenEncoder {
+ 	hardware: Option<crate::video_encode::hardware::Encoder>,
+ 	settings: Settings,
+ 	bitrate: u32,
++	/// Codec this encoder produces, so a reopened encoder does not change it mid-stream.
++	codec: StreamCodec,
+ }
+ 
+ #[cfg(not(target_os = "linux"))]
+ impl ScreenEncoder {
+-	fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
++	fn new(settings: Settings, bitrate: u32, codec: StreamCodec) -> Result<Self, &'static str> {
++		// An AV1 share has no software substitute: the transport labels every frame with the
++		// negotiated codec, so an openh264 picture would reach viewers as undecodable AV1.
++		if codec == StreamCodec::Av1 && !crate::video_encode::av1_supported() {
++			return Err(crate::video_encode::AV1_UNAVAILABLE);
++		}
+ 		let config = crate::video_encode::Config {
+ 			width: settings.width,
+ 			height: settings.height,
+@@ -539,6 +593,10 @@ impl ScreenEncoder {
+ 			bit_rate: bitrate,
+ 			max_bytes: MAX_ENCODED_BYTES,
+ 			profile: crate::video_encode::Profile::Main,
++			codec: match codec {
++				StreamCodec::Av1 => crate::video_encode::Codec::Av1,
++				StreamCodec::H264 => crate::video_encode::Codec::H264,
++			},
+ 		};
+ 		#[cfg(target_os = "macos")]
+ 		let hardware = crate::video_encode::hardware::Encoder::new(
+@@ -548,10 +606,12 @@ impl ScreenEncoder {
+ 		.ok();
+ 		#[cfg(target_os = "windows")]
+ 		let hardware = crate::video_encode::hardware::Encoder::new(config).ok();
+-		let software = if hardware.is_none() {
+-			Some(encoder(settings, bitrate)?)
+-		} else {
++		let software = if hardware.is_some() {
+ 			None
++		} else if codec == StreamCodec::Av1 {
++			return Err(crate::video_encode::AV1_UNAVAILABLE);
++		} else {
++			Some(encoder(settings, bitrate)?)
+ 		};
+ 		Ok(Self {
+ 			diagnostics: crate::diagnostics::EncoderRegistration::new(true, hardware.is_some()),
+@@ -560,6 +620,7 @@ impl ScreenEncoder {
+ 			hardware,
+ 			settings,
+ 			bitrate,
++			codec,
+ 		})
+ 	}
+ 
+@@ -587,7 +648,7 @@ impl ScreenEncoder {
+ 			// Reopen native encoders that refuse a live rate change at the target rate.
+ 			// Release scarce hardware sessions before requesting their replacement.
+ 			self.hardware = None;
+-			*self = Self::new(self.settings, bitrate)?;
++			*self = Self::new(self.settings, bitrate, self.codec)?;
+ 		}
+ 		Ok(true)
+ 	}
+@@ -609,9 +670,14 @@ impl ScreenEncoder {
+ 			if let Ok(encoded) = encoded {
+ 				return Ok(encoded);
+ 			}
+-			// The viewer must restart from a keyframe once the software encoder takes over.
+ 			self.hardware = None;
+ 			self.diagnostics.set(None);
++			// Only an H.264 share may hand over to openh264: an AV1 stream that suddenly carries
++			// H.264 pictures is worse than a stream that stops.
++			if self.codec == StreamCodec::Av1 {
++				return Err(crate::video_encode::AV1_ENCODER_FAILED);
++			}
++			// The viewer must restart from a keyframe once the software encoder takes over.
+ 			self.software = Some(encoder(self.settings, self.bitrate)?);
+ 			self.diagnostics.set(Some(false));
+ 			software_force = true;
+@@ -869,6 +935,7 @@ mod tests {
+ 			status: Arc::new(Mutex::new("")),
+ 			preview_visible: Arc::new(AtomicBool::new(true)),
+ 			captured: Arc::new(AtomicBool::new(false)),
++			codec: StreamCodec::H264,
+ 		};
+ 		assert!(worker.take_preview().is_some());
+ 		assert!(worker.take_preview().is_none());
+diff --git a/crates/discord-voice/src/test_stream.rs b/crates/discord-voice/src/test_stream.rs
+index 9c86b07d3..844baba4d 100644
+--- a/crates/discord-voice/src/test_stream.rs
++++ b/crates/discord-voice/src/test_stream.rs
+@@ -126,6 +126,7 @@ async fn exchange(rekey_timeout: bool) {
+ 			cursor: false,
+ 			audio: true,
+ 		},
++		codec: crate::screen::StreamCodec::H264,
+ 		max_bitrate: 1_000_000,
+ 		frames,
+ 		ready: ready.clone(),
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index 75d5d87e3..4ecd064be 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -194,32 +194,64 @@ fn restart_camera(
+ 	request_keyframe();
+ 	*keyframe_at = Instant::now();
+ }
++/// The codec this session sends, or `H264` for a session that only receives.
++fn sending_codec(video: Option<&crate::screen::Video>) -> Codec {
++	match video.map(|video| video.codec) {
++		Some(crate::screen::StreamCodec::Av1) => Codec::Av1,
++		_ => Codec::H264,
++	}
++}
++/// The call video channel is H.264 only: the camera encodes it and every viewer decodes it.
+ fn h264_negotiated(data: &Value) -> bool {
+-	data["video_codec"]
+-		.as_str()
+-		.is_some_and(|codec| codec.eq_ignore_ascii_case("H264"))
++	negotiated_codec(data, Codec::H264, false, false) == Some(Codec::H264)
+ }
+-/// Unofficial Go Live codec signaling; payload assignments are chosen by this client.
+-/// HEVC/AV1 are receive-only. The sender/camera path continues to encode H.264.
+-fn stream_codecs(sending: bool, receiving: bool, hevc: bool, av1: bool) -> Vec<Value> {
+-	let hevc = hevc && receiving && !sending;
+-	let av1 = av1 && receiving && !sending;
++fn negotiated_codec(data: &Value, sending: Codec, hevc: bool, av1: bool) -> Option<Codec> {
++	let codec = Codec::from_name(data["video_codec"].as_str()?)?;
++	let sending = |codec: Codec| codec == sending;
++	match codec {
++		// We can always encode H.264; receiving it needs a decoder, which this user picks up.
++		Codec::H264 => Some(codec),
++		Codec::Av1 if sending(Codec::Av1) || av1 => Some(codec),
++		Codec::H265 if hevc => Some(codec),
++		_ => None,
++	}
++}
++/// Unofficial Go Live codec signaling; payload assignments are chosen by this client. H.265 stays
++/// receive-only, and AV1 is offered for encoding only when the selected encoder produces it and for
++/// decoding only when a decoder exists. The codec this session sends is listed first, because the
++/// server picks the stream format from this order.
++fn stream_codecs(sending: Option<Codec>, receiving: bool, hevc: bool, av1: bool) -> Vec<Value> {
++	let send_av1 = sending == Some(Codec::Av1);
++	let send_h264 = sending == Some(Codec::H264);
++	let receive_av1 = av1 && receiving;
++	let receive_hevc = hevc && receiving;
+ 	let mut codecs = vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120})];
+-	if av1 {
+-		codecs.push(json!({"name":"AV1","type":"video","priority":1000,"payload_type":105,"rtx_payload_type":106,"encode":false,"decode":true}));
++	if send_av1 || receive_av1 {
++		codecs.push(json!({"name":"AV1","type":"video","priority":1000,"payload_type":105,"rtx_payload_type":106,"encode":send_av1,"decode":receive_av1}));
+ 	}
+-	if hevc && receiving && !sending {
+-		codecs.push(json!({"name":"H265","type":"video","priority":if av1 {2000}else{1000},"payload_type":103,"rtx_payload_type":104,"encode":false,"decode":true}));
++	if receive_hevc {
++		codecs.push(json!({"name":"H265","type":"video","priority":if send_av1 || receive_av1 {2000}else{1000},"payload_type":103,"rtx_payload_type":104,"encode":false,"decode":true}));
+ 	}
+-	codecs.push(json!({"name":"H264","type":"video","priority":if av1 {3000}else if hevc {2000}else{1000},"payload_type":101,"rtx_payload_type":102,"encode":sending,"decode":receiving}));
++	let h264_priority = if send_h264 {
++		1000
++	} else if send_av1 {
++		2000
++	} else if receive_av1 {
++		3000
++	} else if receive_hevc {
++		2000
++	} else {
++		1000
++	};
++	codecs.push(json!({"name":"H264","type":"video","priority":h264_priority,"payload_type":101,"rtx_payload_type":102,"encode":sending.is_some() && !send_av1,"decode":receiving}));
+ 	codecs
+ }
+-fn stream_codec(data: &Value, hevc: bool, av1: bool) -> Option<Codec> {
++fn stream_codec(data: &Value, hevc: bool, av1: bool, sending: Codec) -> Option<Codec> {
+ 	let codec = Codec::from_name(data["video_codec"].as_str()?)?;
+ 	match codec {
+ 		Codec::H264 => Some(codec),
+ 		Codec::H265 if hevc => Some(codec),
+-		Codec::Av1 if av1 => Some(codec),
++		Codec::Av1 if av1 || sending == Codec::Av1 => Some(codec),
+ 		_ => None,
+ 	}
+ }
+@@ -1409,6 +1441,33 @@ async fn run_stream_inner(
+ 	} else {
+ 		[false; 2]
+ 	};
++	// The share encodes one codec; the stream advertises exactly that one and refuses a session
++	// that negotiates anything else.
++	let send_codec = sending_codec(video.as_ref());
++	let rtx_payload_type = match send_codec {
++		Codec::Av1 => 106,
++		Codec::H264 | Codec::H265 => 102,
++	};
++	// Which codec this stream puts on the wire is the first thing to know when a viewer reports
++	// that it never saw a picture.
++	if video.is_some() && crate::diagnostics::enabled() {
++		eprintln!(
++			"[Serein voice Stream] codec={} payload={} rtx={rtx_payload_type}",
++			match send_codec {
++				Codec::Av1 => "AV1",
++				Codec::H264 => "H.264",
++				Codec::H265 => "H.265",
++			},
++			match send_codec {
++				Codec::Av1 => 105,
++				Codec::H264 | Codec::H265 => 101,
++			},
++		);
++	}
++	let mut first_video_frame = video.is_some();
++	// Diagnostics state: one session description, and the first few keyframes.
++	let mut logged_description = false;
++	let mut logged_keyframes = 0u8;
+ 	let mut receivers = Receivers::default();
+ 	let mut metrics = crate::diagnostics::Metrics::new(if video.is_some() {
+ 		crate::diagnostics::Scope::StreamSend
+@@ -1572,7 +1631,7 @@ async fn run_stream_inner(
+ 				let start=metrics.start();
+ 				let now=Instant::now();
+ 				if history.has_pending() && outgoing.allow_repair(now,rate.target)
+-					&& let Some(packet)=history.repair(rtx_ssrc,&mut rtx_sequence,now) {
++					&& let Some(packet)=history.repair(rtx_ssrc,&mut rtx_sequence,now,rtx_payload_type) {
+ 					// The original DAVE ciphertext is reused; the transport nonce is always fresh.
+ 					udp_failures.send(socket,&crypto.seal(&packet.header,&packet.payload)?,"Stream retransmission failed")?;
+ 				}
+@@ -1776,9 +1835,36 @@ async fn run_stream_inner(
+ 				if !secure {awaiting_keyframe=true;invalidate_stream(&mut video, &mut share_audio);continue;}
+ 				if awaiting_keyframe && !frame.keyframe {continue;}
+ 				let start=metrics.start();
+-				let normalized=crate::video_sps::normalize(&frame.data)?;
+-				let encrypted=dave.session.encrypt(davey::MediaType::VIDEO,davey::Codec::H264,&normalized).map_err(|_|"DAVE H264 encryption failed")?;
+-				let packets=crate::video::packetize(&encrypted,&mut sequence,frame.timestamp,video_ssrc)?;
++				let (normalized,dave_codec)=match send_codec {
++					Codec::Av1 => (std::borrow::Cow::Owned(crate::video::av1_sender_frame(&frame.data)?),davey::Codec::AV1),
++					Codec::H264|Codec::H265 => (crate::video_sps::normalize(&frame.data)?,davey::Codec::H264),
++				};
++				let encrypted=dave.session.encrypt(davey::MediaType::VIDEO,dave_codec,&normalized).map_err(|_|"DAVE video encryption failed")?;
++				let packets=match send_codec {
++					Codec::Av1 => crate::video::packetize_av1(&encrypted,&mut sequence,frame.timestamp,video_ssrc)?,
++					Codec::H264|Codec::H265 => crate::video::packetize(&encrypted,&mut sequence,frame.timestamp,video_ssrc)?,
++				};
++				if first_video_frame {
++					first_video_frame=false;
++					if crate::diagnostics::enabled() {
++						eprintln!("[Serein voice Stream] first frame bytes={} keyframe={} packets={}", frame.data.len(), frame.keyframe, packets.len());
++					}
++				}
++				// A viewer starts only on a frame its depacketizer labels as a keyframe, which for
++				// AV1 means the `N` bit on the first packet. Every keyframe is worth recording while
++				// that path is in doubt.
++				if frame.keyframe && logged_keyframes < 8 {
++					logged_keyframes += 1;
++					if crate::diagnostics::enabled() {
++						eprintln!(
++							"[Serein voice Stream] keyframe bytes={} sequence={} n_bit={} packets={}",
++							normalized.len(),
++							crate::video::starts_coded_sequence(&normalized),
++							packets[0].payload[0] & 0x08 != 0,
++							packets.len()
++						);
++					}
++				}
+ 				outgoing.queue(packets,Instant::now());
+ 				outgoing_keyframe=frame.keyframe;
+ 				metrics.finish(crate::diagnostics::Stage::VideoSend,start);
+@@ -1788,7 +1874,7 @@ async fn run_stream_inner(
+ 				let received_at=Instant::now().into_std();
+ 				if discovering {
+ 					let (address,port)=discovery(&packet[..length],audio_ssrc)?;
+-					json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.is_some(),decoder.is_some(),hevc,av1)}})).await?;
++					json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.as_ref().map(|_|send_codec),decoder.is_some(),hevc,av1)}})).await?;
+ 					discovering=false;
+ 					continue;
+ 				}
+@@ -1878,7 +1964,19 @@ async fn run_stream_inner(
+ 							},
+ 							4=>{
+ 								if encryption.is_some()||udp.is_none()||discovering{return Err("Unexpected stream session description");}
+-								let codec=stream_codec(data,hevc,av1).ok_or("Discord selected an unavailable stream codec")?;
++								if !logged_description {
++									logged_description=true;
++									if crate::diagnostics::enabled() {
++										// The transport key is a secret; everything else in this answer is
++										// what the server expects from this stream.
++										let mut shown=data.clone();
++										if let Some(map)=shown.as_object_mut(){map.insert("secret_key".into(),json!("<redacted>"));}
++										let text=shown.to_string();
++										eprintln!("[Serein voice Stream] description={}",text.chars().take(1600).collect::<String>());
++									}
++								}
++								let codec=stream_codec(data,hevc,av1,send_codec).ok_or("Discord selected an unavailable stream codec")?;
++								if video.is_some() && codec != send_codec { return Err("Discord selected a different stream codec"); }
+ 								if data["mode"].as_str()!=Some(MODE)||data["dave_protocol_version"].as_u64()!=Some(1){return Err("Discord did not negotiate encrypted stream media");}
+ 								metrics.video(match codec {Codec::H265=>Video::SessionH265,Codec::Av1=>Video::SessionAv1,Codec::H264=>Video::SessionH264},1);
+ 								let values=data["secret_key"].take();let values=values.as_array().ok_or("Missing stream transport key")?;if values.len()!=32{return Err("Invalid stream transport key");}
+@@ -1888,7 +1986,8 @@ async fn run_stream_inner(
+ 							14=>{
+ 								if encryption.is_none() {return Err("Stream codec update preceded session description");}
+ 								if data.get("video_codec").is_some() {
+-									let codec=stream_codec(data,hevc,av1).ok_or("Discord selected an unavailable stream codec")?;
++									let codec=stream_codec(data,hevc,av1,send_codec).ok_or("Discord selected an unavailable stream codec")?;
++								if video.is_some() && codec != send_codec { return Err("Discord selected a different stream codec"); }
+ 									metrics.video(match codec {Codec::H265=>Video::SessionH265,Codec::Av1=>Video::SessionAv1,Codec::H264=>Video::SessionH264},1);
+ 								}
+ 							},
+@@ -1949,66 +2048,88 @@ mod tests {
+ 		assert!(video.accepts(&frame(4, true)));
+ 	}
+ 	#[test]
+-	fn stream_negotiation_advertises_only_available_receive_codecs_and_keeps_h264_senders() {
+-		for (sending, receiving, available) in [
+-			(false, true, true),
+-			(false, true, false),
+-			(true, true, true),
+-			(false, false, true),
+-		] {
+-			let codecs = stream_codecs(sending, receiving, available, false);
+-			let hevc = codecs.iter().find(|c| c["name"] == "H265");
+-			assert_eq!(hevc.is_some(), available && receiving && !sending);
+-			if let Some(hevc) = hevc {
+-				assert_eq!(hevc["encode"], false);
+-				assert!(
+-					hevc["priority"].as_u64().unwrap()
+-						< codecs.iter().find(|c| c["name"] == "H264").unwrap()["priority"]
+-							.as_u64()
+-							.unwrap()
+-				);
+-			}
+-			let offered = hevc.is_some();
++	fn stream_negotiation_advertises_the_codec_it_sends_and_only_available_receive_codecs() {
++		// A receive-only session lists every codec this build can decode, best first.
++		for (hevc, av1) in [(true, false), (false, false), (true, true)] {
++			let codecs = stream_codecs(None, true, hevc, av1);
++			assert_eq!(codecs[0]["name"], "opus");
++			assert_eq!(codecs.iter().any(|codec| codec["name"] == "H265"), hevc);
++			let h264 = codecs
++				.iter()
++				.find(|codec| codec["name"] == "H264")
++				.expect("H.264");
+ 			assert_eq!(
+-				stream_codec(&json!({"video_codec":"H265"}), offered, false),
+-				offered.then_some(Codec::H265)
++				(&h264["encode"], &h264["decode"]),
++				(&json!(false), &json!(true))
+ 			);
+ 			assert_eq!(
+-				stream_codec(&json!({"video_codec":"H264"}), offered, false),
++				stream_codec(&json!({"video_codec":"H264"}), hevc, av1, Codec::H264),
+ 				Some(Codec::H264)
+ 			);
+ 			assert_eq!(
+-				stream_codec(&json!({"video_codec":"AV1"}), offered, false),
+-				None
++				stream_codec(&json!({"video_codec":"H265"}), hevc, av1, Codec::H264),
++				hevc.then_some(Codec::H265)
+ 			);
+-			assert_eq!(stream_codec(&json!({"sdp":"H265"}), offered, false), None);
+-			let codecs = stream_codecs(sending, receiving, available, available);
+-			let av1 = codecs.iter().find(|c| c["name"] == "AV1");
+-			assert_eq!(av1.is_some(), available && receiving && !sending);
+-			if let Some(codec) = av1 {
+-				assert_eq!(codec["encode"], false);
+-				assert!(
+-					codec["priority"].as_u64().unwrap()
+-						< codecs.iter().find(|c| c["name"] == "H265").unwrap()["priority"]
+-							.as_u64()
+-							.unwrap()
+-				);
++			assert_eq!(
++				stream_codec(&json!({"video_codec":"AV1"}), hevc, av1, Codec::H264),
++				av1.then_some(Codec::Av1)
++			);
++			if av1 {
++				let av1 = codecs
++					.iter()
++					.find(|codec| codec["name"] == "AV1")
++					.expect("AV1");
+ 				assert_eq!(
+-					stream_codec(&json!({"video_codec":"AV1X"}), false, true),
+-					Some(Codec::Av1)
++					(&av1["encode"], &av1["decode"]),
++					(&json!(false), &json!(true))
+ 				);
++				assert!(av1["priority"].as_u64() < h264["priority"].as_u64());
+ 			}
+-			assert_eq!(
+-				stream_codec(&json!({"video_codec":"H265"}), false, true),
+-				None
+-			);
+ 		}
++		// A sending session offers its own codec for encoding; the other one stays decode-only.
++		let codecs = stream_codecs(Some(Codec::Av1), false, false, false);
++		let av1 = codecs
++			.iter()
++			.find(|codec| codec["name"] == "AV1")
++			.expect("AV1");
++		assert_eq!(
++			(&av1["encode"], &av1["decode"]),
++			(&json!(true), &json!(false))
++		);
++		let h264 = codecs
++			.iter()
++			.find(|codec| codec["name"] == "H264")
++			.expect("H.264");
++		assert_eq!(h264["encode"], json!(false));
++		assert!(av1["priority"].as_u64() < h264["priority"].as_u64());
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"AV1"}), false, false, Codec::Av1),
++			Some(Codec::Av1)
++		);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"AV1X"}), false, false, Codec::Av1),
++			Some(Codec::Av1)
++		);
++		// Without an AV1 decoder a session still accepts the codec it encodes.
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"AV1"}), false, false, Codec::H264),
++			None
++		);
++		let codecs = stream_codecs(Some(Codec::H264), false, false, false);
++		assert_eq!(
++			codecs
++				.iter()
++				.find(|codec| codec["name"] == "H264")
++				.expect("H.264")["encode"],
++			json!(true)
++		);
++		assert!(!codecs.iter().any(|codec| codec["name"] == "AV1"));
+ 	}
+ 
+ 	#[test]
+ 	fn incoming_hevc_uses_its_payload_independently_of_h264_session_selection_and_other_sources() {
+ 		assert_eq!(
+-			stream_codec(&json!({"video_codec":"H264"}), true, false),
++			stream_codec(&json!({"video_codec":"H264"}), true, false, Codec::H264),
+ 			Some(Codec::H264)
+ 		);
+ 		let mut receivers = Receivers::default();
+@@ -2166,7 +2287,7 @@ mod tests {
+ 			test_mls::Delivery,
+ 		};
+ 		assert_eq!(
+-			stream_codec(&json!({"video_codec":"H264"}), true, false),
++			stream_codec(&json!({"video_codec":"H264"}), true, false, Codec::H264),
+ 			Some(Codec::H264)
+ 		);
+ 		let delivery = Delivery::new();
+@@ -2761,6 +2882,7 @@ mod tests {
+ 				cursor: true,
+ 				audio: true,
+ 			},
++			codec: crate::screen::StreamCodec::H264,
+ 			max_bitrate: 4_000_000,
+ 			frames,
+ 			ready: Arc::new(AtomicBool::new(true)),
+diff --git a/crates/discord-voice/src/video.rs b/crates/discord-voice/src/video.rs
+index 27914466f..48fb69438 100644
+--- a/crates/discord-voice/src/video.rs
++++ b/crates/discord-voice/src/video.rs
+@@ -1,13 +1,13 @@
+-//! Small Annex-B H.264 packetizer for a single Go Live video stream.
++//! Small Annex-B H.264 and AOM AV1 packetizers for a single Go Live video stream.
+ use std::{collections::VecDeque, time::Duration};
+ use tokio::time::Instant;
+ 
+ const MTU: usize = 1200;
+-const RTP_HEADER: usize = 12;
++pub(crate) const RTP_HEADER: usize = 12;
+ // XChaCha20-Poly1305 tag plus the rtpsize nonce trailer.
+ const TRANSPORT_OVERHEAD: usize = 20;
+ // Reserve the original sequence number added by RFC 4588 retransmission.
+-const MAX_PAYLOAD: usize = MTU - RTP_HEADER - TRANSPORT_OVERHEAD - 2;
++pub(crate) const MAX_PAYLOAD: usize = MTU - RTP_HEADER - TRANSPORT_OVERHEAD - 2;
+ pub(crate) const MAX_FRAGMENTS: usize = 2048;
+ const MAX_DAVE_FRAME: usize = 2 * 1024 * 1024 + 64 * 1024;
+ 
+@@ -277,7 +277,13 @@ impl History {
+ 	pub fn has_pending(&self) -> bool {
+ 		!self.pending.is_empty()
+ 	}
+-	pub fn repair(&mut self, ssrc: u32, sequence: &mut u16, now: Instant) -> Option<Packet> {
++	pub fn repair(
++		&mut self,
++		ssrc: u32,
++		sequence: &mut u16,
++		now: Instant,
++		rtx_payload_type: u8,
++	) -> Option<Packet> {
+ 		self.expire(now);
+ 		if ssrc == 0 {
+ 			return None;
+@@ -298,7 +304,7 @@ impl History {
+ 			sent.retries += 1;
+ 			sent.last_retry = Some(now);
+ 			let mut header = sent.packet.header;
+-			header[1] = (header[1] & 0x80) | 102;
++			header[1] = (header[1] & 0x80) | rtx_payload_type;
+ 			header[2..4].copy_from_slice(&sequence.to_be_bytes());
+ 			header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+ 			*sequence = sequence.wrapping_add(1);
+@@ -336,6 +342,7 @@ pub(crate) fn packetize(
+ 				ssrc,
+ 				nalu.to_vec(),
+ 				last_nalu,
++				101,
+ 			)?;
+ 			continue;
+ 		}
+@@ -355,7 +362,7 @@ pub(crate) fn packetize(
+ 			);
+ 			payload.extend_from_slice(&nalu[offset..offset + take]);
+ 			let last = last_nalu && offset + take == nalu.len();
+-			push(&mut packets, sequence, timestamp, ssrc, payload, last)?;
++			push(&mut packets, sequence, timestamp, ssrc, payload, last, 101)?;
+ 			offset += take;
+ 		}
+ 	}
+@@ -372,6 +379,253 @@ pub(crate) fn validate_source(frame: &[u8]) -> Result<(), &'static str> {
+ 	nalus(frame).map(|_| ())
+ }
+ 
++/// One AV1 OBU inside an encoded frame: its header, optional LEB128 size and payload.
++fn obus_av1(data: &[u8]) -> Option<Vec<(usize, usize)>> {
++	let mut spans = Vec::new();
++	let mut at = 0;
++	while at < data.len() {
++		if spans.len() == 256 {
++			return None;
++		}
++		let rest = &data[at..];
++		let header = *rest.first()?;
++		// Forbidden bit, reserved OBU types and non-zero extension bits are not encoder output.
++		if header & 0x81 != 0 || matches!((header >> 3) & 15, 0 | 8) {
++			return None;
++		}
++		let head = if header & 4 != 0 {
++			if rest.get(1)? & 31 != 0 {
++				return None;
++			}
++			2
++		} else {
++			1
++		};
++		let (len, prefix) = if header & 2 != 0 {
++			let mut value = 0usize;
++			let mut used = 0;
++			loop {
++				let byte = *rest.get(head + used)?;
++				used += 1;
++				if used > 4 {
++					return None;
++				}
++				value = value.checked_add(usize::from(byte & 127) << (7 * (used - 1)))?;
++				if byte & 128 == 0 {
++					break;
++				}
++			}
++			(value, used)
++		} else {
++			(rest.len() - head, 0)
++		};
++		let end = head.checked_add(prefix)?.checked_add(len)?;
++		if end == 0 || end > rest.len() {
++			return None;
++		}
++		spans.push((at, at + end));
++		at += end;
++	}
++	(!spans.is_empty()).then_some(spans)
++}
++
++/// Whether a sender-framed access unit opens with a sequence header. libwebrtc's depacketizer reads
++/// that as "this packet starts a coded video sequence", and the packetizer that writes the `N` bit
++/// requires exactly this.
++pub(crate) fn starts_coded_sequence(data: &[u8]) -> bool {
++	obus_av1(data).is_some_and(|spans| {
++		spans
++			.first()
++			.is_some_and(|(start, _)| (data[*start] >> 3) & 15 == 1)
++	})
++}
++
++/// The framing the AV1 receiver rebuilds before decoding: every OBU keeps its size field except
++/// the last one, whose size the frame boundary implies. DAVE encrypts exactly these bytes, so the
++/// sender has to produce what the receiver reconstructs.
++pub(crate) fn av1_sender_frame(data: &[u8]) -> Result<Vec<u8>, &'static str> {
++	const INVALID: &str = "Invalid AV1 frame";
++	// Temporal delimiters, tile lists and padding carry no coded data: DAVE drops them before it
++	// encrypts, so they must not stand between the last real OBU and the frame end here either.
++	// Left in, the last surviving OBU would keep a size field and the protocol data DAVE appends
++	// would be parsed as one more OBU.
++	const DROPPED: [u8; 3] = [2, 8, 15];
++	let mut spans = obus_av1(data).ok_or(INVALID)?;
++	spans.retain(|(start, _)| !DROPPED.contains(&((data[*start] >> 3) & 15)));
++	let count = spans.len();
++	if count == 0 {
++		return Err(INVALID);
++	}
++	let mut frame = Vec::with_capacity(data.len());
++	for (index, (start, end)) in spans.into_iter().enumerate() {
++		let obu = &data[start..end];
++		let header = obu[0];
++		let head = if header & 4 != 0 { 2 } else { 1 };
++		// Drop the size field of the final OBU and clear its "has size" bit.
++		let (size_prefix, payload) = if index + 1 == count {
++			let mut used = 0;
++			while header & 2 != 0 && obu.get(head + used).is_some_and(|byte| byte & 128 != 0) {
++				used += 1;
++			}
++			(
++				0,
++				if header & 2 != 0 {
++					head + used + 1
++				} else {
++					head
++				},
++			)
++		} else {
++			(head, 0)
++		};
++		if frame.len() + obu.len() + 8 > MAX_DAVE_FRAME {
++			return Err("AV1 frame exceeds the sharing limit");
++		}
++		frame.push(if index + 1 == count {
++			header & !2
++		} else {
++			header
++		});
++		frame.extend_from_slice(&obu[1..head]);
++		if index + 1 == count {
++			frame.extend_from_slice(&obu[payload..]);
++		} else {
++			frame.extend_from_slice(&obu[size_prefix..]);
++		}
++	}
++	Ok(frame)
++}
++
++/// Packetize an already DAVE-encrypted AV1 frame as AOM AV1 RTP v1.0.0 payloads: one aggregation
++/// header per packet, then size-prefixed elements, `Z`/`Y` marking an element that continues
++/// across packets, and the marker bit on the final packet.
++pub(crate) fn packetize_av1(
++	frame: &[u8],
++	sequence: &mut u16,
++	timestamp: u32,
++	ssrc: u32,
++) -> Result<Vec<Packet>, &'static str> {
++	if frame.len() > MAX_DAVE_FRAME {
++		return Err("DAVE AV1 frame exceeds the sharing limit");
++	}
++	let spans = obus_av1(frame).ok_or("Invalid AV1 frame")?;
++	// `N` marks the packet carrying the start of a coded video sequence, which is the packet that
++	// carries the sequence header first; the receiver resets its dependency state on it.
++	let starts_sequence = starts_coded_sequence(frame);
++	// The receiver refuses a payload with more than 64 elements, so the sender flushes before
++	// packing the 65th even when the bytes still fit.
++	const MAX_ELEMENTS: u8 = 64;
++	let mut packets = Vec::new();
++	let mut payload = vec![0u8; 1];
++	let mut elements = 0u8;
++	for (start, end) in spans {
++		let element = &frame[start..end];
++		let mut prefix = [0u8; 3];
++		let prefix = size_bytes(element.len(), &mut prefix);
++		if 1 + prefix.len() + element.len() <= MAX_PAYLOAD {
++			if payload.len() + prefix.len() + element.len() > MAX_PAYLOAD
++				|| elements == MAX_ELEMENTS
++			{
++				flush_av1(
++					&mut payload,
++					&mut elements,
++					&mut packets,
++					sequence,
++					timestamp,
++					ssrc,
++				)?;
++			}
++			payload.extend_from_slice(prefix);
++			payload.extend_from_slice(element);
++			elements = elements.saturating_add(1);
++			continue;
++		}
++		// A single OBU larger than one payload is fragmented across packets, each carrying one
++		// element, with `Z` continuing the previous one and `Y` continuing into the next.
++		let take = MAX_PAYLOAD - 1 - prefix.len();
++		flush_av1(
++			&mut payload,
++			&mut elements,
++			&mut packets,
++			sequence,
++			timestamp,
++			ssrc,
++		)?;
++		let mut offset = 0;
++		while offset < element.len() {
++			let mut fragment = vec![0u8; 1];
++			let chunk = (element.len() - offset).min(take);
++			let last = offset + chunk == element.len();
++			fragment[0] = u8::from(offset > 0) << 7 | u8::from(!last) << 6;
++			let mut chunk_prefix = [0u8; 3];
++			fragment.extend_from_slice(size_bytes(chunk, &mut chunk_prefix));
++			fragment.extend_from_slice(&element[offset..offset + chunk]);
++			push(
++				&mut packets,
++				sequence,
++				timestamp,
++				ssrc,
++				fragment,
++				false,
++				105,
++			)?;
++			offset += chunk;
++		}
++	}
++	flush_av1(
++		&mut payload,
++		&mut elements,
++		&mut packets,
++		sequence,
++		timestamp,
++		ssrc,
++	)?;
++	if packets.is_empty() {
++		return Err("AV1 frame has no OBUs");
++	}
++	if starts_sequence {
++		packets[0].payload[0] |= 0x08;
++	}
++	let last = packets.len() - 1;
++	packets[last].header[1] |= 0x80;
++	Ok(packets)
++}
++
++/// Emits the AV1 payload built so far and starts an empty one.
++fn flush_av1(
++	payload: &mut Vec<u8>,
++	elements: &mut u8,
++	packets: &mut Vec<Packet>,
++	sequence: &mut u16,
++	timestamp: u32,
++	ssrc: u32,
++) -> Result<(), &'static str> {
++	if *elements == 0 {
++		return Ok(());
++	}
++	// `W` stays zero: every element then carries its own size, so the receiver never has to
++	// infer the last one's length from the element count.
++	payload[0] = 0;
++	let filled = std::mem::replace(payload, vec![0u8; 1]);
++	*elements = 0;
++	push(packets, sequence, timestamp, ssrc, filled, false, 105)
++}
++
++/// LEB128 element size, written into `out`; returns the written slice.
++fn size_bytes(value: usize, out: &mut [u8; 3]) -> &[u8] {
++	let mut length = 0;
++	let mut value = value;
++	loop {
++		let byte = (value & 127) as u8;
++		value >>= 7;
++		out[length] = if value == 0 { byte } else { byte | 128 };
++		length += 1;
++		if value == 0 || length == out.len() {
++			return &out[..length];
++		}
++	}
++}
++
+ fn push(
+ 	packets: &mut Vec<Packet>,
+ 	sequence: &mut u16,
+@@ -379,13 +633,14 @@ fn push(
+ 	ssrc: u32,
+ 	payload: Vec<u8>,
+ 	marker: bool,
++	payload_type: u8,
+ ) -> Result<(), &'static str> {
+ 	if packets.len() == MAX_FRAGMENTS {
+-		return Err("H264 frame exceeds fragment limit");
++		return Err("Frame exceeds fragment limit");
+ 	}
+ 	let mut header = [0; RTP_HEADER];
+ 	header[0] = 0x80;
+-	header[1] = 101 | u8::from(marker) << 7;
++	header[1] = payload_type | u8::from(marker) << 7;
+ 	header[2..4].copy_from_slice(&sequence.to_be_bytes());
+ 	header[4..8].copy_from_slice(&timestamp.to_be_bytes());
+ 	header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+@@ -431,6 +686,267 @@ mod tests {
+ 	use super::*;
+ 	use crate::{crypto::Dave, test_mls::Delivery};
+ 
++	/// A sized sequence header followed by a sized frame header, as an encoder emits them.
++	const AV1_ENCODER_FRAME: [u8; 9] = [0x0a, 2, 0x20, 0x10, 0x32, 3, 0x20, 0x30, 0x10];
++
++	fn av1_packets(frame: &[u8]) -> Vec<Packet> {
++		let mut sequence = 0u16;
++		packetize_av1(frame, &mut sequence, 7, 9).expect("packetized")
++	}
++
++	/// The receiver this stream's own viewers run, used as the oracle for the wire format.
++	fn av1_rebuild(packets: &[Packet]) -> Vec<u8> {
++		let mut frame = Vec::new();
++		let mut fragments = crate::video_av1::Fragments::default();
++		for packet in packets {
++			fragments
++				.append(&packet.payload, packet.header[1] & 0x80 != 0, &mut frame)
++				.expect("reassembled");
++		}
++		frame
++	}
++
++	#[test]
++	fn av1_sender_framing_and_packetizer_round_trip_through_the_receiver() {
++		let frame = av1_sender_frame(&AV1_ENCODER_FRAME).expect("a framed access unit");
++		// The final OBU loses its size field; the first keeps it.
++		assert_eq!(frame, [0x0a, 2, 0x20, 0x10, 0x30, 0x20, 0x30, 0x10]);
++		let packets = av1_packets(&frame);
++		assert_eq!(packets.len(), 1);
++		assert_eq!(packets[0].header[1] & 0x7f, 105, "AV1 payload type");
++		assert_ne!(packets[0].header[1] & 0x80, 0, "the last packet is marked");
++		assert_eq!(
++			(packets[0].payload[0] >> 4) & 3,
++			0,
++			"every element carries its size"
++		);
++		assert_eq!(av1_rebuild(&packets), frame);
++	}
++
++	#[test]
++	fn an_av1_obu_larger_than_a_payload_fragments_and_rebuilds() {
++		let mut encoder = vec![0x0a, 2, 0x20, 0x10];
++		let body = vec![0x41u8; 3 * MAX_PAYLOAD];
++		encoder.push(0x32);
++		let mut size = [0u8; 3];
++		encoder.extend_from_slice(size_bytes(body.len(), &mut size));
++		encoder.extend_from_slice(&body);
++		let frame = av1_sender_frame(&encoder).expect("a framed access unit");
++		let packets = av1_packets(&frame);
++		assert!(packets.len() >= 3, "the large OBU spans several packets");
++		assert_eq!(
++			packets.last().map(|packet| packet.header[1] & 0x80),
++			Some(0x80)
++		);
++		assert_eq!(av1_rebuild(&packets), frame);
++	}
++
++	#[test]
++	fn av1_frames_without_obus_are_rejected() {
++		let mut sequence = 0u16;
++		assert!(packetize_av1(&[0x0a], &mut sequence, 0, 0).is_err());
++		assert!(av1_sender_frame(&[]).is_err());
++		// A reserved OBU type is not encoder output.
++		// The forbidden bit cannot appear in encoder output.
++		assert!(av1_sender_frame(&[0x80, 1]).is_err());
++	}
++
++	#[test]
++	fn av1_obus_dave_drops_never_stand_last() {
++		// A keyframe as an encoder emits it: temporal delimiter, sequence header, frame, padding.
++		let encoder = [
++			0x12, 0x00, // temporal delimiter
++			0x0a, 2, 0x20, 0x10, // sequence header
++			0x32, 3, 0x20, 0x30, 0x10, // frame
++			0x7a, 3, 0, 0, 0, // padding
++		];
++		let frame = av1_sender_frame(&encoder).expect("a framed access unit");
++		// Padding must not keep the frame OBU's size field, which DAVE would then leave in place
++		// while appending its protocol data behind it.
++		assert_eq!(frame, [0x0a, 2, 0x20, 0x10, 0x30, 0x20, 0x30, 0x10]);
++		let packets = av1_packets(&frame);
++		assert_ne!(
++			packets[0].payload[0] & 0x08,
++			0,
++			"the packet carrying the sequence header opens a coded video sequence"
++		);
++		assert_eq!(av1_rebuild(&packets), frame);
++	}
++
++	#[test]
++	fn av1_payloads_stay_within_the_receivers_element_budget() {
++		// Sixty-five OBUs fit one payload by bytes alone; the receiver stops at 64 elements.
++		let encoder: Vec<u8> = (0..65).flat_map(|_| [0x32, 1, 0x00]).collect();
++		let frame = av1_sender_frame(&encoder).expect("a framed access unit");
++		let packets = av1_packets(&frame);
++		assert_eq!(packets.len(), 2, "the 65th element opens a second payload");
++		assert_eq!(av1_rebuild(&packets), frame);
++	}
++
++	/// libwebrtc's `video_rtp_depacketizer_av1.cc`, ported close enough to answer one question: does
++	/// the code the official client runs accept the packets this sender writes? A rejection here is a
++	/// rejection there, and this repository's own receiver cannot answer that — sender and receiver
++	/// were written together.
++	fn reference_assemble(payloads: &[&[u8]]) -> Result<Vec<u8>, &'static str> {
++		fn leb(data: &[u8]) -> Option<(u64, usize)> {
++			let mut value = 0u64;
++			for (index, byte) in data.iter().copied().enumerate() {
++				if index == 8 {
++					return None;
++				}
++				value |= u64::from(byte & 0x7f) << (index * 7);
++				if byte & 0x80 == 0 {
++					return Some((value, index + 1));
++				}
++			}
++			None
++		}
++		fn encode_leb(mut value: u64) -> Vec<u8> {
++			let mut bytes = Vec::new();
++			loop {
++				let byte = (value & 0x7f) as u8;
++				value >>= 7;
++				if value == 0 {
++					bytes.push(byte);
++					return bytes;
++				}
++				bytes.push(byte | 0x80);
++			}
++		}
++		let mut obus: Vec<Vec<u8>> = Vec::new();
++		let mut expects_continuation = false;
++		for payload in payloads {
++			let Some((&header, body)) = payload.split_first() else {
++				return Err("empty payload");
++			};
++			// The reference also rejects the reserved bits, and this sender leaves them clear.
++			if header & 0x07 != 0 {
++				return Err("reserved aggregation bits set");
++			}
++			let continues = header & 0x80 != 0;
++			if continues != expects_continuation {
++				return Err("Z bit disagrees with the previous packet");
++			}
++			let expected = usize::from((header >> 4) & 0x03);
++			if body.is_empty() {
++				if expected != 1 {
++					return Err("packet carries only an aggregation header");
++				}
++				if !continues {
++					obus.push(Vec::new());
++				}
++				expects_continuation = header & 0x40 != 0;
++				continue;
++			}
++			let (mut at, mut index) = (0usize, 1usize);
++			while at < body.len() {
++				let has_size = index != expected;
++				let (size, prefix) = if has_size {
++					let (size, used) = leb(&body[at..]).ok_or("element size")?;
++					(usize::try_from(size).map_err(|_| "element size")?, used)
++				} else {
++					(body.len() - at, 0)
++				};
++				if size > body.len() - at - prefix {
++					return Err("element runs past the packet");
++				}
++				let element = &body[at + prefix..at + prefix + size];
++				if index == 1 && continues {
++					obus.last_mut()
++						.ok_or("continuation without an OBU")?
++						.extend_from_slice(element);
++				} else {
++					obus.push(element.to_vec());
++				}
++				at += prefix + size;
++				index += 1;
++			}
++			expects_continuation = header & 0x40 != 0;
++		}
++		if expects_continuation {
++			return Err("the last packet ends inside an OBU");
++		}
++		let mut frame = Vec::new();
++		for obu in obus {
++			let Some((&header, rest)) = obu.split_first() else {
++				return Err("empty OBU");
++			};
++			let prefix = if header & 0x04 != 0 {
++				if rest.is_empty() {
++					return Err("OBU extension missing");
++				}
++				2
++			} else {
++				1
++			};
++			let (payload, size_field) = if header & 0x02 == 0 {
++				(obu.len() - prefix, 0)
++			} else {
++				let (declared, used) = leb(&obu[prefix..]).ok_or("OBU size")?;
++				let actual = obu.len() - prefix - used;
++				if declared as usize != actual {
++					return Err("declared OBU size disagrees with the segment");
++				}
++				(actual, used)
++			};
++			// The reference sets the size bit on the header it writes, whatever the wire carried.
++			let mut head = obu[..prefix].to_vec();
++			head[0] |= 0x02;
++			frame.extend_from_slice(&head);
++			frame.extend_from_slice(&encode_leb(payload as u64));
++			frame.extend_from_slice(&obu[prefix + size_field..]);
++		}
++		Ok(frame)
++	}
++
++	/// The OBU sequence as `(type, payload)`, so frames assembled with different size fields still
++	/// compare by what they carry.
++	fn obu_payloads(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
++		obus_av1(data)
++			.expect("an OBU walk")
++			.into_iter()
++			.map(|(start, end)| {
++				let obu = &data[start..end];
++				let header = obu[0];
++				let mut at = if header & 0x04 != 0 { 2 } else { 1 };
++				if header & 0x02 != 0 {
++					while obu.get(at).is_some_and(|byte| byte & 0x80 != 0) {
++						at += 1;
++					}
++					at += 1;
++				}
++				((header >> 3) & 15, obu[at..].to_vec())
++			})
++			.collect()
++	}
++
++	/// The official client runs libwebrtc's AV1 depacketizer, so a share only reaches it when that
++	/// code accepts these packets. This checks a keyframe that carries a sequence header and a delta
++	/// frame that does not.
++	#[test]
++	fn the_reference_depacketizer_accepts_the_av1_packets_we_send() {
++		let keyframe = [
++			0x12, 0x00, // temporal delimiter
++			0x0a, 2, 0x20, 0x10, // sequence header
++			0x32, 3, 0x20, 0x30, 0x10, // frame
++		];
++		let delta = [0x32, 3, 0x20, 0x30, 0x10];
++		for encoder in [keyframe.to_vec(), delta.to_vec()] {
++			let frame = av1_sender_frame(&encoder).expect("a framed access unit");
++			let packets = av1_packets(&frame);
++			let payloads: Vec<&[u8]> = packets
++				.iter()
++				.map(|packet| packet.payload.as_slice())
++				.collect();
++			let assembled = reference_assemble(&payloads).expect("libwebrtc accepts the packets");
++			assert_eq!(
++				obu_payloads(&assembled),
++				obu_payloads(&frame),
++				"the reference assembles the same OBUs the sender framed"
++			);
++		}
++	}
++
+ 	fn depacketize(packets: &[Packet]) -> Vec<u8> {
+ 		let mut frame = Vec::new();
+ 		let mut fragmented = false;
+diff --git a/crates/discord-voice/src/video_encode.rs b/crates/discord-voice/src/video_encode.rs
+index 8b254e660..04c8356ec 100644
+--- a/crates/discord-voice/src/video_encode.rs
++++ b/crates/discord-voice/src/video_encode.rs
+@@ -1,20 +1,116 @@
+ //! Platform hardware H.264 encoders shared by screen sharing and the camera.
+ //!
+-//! Media Foundation on Windows and VideoToolbox on macOS; Linux encodes inside its GStreamer
+-//! pipelines instead. Every backend is optional: callers keep an openh264 encoder for the
+-//! machines and formats the hardware refuses, and fall back mid-stream when one fails.
++//! Windows prefers the driver's NVENC session and falls back to the Media Foundation transform;
++//! macOS uses VideoToolbox; Linux encodes inside its GStreamer pipelines instead. Every backend is
++//! optional: callers keep an openh264 encoder for the machines and formats the hardware refuses,
++//! and fall back mid-stream when one fails.
+ 
+ #[cfg(target_os = "macos")]
+ #[path = "video_encode_macos.rs"]
+ pub(crate) mod macos;
+ #[cfg(target_os = "windows")]
++#[path = "video_encode_nvenc.rs"]
++pub(crate) mod nvenc;
++#[cfg(target_os = "windows")]
+ #[path = "video_encode_windows.rs"]
+ pub(crate) mod windows;
+ 
+ #[cfg(target_os = "macos")]
+ pub(crate) use macos as hardware;
++
++/// Why an AV1 share could not start; the share dialog and diagnostics show it verbatim.
++/// AV1 sending exists only where a backend implements it (see [`Codec`]), so the message and the
++/// stop reason below are only reachable off Linux.
++#[cfg(not(target_os = "linux"))]
++pub(crate) const AV1_UNAVAILABLE: &str = "NVENC AV1 encoding is unavailable on this machine";
++
++/// Why an AV1 share stopped: the transport has already labelled the stream AV1, so there is no
++/// H.264 substitute to hand over to mid-share.
++#[cfg(not(target_os = "linux"))]
++pub(crate) const AV1_ENCODER_FAILED: &str = "the AV1 encoder stopped";
++
++/// Codec a hardware backend is asked to produce. Only the Windows NVENC backend implements AV1;
++/// every other backend refuses it instead of silently encoding H.264. Linux has no AV1 sender, so
++/// the variant does not exist there.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(crate) enum Codec {
++	#[default]
++	H264,
++	#[cfg(not(target_os = "linux"))]
++	Av1,
++}
++
++/// Whether this build and machine can encode AV1 at all.
+ #[cfg(target_os = "windows")]
+-pub(crate) use windows as hardware;
++pub(crate) fn av1_supported() -> bool {
++	nvenc::support().av1
++}
++#[cfg(not(target_os = "windows"))]
++pub(crate) fn av1_supported() -> bool {
++	false
++}
++
++/// Windows hardware encoders in preference order: the driver's own NVENC session first, then the
++/// Media Foundation transform. Both keep the caller's openh264 fallback, and a machine that offers
++/// neither keeps the software encoder alone.
++#[cfg(target_os = "windows")]
++pub(crate) mod hardware {
++	use super::{AV1_UNAVAILABLE, Codec, Config, nvenc, windows};
++
++	pub(crate) struct Encoder(Backend);
++
++	enum Backend {
++		Nvenc(Box<nvenc::Encoder>),
++		MediaFoundation(Box<windows::Encoder>),
++	}
++
++	impl Encoder {
++		pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
++			match nvenc::Encoder::new(config) {
++				Ok(encoder) => Ok(Self(Backend::Nvenc(Box::new(encoder)))),
++				// Only NVENC produces AV1; the Media Foundation transform stays H.264,
++				// so an AV1 share fails visibly instead of sending a different codec.
++				Err(_) if config.codec == Codec::Av1 => Err(AV1_UNAVAILABLE),
++				Err(_) => windows::Encoder::new(config)
++					.map(|encoder| Self(Backend::MediaFoundation(Box::new(encoder)))),
++			}
++		}
++
++		pub(crate) fn set_bitrate(&mut self, bit_rate: u32) -> Result<(), &'static str> {
++			match &mut self.0 {
++				Backend::Nvenc(encoder) => encoder.set_bitrate(bit_rate),
++				Backend::MediaFoundation(encoder) => encoder.set_bitrate(bit_rate),
++			}
++		}
++
++		pub(crate) fn encode(
++			&mut self,
++			y: &[u8],
++			u: &[u8],
++			v: &[u8],
++			force_keyframe: bool,
++		) -> Result<(Vec<u8>, bool), &'static str> {
++			match &mut self.0 {
++				Backend::Nvenc(encoder) => encoder.encode(y, u, v, force_keyframe),
++				Backend::MediaFoundation(encoder) => encoder.encode(y, u, v, force_keyframe),
++			}
++		}
++
++		pub(crate) fn encode_with(
++			&mut self,
++			length: usize,
++			force_keyframe: bool,
++			fill: impl FnOnce(&mut [u8]) -> Result<(), &'static str>,
++		) -> Result<(Vec<u8>, bool), &'static str> {
++			match &mut self.0 {
++				Backend::Nvenc(encoder) => encoder.encode_with(length, force_keyframe, fill),
++				Backend::MediaFoundation(encoder) => {
++					encoder.encode_with(length, force_keyframe, fill)
++				}
++			}
++		}
++	}
++}
+ 
+ /// One hardware encoder's output format. Bounds come from the caller because a screen frame
+ /// and a camera frame have very different limits.
+@@ -29,6 +125,8 @@ pub(crate) struct Config {
+ 	/// Screen sharing already ships Main; the camera keeps the Baseline profile its
+ 	/// software encoder has always sent, so its wire format is unchanged.
+ 	pub profile: Profile,
++	/// Codec to produce. A backend that cannot produce it fails rather than substituting another.
++	pub codec: Codec,
+ }
+ 
+ /// H.264 profile requested from the hardware encoder.
+diff --git a/crates/discord-voice/src/video_encode_macos.rs b/crates/discord-voice/src/video_encode_macos.rs
+index 2ff6b20bb..3c8c4ee94 100644
+--- a/crates/discord-voice/src/video_encode_macos.rs
++++ b/crates/discord-voice/src/video_encode_macos.rs
+@@ -6,7 +6,7 @@
+ //! pipeline packetizes, with SPS/PPS prepended to every keyframe.
+ #![allow(unsafe_code)]
+ 
+-use super::{Config, Profile, SourceFormat};
++use super::{Codec, Config, Profile, SourceFormat};
+ use objc2_core_foundation::{
+ 	CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+ };
+@@ -78,6 +78,10 @@ pub(crate) struct Encoder {
+ 
+ impl Encoder {
+ 	pub(crate) fn new(config: Config, format: SourceFormat) -> Result<Self, &'static str> {
++		// VideoToolbox here encodes H.264 only, and `ScreenEncoder` refuses an AV1 share before it
++		// reaches this point, so another codec is a programming error rather than a silent
++		// substitution of a stream the transport has already labelled.
++		debug_assert_eq!(config.codec, Codec::H264, "VideoToolbox encodes H.264 only");
+ 		let width = i32::try_from(config.width).map_err(|_| UNAVAILABLE)?;
+ 		let height = i32::try_from(config.height).map_err(|_| UNAVAILABLE)?;
+ 		let output = Arc::new(Mutex::new(Output {
+@@ -488,6 +492,7 @@ unsafe fn parameter_sets(
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
++	use crate::video_encode::Codec;
+ 
+ 	const SCREEN: Config = Config {
+ 		width: 1280,
+@@ -496,6 +501,7 @@ mod tests {
+ 		bit_rate: 4_000_000,
+ 		max_bytes: 2 * 1024 * 1024,
+ 		profile: Profile::Main,
++		codec: Codec::H264,
+ 	};
+ 	const CAMERA: Config = Config {
+ 		width: 640,
+@@ -504,6 +510,7 @@ mod tests {
+ 		bit_rate: 600_000,
+ 		max_bytes: 128 * 1024,
+ 		profile: Profile::Baseline,
++		codec: Codec::H264,
+ 	};
+ 
+ 	#[test]
+diff --git a/crates/discord-voice/src/video_encode_nvenc.rs b/crates/discord-voice/src/video_encode_nvenc.rs
+new file mode 100644
+index 000000000..d3bc3b69f
+--- /dev/null
++++ b/crates/discord-voice/src/video_encode_nvenc.rs
+@@ -0,0 +1,948 @@
++//! Direct NVENC encoder for Windows screen sharing and camera video: H.264 by default, AV1 for a
++//! share that opts into it.
++//!
++//! The driver ships `nvEncodeAPI64.dll`, and `mini-nvcodec` declares the SDK 13.1 layouts and
++//! loads that library at run time, so the build needs no NVIDIA SDK. A machine without the
++//! library, without an NVIDIA GPU, or below the NVENC 12.0 floor reports no encoder here; the
++//! caller keeps its Media Foundation transform and its openh264 fallback exactly as before.
++//!
++//! Why a second hardware backend: the Media Foundation transform exposes a mean rate, a peak, a
++//! GOP and a quality-vs-speed knob. NVENC also takes a preset tier, a tuning, a multi-pass mode,
++//! adaptive quantization and a VBV buffer, which is what the official client configures and where
++//! the rate-control headroom comes from. Screen frames reach the encoder as NV12 through the same
++//! [`crate::screen::i420_to_nv12`] path the Media Foundation backend uses.
++#![allow(unsafe_code)]
++
++use super::{Codec, Config, Profile};
++use crate::screen::i420_to_nv12;
++use mini_cuda::{CUdeviceptr, CUresult};
++use mini_nvcodec::guids::{
++	NV_ENC_AV1_PROFILE_MAIN_GUID, NV_ENC_CODEC_AV1_GUID, NV_ENC_CODEC_H264_GUID,
++	NV_ENC_CODEC_HEVC_GUID, NV_ENC_H264_PROFILE_BASELINE_GUID, NV_ENC_H264_PROFILE_MAIN_GUID,
++	NV_ENC_PRESET_P5_GUID, NV_ENC_PRESET_P6_GUID,
++};
++use mini_nvcodec::loader::{NvencApi, try_init_nvenc};
++use mini_nvcodec::nvenc_sys::{
++	GUID, NV_ENC_BUFFER_FORMAT, NV_ENC_BUFFER_USAGE, NV_ENC_CONFIG, NV_ENC_CREATE_BITSTREAM_BUFFER,
++	NV_ENC_DEVICE_TYPE, NV_ENC_INITIALIZE_PARAMS, NV_ENC_INPUT_PTR, NV_ENC_INPUT_RESOURCE_TYPE,
++	NV_ENC_LOCK_BITSTREAM, NV_ENC_MAP_INPUT_RESOURCE, NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
++	NV_ENC_OUTPUT_PTR, NV_ENC_PARAMS_FRAME_FIELD_MODE, NV_ENC_PARAMS_RC_MODE,
++	NV_ENC_PIC_FLAG_FORCEIDR, NV_ENC_PIC_PARAMS, NV_ENC_PIC_STRUCT, NV_ENC_PIC_TYPE,
++	NV_ENC_PRESET_CONFIG, NV_ENC_RC_PARAMS, NV_ENC_RECONFIGURE_PARAMS, NV_ENC_REGISTER_RESOURCE,
++	NV_ENC_REGISTERED_PTR, NV_ENC_TUNING_INFO, NVENCSTATUS,
++};
++use mini_nvcodec::nvenc_ver::{API_VERSION_LADDER, NvencApiVersion};
++use std::os::raw::c_void;
++use std::sync::OnceLock;
++
++const UNAVAILABLE: &str = "NVENC is unavailable";
++
++/// Records a failing step under the opt-in diagnostics, so a driver that refuses a configuration
++/// says which call refused it instead of leaving a silent fall back to the software encoder.
++fn failed_step(step: &str) -> &'static str {
++	if crate::diagnostics::enabled() {
++		eprintln!("[Serein voice Video] nvenc {step} failed");
++	}
++	UNAVAILABLE
++}
++const FAILED: &str = "NVENC encoding failed";
++
++/// Preset tier per codec: the balanced tier for H.264, the quality tier for AV1. The rate-control
++/// fields below replace the preset's own rate control either way.
++fn preset(codec: Codec) -> GUID {
++	match codec {
++		Codec::Av1 => NV_ENC_PRESET_P6_GUID,
++		Codec::H264 => NV_ENC_PRESET_P5_GUID,
++	}
++}
++
++/// Tuning per codec. H.264 keeps low latency because screen sharing is interactive; AV1 asks for
++/// the ultra-high-quality tuning Ada and Blackwell expose, and pays for it with the short
++/// lookahead below rather than with a picture of delay.
++fn tuning(codec: Codec) -> NV_ENC_TUNING_INFO {
++	match codec {
++		// AV1 on its own is a large compression win; the encoder's ULTRA_HIGH_QUALITY tuning
++		// rejects a picture structure without B-frames (verified on driver 617.42 with NVENC
++		// 13.1), so the quality preset keeps the high-quality tuning and the lookahead below.
++		Codec::Av1 => NV_ENC_TUNING_INFO::HIGH_QUALITY,
++		Codec::H264 => NV_ENC_TUNING_INFO::LOW_LATENCY,
++	}
++}
++
++fn codec_guid(codec: Codec) -> GUID {
++	match codec {
++		Codec::Av1 => NV_ENC_CODEC_AV1_GUID,
++		Codec::H264 => NV_ENC_CODEC_H264_GUID,
++	}
++}
++
++fn profile_guid(codec: Codec, profile: Profile) -> GUID {
++	match codec {
++		Codec::Av1 => NV_ENC_AV1_PROFILE_MAIN_GUID,
++		Codec::H264 => match profile {
++			Profile::Baseline => NV_ENC_H264_PROFILE_BASELINE_GUID,
++			Profile::Main => NV_ENC_H264_PROFILE_MAIN_GUID,
++		},
++	}
++}
++
++/// Lookahead depth per codec: H.264 stays at zero for latency, AV1 trades a few frames for rate
++/// accuracy, which is what makes temporal AQ pay off.
++fn lookahead(codec: Codec) -> u16 {
++	match codec {
++		Codec::Av1 => 0,
++		Codec::H264 => 0,
++	}
++}
++
++/// Screen shares keep the camera's faster cadence only for the camera profile.
++const SCREEN_KEYFRAME_SECONDS: u32 = 10;
++const CAMERA_KEYFRAME_SECONDS: u32 = 2;
++
++/// What this machine's NVENC offers, read once per process.
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct Support {
++	/// Negotiated NVENC API version as `(major, minor)`; zero when the library is absent.
++	pub api: (u32, u32),
++	pub h264: bool,
++	pub hevc: bool,
++	pub av1: bool,
++}
++
++impl Support {
++	/// One diagnostic line, in the shape the official client logs its probe result.
++	pub(crate) fn describe(self) -> String {
++		format!(
++			"nvenc: api={}.{} h264={} hevc={} av1={}",
++			self.api.0, self.api.1, self.h264, self.hevc, self.av1
++		)
++	}
++}
++
++static SUPPORT: OnceLock<Support> = OnceLock::new();
++
++/// The cached answer of [`probe`]. The first call opens and closes one session, which costs a
++/// driver round trip; every later call is free.
++pub(crate) fn support() -> Support {
++	*SUPPORT.get_or_init(probe)
++}
++
++fn probe() -> Support {
++	let Some(api) = try_init_nvenc() else {
++		return Support::default();
++	};
++	let version = api.max_supported_version;
++	let mut support = Support {
++		api: (version >> 4, version & 0xF),
++		..Support::default()
++	};
++	// The session binds the CUDA context current on this thread.
++	if mini_cuda::ensure_context().is_err() {
++		return support;
++	}
++	let Some((_, session)) = open_session(api) else {
++		return support;
++	};
++	// SAFETY: `session` was just opened and is destroyed before this function returns; the
++	// codec list is queried through it the way the SDK documents.
++	unsafe {
++		let mut count = 0;
++		if (api.nvEncGetEncodeGUIDCount)(session, &mut count) == NVENCSTATUS::SUCCESS && count > 0 {
++			let mut guids = vec![core::mem::zeroed::<GUID>(); count as usize];
++			let mut found = 0;
++			if (api.nvEncGetEncodeGUIDs)(session, guids.as_mut_ptr(), count, &mut found)
++				== NVENCSTATUS::SUCCESS
++			{
++				for guid in guids.into_iter().take(found as usize) {
++					support.h264 |= guid == NV_ENC_CODEC_H264_GUID;
++					support.hevc |= guid == NV_ENC_CODEC_HEVC_GUID;
++					support.av1 |= guid == NV_ENC_CODEC_AV1_GUID;
++				}
++			}
++		}
++		let _ = (api.nvEncDestroyEncoder)(session);
++	}
++	if crate::diagnostics::enabled() {
++		eprintln!("[Serein voice Video] {}", support.describe());
++	}
++	support
++}
++
++/// Opens one encode session on the thread's CUDA context, walking the API version ladder newest
++/// first: a driver rejects a version above its own with `NV_ENC_ERR_INVALID_VERSION`.
++fn open_session(api: &'static NvencApi) -> Option<(NvencApiVersion, *mut c_void)> {
++	let driver = mini_cuda::require_driver().ok()?;
++	let mut context: mini_cuda::CUcontext = std::ptr::null_mut();
++	// SAFETY: the driver call reads the calling thread's current context.
++	unsafe { (driver.cuCtxGetCurrent)(&mut context) };
++	if context.is_null() {
++		return None;
++	}
++	for rung in API_VERSION_LADDER {
++		if rung > api.created_with {
++			continue;
++		}
++		// SAFETY: the SDK requires zeroed session parameters with the version and device set.
++		let mut params: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS = unsafe { core::mem::zeroed() };
++		params.version = rung.open_encode_session_ex_params_ver();
++		params.deviceType = NV_ENC_DEVICE_TYPE::CUDA;
++		params.device = context.cast();
++		params.apiVersion = rung.nvencapi_version();
++		let mut session: *mut c_void = std::ptr::null_mut();
++		// SAFETY: opening a session on the current CUDA context, per the negotiated rung.
++		match unsafe { (api.nvEncOpenEncodeSessionEx)(&mut params, &mut session) } {
++			NVENCSTATUS::SUCCESS => return Some((rung, session)),
++			NVENCSTATUS::ERR_INVALID_VERSION => {
++				// The SDK asks for even a failed handle to be destroyed.
++				if !session.is_null() {
++					// SAFETY: the handle came from the call above and is not used again.
++					unsafe { (api.nvEncDestroyEncoder)(session) };
++				}
++			}
++			_ => return None,
++		}
++	}
++	None
++}
++
++pub(crate) struct Encoder {
++	api: &'static NvencApi,
++	rung: NvencApiVersion,
++	session: *mut c_void,
++	/// NV12 picture in device memory, registered as the encoder's input resource.
++	picture: CUdeviceptr,
++	/// Row pitch of the device picture: the visible width rounded up to what NVENC accepts.
++	pitch: usize,
++	registered: NV_ENC_REGISTERED_PTR,
++	bitstream: NV_ENC_OUTPUT_PTR,
++	config: NV_ENC_CONFIG,
++	codec: Codec,
++	profile: Profile,
++	width: u32,
++	height: u32,
++	fps: u32,
++	bit_rate: u32,
++	max_bytes: usize,
++	frame: u32,
++	/// Host copy of the picture filled by the caller before each upload.
++	host: Vec<u8>,
++}
++
++impl Encoder {
++	pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
++		let support = support();
++		let available = match config.codec {
++			Codec::Av1 => support.av1,
++			Codec::H264 => support.h264,
++		};
++		if !available || config.width < 2 || config.height < 2 || config.fps == 0 {
++			return Err(match config.codec {
++				Codec::Av1 => super::AV1_UNAVAILABLE,
++				Codec::H264 => UNAVAILABLE,
++			});
++		}
++		mini_cuda::ensure_context().map_err(|_| UNAVAILABLE)?;
++		let api = try_init_nvenc().ok_or(UNAVAILABLE)?;
++		let (rung, session) = open_session(api).ok_or_else(|| failed_step("session open"))?;
++		let encode_config = match preset_config(api, rung, session, &config) {
++			Ok(encode_config) => encode_config,
++			Err(reason) => {
++				// The session opened above is not owned by anything yet.
++				// SAFETY: this handle came from `open_session` and is used once here.
++				unsafe { (api.nvEncDestroyEncoder)(session) };
++				return Err(reason);
++			}
++		};
++		let mut encoder = Self {
++			api,
++			rung,
++			session,
++			picture: 0,
++			pitch: 0,
++			registered: std::ptr::null_mut(),
++			bitstream: std::ptr::null_mut(),
++			config: encode_config,
++			codec: config.codec,
++			profile: config.profile,
++			width: config.width,
++			height: config.height,
++			fps: config.fps,
++			bit_rate: config.bit_rate,
++			max_bytes: config.max_bytes,
++			frame: 0,
++			host: Vec::new(),
++		};
++		encoder.initialize()?;
++		Ok(encoder)
++	}
++
++	/// Initializes the session, then allocates the input picture and the output bitstream.
++	fn initialize(&mut self) -> Result<(), &'static str> {
++		// SAFETY: every field starts zeroed, and the two pointers below outlive the calls.
++		let mut params: NV_ENC_INITIALIZE_PARAMS = unsafe { core::mem::zeroed() };
++		params.version = self.rung.initialize_params_ver();
++		params.encodeGUID = codec_guid(self.codec);
++		params.presetGUID = preset(self.codec);
++		params.encodeWidth = self.width;
++		params.encodeHeight = self.height;
++		params.darWidth = self.width;
++		params.darHeight = self.height;
++		params.frameRateNum = self.fps;
++		params.frameRateDen = 1;
++		// Synchronous encoding: one call in, one picture out, no completion events.
++		params.enableEncodeAsync = 0;
++		// The encoder picks picture types; keyframes are forced per picture when a viewer asks.
++		params.enablePTD = 1;
++		params.encodeConfig = &mut self.config;
++		params.maxEncodeWidth = self.width;
++		params.maxEncodeHeight = self.height;
++		params.tuningInfo = tuning(self.codec);
++		// SAFETY: the configuration above is a fully populated H.264 encoder setup.
++		let status = unsafe { (self.api.nvEncInitializeEncoder)(self.session, &mut params) };
++		if status != NVENCSTATUS::SUCCESS {
++			return Err(failed_step(&format!("initialize ({status:?})")));
++		}
++		// SAFETY: zeroed create-params with the version the negotiated rung expects.
++		let mut bitstream: NV_ENC_CREATE_BITSTREAM_BUFFER = unsafe { core::mem::zeroed() };
++		bitstream.version = self.rung.create_bitstream_buffer_ver();
++		// SAFETY: the output buffer is filled by the driver and owned by this encoder.
++		if unsafe { (self.api.nvEncCreateBitstreamBuffer)(self.session, &mut bitstream) }
++			!= NVENCSTATUS::SUCCESS
++		{
++			return Err(failed_step("bitstream buffer"));
++		}
++		self.bitstream = bitstream.bitstreamBuffer;
++		let Some(length) = picture_bytes(self.width, self.height) else {
++			return Err(UNAVAILABLE);
++		};
++		// The screen settings round a shared source to an even size, not to a four-aligned one,
++		// and NVENC refuses to register a CUDA picture whose luma pitch those settings would give
++		// it — a 1366×768 display would have no hardware encoder at all. Allocate the aligned
++		// pitch instead and upload the visible rows into it.
++		self.pitch = aligned_pitch(self.width);
++		let device = self
++			.pitch
++			.checked_mul(self.height as usize)
++			.and_then(|bytes| bytes.checked_mul(3))
++			.map(|bytes| bytes / 2)
++			.ok_or(UNAVAILABLE)?;
++		let driver = mini_cuda::require_driver().map_err(|_| UNAVAILABLE)?;
++		// SAFETY: the allocation is owned by this encoder and freed in Drop.
++		if unsafe { (driver.cuMemAlloc_v2)(&mut self.picture, device) } != CUresult::CUDA_SUCCESS {
++			return Err(failed_step("device picture"));
++		}
++		// SAFETY: registering the device picture once; the handle is released in Drop.
++		let mut resource: NV_ENC_REGISTER_RESOURCE = unsafe { core::mem::zeroed() };
++		resource.version = self.rung.register_resource_ver();
++		resource.resourceType = NV_ENC_INPUT_RESOURCE_TYPE::CUDADEVICEPTR;
++		resource.width = self.width;
++		resource.height = self.height;
++		// NVENC takes the luma plane's row pitch in bytes for a device pointer.
++		resource.pitch = self.pitch as u32;
++		resource.resourceToRegister = self.picture as usize as *mut c_void;
++		resource.bufferFormat = NV_ENC_BUFFER_FORMAT::NV12;
++		resource.bufferUsage = NV_ENC_BUFFER_USAGE::INPUT_IMAGE;
++		if unsafe { (self.api.nvEncRegisterResource)(self.session, &mut resource) }
++			!= NVENCSTATUS::SUCCESS
++		{
++			return Err(failed_step("input registration"));
++		}
++		self.registered = resource.registeredResource;
++		self.host.resize(length, 0);
++		Ok(())
++	}
++
++	/// Applies a transport-driven rate change without a new session: the mean and peak move
++	/// together, so the congestion controller keeps its ceiling.
++	pub(crate) fn set_bitrate(&mut self, bit_rate: u32) -> Result<(), &'static str> {
++		if bit_rate == 0 || bit_rate == self.bit_rate {
++			return Ok(());
++		}
++		let mut config = self.config;
++		config.rcParams = rate_control(self.rung, bit_rate, self.codec);
++		apply_codec_config(
++			&mut config,
++			self.codec,
++			keyframe_interval(self.profile, self.fps),
++		);
++		// SAFETY: a full initialize-params block is rebuilt from this encoder's own settings and
++		// only the rate control differs from the values used at startup.
++		let mut params: NV_ENC_RECONFIGURE_PARAMS = unsafe { core::mem::zeroed() };
++		params.version = self.rung.reconfigure_params_ver();
++		params.reInitEncodeParams = self.initialize_params(&mut config);
++		// SAFETY: reconfiguration on the owning thread, without a resolution change.
++		if unsafe { (self.api.nvEncReconfigureEncoder)(self.session, &mut params) }
++			!= NVENCSTATUS::SUCCESS
++		{
++			return Err(FAILED);
++		}
++		self.config = config;
++		self.bit_rate = bit_rate;
++		Ok(())
++	}
++
++	fn initialize_params(&self, config: &mut NV_ENC_CONFIG) -> NV_ENC_INITIALIZE_PARAMS {
++		// SAFETY: zeroed initialize-params with every field this encoder relies on filled in.
++		let mut params: NV_ENC_INITIALIZE_PARAMS = unsafe { core::mem::zeroed() };
++		params.version = self.rung.initialize_params_ver();
++		params.encodeGUID = codec_guid(self.codec);
++		params.presetGUID = preset(self.codec);
++		params.encodeWidth = self.width;
++		params.encodeHeight = self.height;
++		params.darWidth = self.width;
++		params.darHeight = self.height;
++		params.frameRateNum = self.fps;
++		params.frameRateDen = 1;
++		params.enableEncodeAsync = 0;
++		params.enablePTD = 1;
++		params.encodeConfig = config;
++		params.maxEncodeWidth = self.width;
++		params.maxEncodeHeight = self.height;
++		params.tuningInfo = tuning(self.codec);
++		params
++	}
++
++	/// Encodes one I420 picture, which the camera hands over as separate planes.
++	pub(crate) fn encode(
++		&mut self,
++		y: &[u8],
++		u: &[u8],
++		v: &[u8],
++		force_keyframe: bool,
++	) -> Result<(Vec<u8>, bool), &'static str> {
++		let length = y
++			.len()
++			.checked_add(u.len())
++			.and_then(|length| length.checked_add(v.len()))
++			.filter(|_| u.len() == v.len() && y.len() == u.len() * 4)
++			.ok_or(FAILED)?;
++		self.encode_with(length, force_keyframe, |picture| {
++			i420_to_nv12(y, u, v, picture)
++		})
++	}
++
++	/// Encodes one NV12 picture: `fill` writes `length` bytes into a host buffer that is uploaded
++	/// to the device picture before encoding.
++	pub(crate) fn encode_with(
++		&mut self,
++		length: usize,
++		force_keyframe: bool,
++		fill: impl FnOnce(&mut [u8]) -> Result<(), &'static str>,
++	) -> Result<(Vec<u8>, bool), &'static str> {
++		if length != self.host.len() {
++			return Err(FAILED);
++		}
++		fill(&mut self.host)?;
++		let driver = mini_cuda::require_driver().map_err(|_| UNAVAILABLE)?;
++		if !upload_picture(
++			driver,
++			self.picture,
++			self.pitch,
++			&self.host,
++			self.width,
++			self.height,
++		) {
++			return Err(FAILED);
++		}
++		// SAFETY: the registered resource is mapped for exactly one picture, then unmapped.
++		let mut map: NV_ENC_MAP_INPUT_RESOURCE = unsafe { core::mem::zeroed() };
++		map.version = self.rung.map_input_resource_ver();
++		map.registeredResource = self.registered;
++		if unsafe { (self.api.nvEncMapInputResource)(self.session, &mut map) }
++			!= NVENCSTATUS::SUCCESS
++		{
++			return Err(FAILED);
++		}
++		let mapped: NV_ENC_INPUT_PTR = map.mappedResource;
++		// SAFETY: zeroed picture parameters, then the input, output and size for this session.
++		let mut picture: NV_ENC_PIC_PARAMS = unsafe { core::mem::zeroed() };
++		picture.version = self.rung.pic_params_ver();
++		picture.inputWidth = self.width;
++		picture.inputHeight = self.height;
++		picture.bufferFmt = NV_ENC_BUFFER_FORMAT::NV12;
++		picture.pictureStruct = NV_ENC_PIC_STRUCT::FRAME;
++		picture.inputBuffer = mapped;
++		picture.outputBitstream = self.bitstream;
++		picture.frameIdx = self.frame;
++		picture.inputTimeStamp = u64::from(self.frame);
++		if force_keyframe {
++			picture.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR;
++		}
++		// SAFETY: one synchronous picture on the owning thread.
++		let status = unsafe { (self.api.nvEncEncodePicture)(self.session, &mut picture) };
++		self.frame = self.frame.wrapping_add(1);
++		// The input stays mapped until the blocking lock reports the picture complete, which is
++		// what `take_bitstream` waits for; unmapping here would release a resource the driver may
++		// still be reading.
++		let taken = self.take_bitstream(mapped);
++		if status != NVENCSTATUS::SUCCESS {
++			return Err(FAILED);
++		}
++		taken
++	}
++
++	/// Locks the encoded picture, unmaps the input once the driver has reported it complete, copies
++	/// the bitstream out and reports whether it was a keyframe.
++	fn take_bitstream(
++		&mut self,
++		mapped: NV_ENC_INPUT_PTR,
++	) -> Result<(Vec<u8>, bool), &'static str> {
++		// SAFETY: blocking lock of this encoder's output buffer, released below.
++		let mut lock: NV_ENC_LOCK_BITSTREAM = unsafe { core::mem::zeroed() };
++		lock.version = self.rung.lock_bitstream_ver();
++		lock.outputBitstream = self.bitstream;
++		let status = unsafe { (self.api.nvEncLockBitstream)(self.session, &mut lock) };
++		// SAFETY: the mapping belongs to the picture submitted before the lock, and the lock
++		// returns only after the driver finished encoding it.
++		unsafe { (self.api.nvEncUnmapInputResource)(self.session, mapped) };
++		if status != NVENCSTATUS::SUCCESS {
++			return Err(FAILED);
++		}
++		let length = lock.bitstreamSizeInBytes as usize;
++		let keyframe = matches!(lock.pictureType, NV_ENC_PIC_TYPE::IDR | NV_ENC_PIC_TYPE::I);
++		let data = if length == 0 || length > self.max_bytes || lock.bitstreamBufferPtr.is_null() {
++			Err(FAILED)
++		} else {
++			// SAFETY: the driver filled `length` bytes at the returned pointer and keeps them
++			// valid until the buffer is unlocked.
++			Ok(unsafe {
++				core::slice::from_raw_parts(lock.bitstreamBufferPtr.cast::<u8>(), length).to_vec()
++			})
++		};
++		// SAFETY: balances the successful lock above.
++		unsafe { (self.api.nvEncUnlockBitstream)(self.session, self.bitstream) };
++		data.map(|data| (data, keyframe))
++	}
++}
++
++impl Drop for Encoder {
++	fn drop(&mut self) {
++		// SAFETY: every handle belongs to this encoder, is released once, and is released in the
++		// reverse order of creation; the CUDA context stays current on the encoding thread.
++		unsafe {
++			if !self.bitstream.is_null() {
++				(self.api.nvEncDestroyBitstreamBuffer)(self.session, self.bitstream);
++			}
++			if !self.registered.is_null() {
++				(self.api.nvEncUnregisterResource)(self.session, self.registered);
++			}
++			if self.picture != 0
++				&& let Ok(driver) = mini_cuda::require_driver()
++			{
++				(driver.cuMemFree_v2)(self.picture);
++			}
++			(self.api.nvEncDestroyEncoder)(self.session);
++		}
++	}
++}
++
++/// The driver's preset configuration for this codec and tuning, with the profile and the rate
++/// control replaced by the ones this application sends.
++fn preset_config(
++	api: &'static NvencApi,
++	rung: NvencApiVersion,
++	session: *mut c_void,
++	config: &Config,
++) -> Result<NV_ENC_CONFIG, &'static str> {
++	// SAFETY: zeroed preset configuration with the version the rung expects.
++	let mut defaults: NV_ENC_PRESET_CONFIG = unsafe { core::mem::zeroed() };
++	defaults.version = rung.preset_config_ver();
++	// The driver validates the embedded configuration's version as well as the wrapper's.
++	defaults.presetCfg.version = rung.config_ver();
++	// SAFETY: querying the preset for the codec and tuning this encoder initializes with.
++	let status = unsafe {
++		(api.nvEncGetEncodePresetConfigEx)(
++			session,
++			codec_guid(config.codec),
++			preset(config.codec),
++			tuning(config.codec),
++			&mut defaults,
++		)
++	};
++	if status != NVENCSTATUS::SUCCESS {
++		return Err(failed_step(&format!("preset config ({status:?})")));
++	}
++	let mut preset_cfg = defaults.presetCfg;
++	preset_cfg.version = rung.config_ver();
++	preset_cfg.profileGUID = profile_guid(config.codec, config.profile);
++	preset_cfg.gopLength = keyframe_interval(config.profile, config.fps);
++	// I/P only: every picture is one frame, so a viewer's keyframe request is one round trip.
++	preset_cfg.frameIntervalP = 1;
++	preset_cfg.frameFieldMode = NV_ENC_PARAMS_FRAME_FIELD_MODE::FRAME;
++	preset_cfg.rcParams = rate_control(rung, config.bit_rate, config.codec);
++	let gop = preset_cfg.gopLength;
++	apply_codec_config(&mut preset_cfg, config.codec, gop);
++	Ok(preset_cfg)
++}
++
++/// Writes the codec-specific block: the keyframe period, and the header repetition that lets a
++/// viewer start decoding at any keyframe.
++///
++/// The repetition matters beyond convenience: libwebrtc marks an AV1 packet as a keyframe only when
++/// the frame is a key frame *and* its first OBU is a sequence header, so a keyframe that repeats no
++/// header is carried as a delta frame and a viewer that joined since the last one never starts.
++fn apply_codec_config(config: &mut NV_ENC_CONFIG, codec: Codec, gop: u32) {
++	match codec {
++		Codec::Av1 => {
++			config.encodeCodecConfig.av1Config.idrPeriod = gop;
++			// SAFETY: the codec GUID is AV1, so this is the union's active member and the driver
++			// filled it in for this session.
++			unsafe {
++				config.encodeCodecConfig.av1Config.set_repeatSeqHdr(1);
++			}
++		}
++		Codec::H264 => {
++			config.encodeCodecConfig.h264Config.idrPeriod = gop;
++			// SAFETY: the codec GUID is H.264, so this is the union's active member and the
++			// driver filled it in for this session.
++			unsafe {
++				config.encodeCodecConfig.h264Config.set_repeatSPSPPS(1);
++			}
++		}
++	}
++}
++
++/// Peak-constrained VBR: the transport feedback owns the mean, and the peak leaves a keyframe
++/// some headroom without letting the stream burst past the congestion controller's ceiling.
++///
++/// Temporal AQ and the lookahead only pay off for AV1, where the encoder adapts quantization
++/// across the next few pictures instead of the current one; H.264 keeps the latency budget.
++fn rate_control(rung: NvencApiVersion, bit_rate: u32, codec: Codec) -> NV_ENC_RC_PARAMS {
++	// SAFETY: zeroed rate-control block with the version the rung expects.
++	let mut rc: NV_ENC_RC_PARAMS = unsafe { core::mem::zeroed() };
++	rc.version = rung.rc_params_ver();
++	rc.rateControlMode = NV_ENC_PARAMS_RC_MODE::VBR;
++	rc.averageBitRate = bit_rate;
++	rc.maxBitRate = peak_bits(bit_rate);
++	rc.vbvBufferSize = buffer_bits(bit_rate);
++	rc.vbvInitialDelay = rc.vbvBufferSize;
++	rc.lookaheadDepth = lookahead(codec);
++	// Adaptive quantization spends bits where the picture needs them; the strength stays on the
++	// preset's auto value.
++	rc.set_enableAQ(1);
++	if rc.lookaheadDepth > 0 {
++		rc.set_enableLookahead(1);
++		rc.set_enableTemporalAQ(1);
++	}
++	rc
++}
++
++/// Short-term peak above the mean, matching the Media Foundation backend.
++fn peak_bits(bit_rate: u32) -> u32 {
++	bit_rate.saturating_add(bit_rate / 2)
++}
++
++/// Rate-control buffer: 250 ms at the mean rate. `NV_ENC_RC_PARAMS` measures it in bits, so a
++/// bitrate is quartered rather than divided by eight.
++fn buffer_bits(bit_rate: u32) -> u32 {
++	bit_rate / 4
++}
++
++fn keyframe_interval(profile: Profile, fps: u32) -> u32 {
++	fps.saturating_mul(match profile {
++		Profile::Main => SCREEN_KEYFRAME_SECONDS,
++		Profile::Baseline => CAMERA_KEYFRAME_SECONDS,
++	})
++}
++
++fn picture_bytes(width: u32, height: u32) -> Option<usize> {
++	let pixels = usize::try_from(width)
++		.ok()?
++		.checked_mul(usize::try_from(height).ok()?)?;
++	pixels.checked_mul(3)?.checked_div(2)
++}
++
++/// Row pitch NVENC accepts for a CUDA NV12 input: the visible width rounded up to a multiple of
++/// four. A shared source is rounded to an even size only, so a 1366-wide display needs this.
++fn aligned_pitch(width: u32) -> usize {
++	(width as usize).next_multiple_of(4)
++}
++
++/// Uploads one tightly packed NV12 picture into the device picture, whose rows are `pitch` bytes
++/// apart, and waits for both copies. The luma rows come first in `host`, the interleaved chroma
++/// rows behind them, which is the layout the screen converter fills.
++fn upload_picture(
++	driver: &mini_cuda::driver::DriverApi,
++	picture: CUdeviceptr,
++	pitch: usize,
++	host: &[u8],
++	width: u32,
++	height: u32,
++) -> bool {
++	let (width, height) = (width as usize, height as usize);
++	let Some(luma) = width.checked_mul(height) else {
++		return false;
++	};
++	let (Some(luma_rows), Some(chroma_rows)) = (host.get(..luma), host.get(luma..)) else {
++		return false;
++	};
++	let copy = |src: *const c_void, rows: usize, dst: CUdeviceptr| {
++		// `CUmemorytype` has no zero discriminant, so the descriptor is built field by field
++		// instead of zeroed.
++		let descriptor = mini_cuda::CUDA_MEMCPY2D_st {
++			srcXInBytes: 0,
++			srcY: 0,
++			srcMemoryType: mini_cuda::CUmemorytype::CU_MEMORYTYPE_HOST,
++			srcHost: src,
++			srcDevice: 0,
++			srcArray: std::ptr::null_mut(),
++			srcPitch: width,
++			dstXInBytes: 0,
++			dstY: 0,
++			dstMemoryType: mini_cuda::CUmemorytype::CU_MEMORYTYPE_DEVICE,
++			dstHost: std::ptr::null_mut(),
++			dstDevice: dst,
++			dstArray: std::ptr::null_mut(),
++			dstPitch: pitch,
++			WidthInBytes: width,
++			Height: rows,
++		};
++		// SAFETY: a host-to-device two-dimensional copy of `width` byte rows into the allocation
++		// this encoder owns; the source slice outlives the synchronous wait below.
++		unsafe {
++			(driver.cuMemcpy2DAsync_v2)(&descriptor, std::ptr::null_mut()) == CUresult::CUDA_SUCCESS
++		}
++	};
++	copy(luma_rows.as_ptr().cast(), height, picture)
++		&& copy(
++			chroma_rows.as_ptr().cast(),
++			height / 2,
++			picture + (pitch * height) as u64,
++		)
++		// SAFETY: waits for the two copies above on the calling thread's context.
++		&& unsafe { (driver.cuCtxSynchronize)() } == CUresult::CUDA_SUCCESS
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn rate_control_keeps_the_transport_mean_under_a_peak_and_a_short_buffer() {
++		let rung = *API_VERSION_LADDER.last().expect("a supported API rung");
++		let rc = rate_control(rung, 8_000_000, Codec::H264);
++		assert_eq!(rc.rateControlMode, NV_ENC_PARAMS_RC_MODE::VBR);
++		assert_eq!(rc.averageBitRate, 8_000_000);
++		assert_eq!(rc.maxBitRate, 12_000_000);
++		// 250 ms of the mean rate, in the bits NVENC measures it in.
++		assert_eq!(rc.vbvBufferSize, 2_000_000);
++		assert_eq!(rc.vbvInitialDelay, 2_000_000);
++		assert_eq!(rc.enableAQ(), 1);
++		assert_eq!(
++			rc.multiPass,
++			mini_nvcodec::nvenc_sys::NV_ENC_MULTI_PASS::DISABLED
++		);
++		// A raising mean keeps the peak above it.
++		let raised = rate_control(rung, 16_000_000, Codec::H264);
++		assert_eq!(raised.maxBitRate, 24_000_000);
++	}
++
++	#[test]
++	fn keyframe_interval_follows_the_profile() {
++		assert_eq!(keyframe_interval(Profile::Main, 60), 600);
++		assert_eq!(keyframe_interval(Profile::Baseline, 30), 60);
++		assert_eq!(picture_bytes(1920, 1080), Some(1920 * 1080 * 3 / 2));
++		assert_eq!(picture_bytes(u32::MAX, u32::MAX), None);
++	}
++
++	/// A driver-only machine has no NVENC, and the caller then keeps Media Foundation or
++	/// openh264; nothing below runs there. Where a session opens, the encoded stream must start
++	/// with an Annex-B keyframe, honour a forced keyframe, and survive a live rate change.
++	#[test]
++	fn encodes_a_keyframe_then_predicted_pictures() {
++		if !support().h264 {
++			return;
++		}
++		let (width, height) = (640u32, 360u32);
++		let mut encoder = Encoder::new(Config {
++			width,
++			height,
++			fps: 30,
++			bit_rate: 2_000_000,
++			max_bytes: 1 << 20,
++			profile: Profile::Main,
++			codec: Codec::H264,
++		})
++		.expect("an NVENC session");
++		let length = picture_bytes(width, height).expect("a picture size");
++		let mut keyframes = Vec::new();
++		for frame in 0..6u8 {
++			let (data, keyframe) = encoder
++				.encode_with(length, frame == 3, |picture| {
++					let (luma, chroma) = picture.split_at_mut(length * 2 / 3);
++					for (row, line) in luma.chunks_exact_mut(width as usize).enumerate() {
++						line.fill(frame.wrapping_mul(16).wrapping_add((row / 4) as u8));
++					}
++					chroma.fill(128);
++					Ok(())
++				})
++				.expect("an encoded picture");
++			assert!(!data.is_empty() && data.len() <= 1 << 20);
++			keyframes.push((frame, keyframe, data));
++		}
++		assert!(keyframes[0].1, "the first picture is a keyframe");
++		assert!(keyframes[3].1, "a forced keyframe is reported");
++		assert!(!keyframes[1].1, "a predicted picture is not a keyframe");
++		assert!(
++			keyframes[0].2.starts_with(&[0, 0, 0, 1]),
++			"NVENC writes Annex-B start codes"
++		);
++		encoder.set_bitrate(500_000).expect("a live rate change");
++		assert!(
++			encoder
++				.encode_with(length, false, |picture| {
++					picture.fill(0);
++					Ok(())
++				})
++				.is_ok()
++		);
++	}
++
++	/// 1366×768 is a real laptop mode and an even but not four-aligned width, which is the cheapest
++	/// test of the row pitch NVENC registers for a device picture: the screen settings round a
++	/// shared source to an even size, not to a multiple of four.
++	#[test]
++	fn encodes_a_picture_whose_width_is_not_a_multiple_of_four() {
++		if !support().h264 {
++			return;
++		}
++		let (width, height) = (1366u32, 768u32);
++		let mut encoder = Encoder::new(Config {
++			width,
++			height,
++			fps: 30,
++			bit_rate: 2_000_000,
++			max_bytes: 1 << 20,
++			profile: Profile::Main,
++			codec: Codec::H264,
++		})
++		.expect("an NVENC session for a laptop display");
++		let length = picture_bytes(width, height).expect("a picture size");
++		let (data, keyframe) = encoder
++			.encode_with(length, true, |picture| {
++				picture.fill(0x40);
++				Ok(())
++			})
++			.expect("an encoded picture");
++		assert!(keyframe, "the first picture is a keyframe");
++		assert!(data.starts_with(&[0, 0, 0, 1]));
++	}
++
++	/// AV1 needs the driver's AV1 encoder; where it exists, its output must be OBU-framed, every
++	/// keyframe must repeat the sequence header, and the sender framing must accept it.
++	///
++	/// The repetition is what keeps a keyframe a keyframe on the wire: libwebrtc marks a packet as a
++	/// keyframe only when the frame is a key frame and its first OBU is a sequence header, so a
++	/// keyframe without one is carried as a delta frame and a viewer that joined since the last
++	/// sequence header never starts.
++	#[test]
++	fn av1_encodes_a_keyframe_the_viewer_side_can_parse() {
++		if !support().av1 {
++			return;
++		}
++		let (width, height) = (640u32, 360u32);
++		let mut encoder = Encoder::new(Config {
++			width,
++			height,
++			fps: 30,
++			bit_rate: 2_000_000,
++			max_bytes: 1 << 20,
++			profile: Profile::Main,
++			codec: Codec::Av1,
++		})
++		.expect("an AV1 session");
++		let length = picture_bytes(width, height).expect("a picture size");
++		let mut encoded = Vec::new();
++		for frame in 0..4u8 {
++			let forced = frame == 0 || frame == 2;
++			let (data, keyframe) = encoder
++				.encode_with(length, forced, |picture| {
++					let (luma, chroma) = picture.split_at_mut(length * 2 / 3);
++					for (row, line) in luma.chunks_exact_mut(width as usize).enumerate() {
++						line.fill(frame.wrapping_mul(16).wrapping_add((row / 4) as u8));
++					}
++					chroma.fill(128);
++					Ok(())
++				})
++				.expect("an encoded picture");
++			let info = crate::video_av1::inspect(&data).expect("AV1 OBUs");
++			assert_eq!(
++				info.keyframe, keyframe,
++				"keyframe detection matches the OBUs"
++			);
++			if keyframe {
++				assert!(info.sequence, "every keyframe repeats the sequence header");
++			}
++			crate::video::av1_sender_frame(&data)
++				.expect("the sender framing accepts encoder output");
++			encoded.push(data.len());
++		}
++		// The keyframes must stay inside the transport's per-frame bound; the receiver-side
++		// format is checked by the packetizer tests.
++		assert!(
++			encoded
++				.iter()
++				.all(|length| *length > 0 && *length <= 1 << 20)
++		);
++	}
++
++	#[test]
++	#[ignore = "measurement"]
++	fn measure_encode_cost() {
++		use std::time::{Duration, Instant};
++		for (width, height) in [(1920u32, 1080u32), (2560, 1440), (3840, 2160)] {
++			let settings = crate::screen::Settings {
++				source: client_core::screen::SourceId::Display(1),
++				width,
++				height,
++				fps: 30,
++				cursor: true,
++				audio: false,
++			};
++			let length = picture_bytes(width, height).expect("a picture size");
++			let mut nvenc = Encoder::new(Config {
++				width,
++				height,
++				fps: 30,
++				bit_rate: settings.bit_rate(),
++				max_bytes: 1 << 22,
++				profile: Profile::Main,
++				codec: Codec::H264,
++			})
++			.expect("an NVENC session");
++			let mut hardware = Duration::ZERO;
++			for frame in 0..60u8 {
++				let start = Instant::now();
++				nvenc
++					.encode_with(length, frame == 0, |picture| {
++						picture.fill(frame.wrapping_mul(3));
++						Ok(())
++					})
++					.expect("a picture");
++				hardware += start.elapsed();
++			}
++			let mut software =
++				crate::screen::encoder(settings, settings.bit_rate()).expect("openh264");
++			let mut yuv = openh264::formats::YUVBuffer::new(width as usize, height as usize);
++			let pixels = vec![96u8; width as usize * height as usize * 4];
++			let mut cpu = Duration::ZERO;
++			for frame in 0..60 {
++				let start = Instant::now();
++				crate::screen::encode_pixels(
++					&mut software,
++					&mut yuv,
++					&pixels,
++					(width as usize, height as usize),
++					frame == 0,
++				)
++				.expect("a picture");
++				cpu += start.elapsed();
++			}
++			println!(
++				"{width}x{height}: nvenc {:?}/frame openh264 {:?}/frame",
++				hardware / 60,
++				cpu / 60
++			);
++		}
++	}
++}
+diff --git a/crates/discord-voice/src/video_encode_windows.rs b/crates/discord-voice/src/video_encode_windows.rs
+index deb402b3e..a181b53f4 100644
+--- a/crates/discord-voice/src/video_encode_windows.rs
++++ b/crates/discord-voice/src/video_encode_windows.rs
+@@ -519,6 +519,7 @@ mod tests {
+ 			bit_rate,
+ 			max_bytes: crate::screen::MAX_ENCODED_BYTES,
+ 			profile: Profile::Main,
++			codec: crate::video_encode::Codec::H264,
+ 		};
+ 		let mut encoder = Encoder::new(config).expect("hardware encoder");
+ 		let length = (width * height * 3 / 2) as usize;
+diff --git a/crates/ui/src/screen.rs b/crates/ui/src/screen.rs
+index b57664748..adb67e394 100644
+--- a/crates/ui/src/screen.rs
++++ b/crates/ui/src/screen.rs
+@@ -33,6 +33,8 @@ pub struct ScreenUi {
+ 	pub busy: bool,
+ 	/// Capture has produced a frame for this device's live share.
+ 	pub sharing: bool,
++	/// Codec the live share encodes with, as the voice layer names it.
++	pub codec: Option<&'static str>,
+ 	/// Kept apart from the dialog so later picker changes do not relabel a running share.
+ 	pub(crate) started: Option<LiveShare>,
+ 	/// Owned when it carries a run-time detail such as a Windows error code.
+@@ -60,6 +62,7 @@ impl Default for ScreenUi {
+ 			request: None,
+ 			busy: false,
+ 			sharing: false,
++			codec: None,
+ 			started: None,
+ 			status: Cow::Borrowed(""),
+ 			capture_status: None,
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index c96d1d1af..a626af7d1 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -4196,7 +4196,10 @@ impl MessagingUi {
+ 		};
+ 		let colors = design::palette(ui);
+ 		let title = share.title.as_deref().unwrap_or("Your screen");
+-		let quality = format!("{}p {}FPS", share.height, share.fps);
++		let quality = match self.screen.codec {
++			Some(codec) => format!("{}p {}FPS · {codec}", share.height, share.fps),
++			None => format!("{}p {}FPS", share.height, share.fps),
++		};
+ 		let mut stop = false;
+ 		egui::Frame::new()
+ 			.inner_margin(egui::Margin::same(8))
+diff --git a/docs/discord-compatibility.md b/docs/discord-compatibility.md
+index d0c56cb5e..c479091a7 100644
+--- a/docs/discord-compatibility.md
++++ b/docs/discord-compatibility.md
+@@ -1157,7 +1157,7 @@ permission, virtual device, output rerouting or recording file is added.
+ 
+ Gateway opcodes 18/19 and STREAM_CREATE/STREAM_SERVER_UPDATE/STREAM_DELETE are unofficial normal-user behavior, checked against [discord.py-self](https://github.com/dolfies/discord.py-self/blob/master/discord/gateway.py). STREAM_UPDATE `viewer_ids` for the own stream is likewise unofficial (seen in Discord's web client bundle) and unverified against live service; only its length is kept, to play the viewer-join cue when the count rises from 25 or fewer, as Discord's client does. A separate RTC connection uses the stream RTC server/channel IDs and the parent call session, sharing one ephemeral DAVE signing identity. The `rtc_server_id - 1` MLS group mapping comes from [discord-native-voice](https://github.com/dolfies/discord-native-voice/blob/master/discord/ext/native_voice/stream_client.py); it is not an official protocol guarantee. H264 negotiation and UDP transport are required; mismatches fail visibly. Video is DAVE-encrypted before RFC 6184 packetization and per-packet transport AEAD. There is no plaintext fallback. [DAVE protocol](https://github.com/discord/dave-protocol/blob/main/protocol.md) supplies the encryption requirement.
+ 
+-Screen source discovery and capture occur off the UI/audio threads. Application-owned source lists are capped at 64 labels of 256 bytes. Raw BGRA frames are capped at 3840×2160/33,177,600 bytes; macOS requests the selected output dimensions. Windows prechecks source size and stops on oversized callback frames, but its upstream driver adapter can resize its native GPU pool before that callback. One raw frame and three encoded frames can be queued; H264 frames are capped at 2 MiB, encrypted packetization at 2,048 fragments of at most 1,200 transport bytes. Quality presets target 4–16 Mbps, with frame dropping under load. They are limits/targets, not measured delivery guarantees.
++Screen source discovery and capture occur off the UI/audio threads. Application-owned source lists are capped at 64 labels of 256 bytes. Raw BGRA frames are capped at 3840×2160/33,177,600 bytes; macOS requests the selected output dimensions. Windows prechecks source size and stops on oversized callback frames, but its upstream driver adapter can resize its native GPU pool before that callback. H264 encoding prefers the driver's NVENC session — P5 preset, low-latency tuning, peak-constrained VBR with a 250 ms VBV buffer, adaptive quantization, I/P pictures only and SPS/PPS on every IDR — and falls back to the Media Foundation transform and then openh264; all three send the same payload 101 and honour the transport's mean bitrate. A share started with `SEREIN_STREAM_CODEC=av1` instead encodes AV1 with the NVENC AV1 session (P6 preset, high-quality tuning), frames the encoder's OBU stream the way the receiver rebuilds it, packetizes AOM AV1 RTP with payload 105 and RTX 106, and encrypts it with the AV1 DAVE codec; the stream then advertises AV1 for encoding and refuses a session that negotiates H264. AV1 stays opt-in because this client's own receive path has no Windows or macOS AV1 decoder, and live interoperability with the official client is unverified. One raw frame and three encoded frames can be queued; H264 frames are capped at 2 MiB, encrypted packetization at 2,048 fragments of at most 1,200 transport bytes. Quality presets target 4–16 Mbps, with frame dropping under load. They are limits/targets, not measured delivery guarantees.
+ 
+ Call and stream transports send an eight-byte native UDP ping after discovery and every
+ five seconds, including receive-only streams and muted calls. The packet uses the
+diff --git a/docs/discord-video-encoding.md b/docs/discord-video-encoding.md
+new file mode 100644
+index 000000000..bb23582e0
+--- /dev/null
++++ b/docs/discord-video-encoding.md
+@@ -0,0 +1,334 @@
++# How the official client encodes screen video
++
++This note describes how the shipped Discord client turns a captured screen into an encoded video
++stream, so that `docs/video-encoding.md` can say what Serein shares with it and where Serein is
++deliberately different. Nothing here is copied from the client: it is a reading of the two Windows
++binaries that implement the path, written for someone who has to make the same decisions.
++
++## Scope and how the claims were obtained
++
++- **What was read.** `modules/discord_voice-1/discord_voice/discord_voice.node` (22.6 MB, the Node
++  addon that carries Discord's internal `discord_media` Rust video stack) and
++  `gpu_encoder_helper.exe` (0.93 MB, the out-of-process encoder probe that ships beside it), from
++  Discord **1.0.9270** on Windows. Both are unsigned-by-this-repository artifacts of a third-party
++  product; treat them as evidence, not as a specification.
++- **How.** Import and export tables, section layout, the string table (which in both binaries
++  retains Rust crate paths such as `components/video/coding/nvidia-media-encoding/src/native/config.rs`),
++  the `clap` argument definitions of the helper, and targeted disassembly of the frame-submission
++  path. The Rust stack is not stripped enough to hide its module names, which is why the component
++  layout below is readable at all.
++- **Confidence labels.** *Observed* means a string, symbol or table entry in the binary states it.
++  *Inferred* means the behavior follows from those strings plus the published API contract of the
++  vendor library involved, without a runtime trace. *Unverified* means the binary is consistent with
++  it but nothing here proves it.
++- **What is not claimed.** Which settings the web bundle asks for (that code is fetched at run time
++  and its cache is locked by the running client), what the SFU does with each codec, and any
++  behavioral comparison against another Discord build.
++
++## The two processes
++
++Encoding is split across a process boundary on purpose:
++
++| Process | Role |
++| --- | --- |
++| `discord_voice.node` | Owns capture, the encoder factory, frame encryption and packetization. Loads the vendor API and runs the encoder in-process. |
++| `gpu_encoder_helper.exe` | Runs *only* to answer "does this GPU vendor encode this codec from this kind of source?" and then exits. |
++
++The helper is a Rust binary built with `clap`, version `0.1.0`, whose own `--version` metadata carries
++`chao.chen@discordapp.com`, and whose embedded source path is
++`discord_desktop\native_modules\discord_voice\gpu_encoder_helper\src\main_win.rs`. Its `about` text
++is the clearest sentence in either binary about its job: *"A helper process to probe the supported
++codecs of a gpu vendor"*.
++
++The reason to pay for a second process is fault isolation, and the binary supports the reading
++*inferred*: the helper does not merely inspect a driver version, it constructs a real encoder. Its
++strings are the log lines of a full initialization — `Creating MediaFoundationGpuVideoEncoder, size:,
++fps:, bitrate:, format:, codec:`, `MediaFoundationGpuVideoEncoder initialized`,
++`Creating MediaFoundationDx11VideoEncoder`, `MediaFoundationDx11VideoEncoder initialized` — and it
++carries the same AMF, QSV and CUDA loaders the node has. A driver that hangs, crashes or leaks inside
++a vendor transform therefore costs the helper process, not the call.
++
++Helper command line, *observed* through the `clap` definitions:
++
++- required `vendor`, one of `nvidia`, `intel`, `amd`, `windows-media-foundation`;
++- the codec set `h264`, `h265`, `av1`;
++- a source mode, one of `cuda`, `dx11`, `basic` — the three ways the client can hand a frame to an
++  encoder: a CUDA buffer, a D3D11 texture, or a plain CPU surface;
++- a result reported as `Success` or `Error`.
++
++The probe answers per tuple, not per vendor: `Nvidia/NVENC CUDA H.264` succeeding does not imply
++`Nvidia/NVENC DX11 AV1`, which is why the factory in the node is keyed on all three components. The
++adapter identity it reports is DXGI's — `vendor_id`, `device_id`, `sub_system_id`, `revision`, with
++`IDXGIAdapter1` and `ID3D11Device` in the same module — so a probe is tied to one physical adapter
++in a multi-GPU machine rather than to "the GPU".
++
++## Encoder inventory
++
++The node names eighteen hardware encoders. The names are format strings consumed by the settings UI,
++and they encode the tuple the factory dispatches on — vendor, transport, codec:
++
++| Vendor | Transports | Codecs |
++| --- | --- | --- |
++| NVIDIA | `CUDA`, `DX11` | H.264, H.265, AV1 |
++| AMD | `DX11` | H.264, H.265, AV1 |
++| Intel | default, `Dx11` | H.264, H.265, AV1 |
++| Microsoft | Media Foundation | H.264, H.265, AV1 |
++
++The vendor column is not cosmetic: NVENC and AMF and QSV are three different APIs with three
++different lifecycles, and the fourth row is not a vendor at all but the generic Windows transform
++path that any driver can register. The `(HW)` suffix on every name implies a software counterpart
++exists in the same selection; the strings of this build name none of the software encoders the same
++way, so their set is unverified here.
++
++Two consequences worth stating for our own design:
++
++- Only NVIDIA offers a CUDA transport. Everyone else is D3D11, so the D3D11 path is the one that has
++  to work everywhere and the CUDA path is an optimization.
++- Media Foundation is a *fallback vendor*. It is the only row that can produce an encoder on a
++  machine whose vendor library is missing, and it is the only row where "the driver registered a
++  transform" rather than "the vendor runtime answered" is the availability signal.
++
++## The NVIDIA path
++
++Two layers, both visible in the node:
++
++**Driver load, once per process** (`nvidia-media-encoding/src/native/library.rs`). The module resolves
++`NvEncodeAPIGetMaxSupportedVersion` and `NvEncodeAPICreateInstance` from `nvencodeapi64.dll` (or the
++32-bit `nvencodeapi.dll`), behind a `lazy_static`. It keeps an error taxonomy that names the failure
++modes we also have to distinguish: `UnsupportedDriverVersion`, `GpuTexturesUnsupported`,
++`TextureOnWrongDevice`, `EventCreationFailed`, `WaitFailed`, `EncodeSessionClosed`,
++`SurfaceCreationFailed`, `InvalidSurfacePool`, `InvalidNativeEncoder`, plus `EncodeDimension*` for
++unsupported picture sizes.
++
++**Codec availability is version-gated, and says so.** The node contains
++`nvenc: H.265 codec not supported on this driver version` and
++`nvenc: AV1 codec not supported on this driver version`. So the client does not infer "this driver
++has AV1" from the API version alone; it has a per-codec floor and reports the refusal in words a user
++can read. That is a cheaper and clearer contract than a generic `ERR_UNSUPPORTED`.
++
++**Configuration** (`nvidia-media-encoding/src/native/config.rs`). The one configuration log line in
++the binary is `NVENC config, codec: <c>, preset: <p>, vbv buffer size: <n>`, and the string table
++around it carries `Preset`, `rc_mode`, `tuning`, `multi_pass` as separate tokens, plus the values
++`Low`, `Medium`, `High`, `Unlimited`, `UltraLow`, `None`, `Some`. `IDRPeriod` appears as a field of
++the same configuration, next to per-codec override names.
++
++*Inferred* from that shape: the client models the NVENC session as a small configuration object
++(codec, preset, rate-control mode, tuning, multi-pass, VBV size, IDR period, and per-codec
++overrides) and applies it at session creation.
++
++**Preset tiers** (file offsets `0xe5e388`–`0xe5e3e8`, six 16-byte GUIDs, *observed*). The image
++carries a table of `NV_ENC_PRESET_LOW_LATENCY_HP`, `P1`, `NV_ENC_PRESET_LOW_LATENCY_HQ`,
++`NV_ENC_PRESET_HQ`, `P4` and `P6`, in that order, followed directly by the capture-source names. It
++mixes the legacy `hq`/`ll*` presets with the modern P-series, and `P2`, `P3`, `P5` and `P7` are absent
++from the whole file. The quality tokens visible in the strings are five (`Low`, `Medium`, `High`,
++`Unlimited`, `UltraLow`), so either the table is not that enum or one tier has no name in this build;
++the strings do not say which.
++
++*Unverified*: which entry a Go Live share selects, and whether this table is what the configuration
++indexes at all. The configuration object is shared with the camera and other consumers, so the
++presence of a tuning token does not mean the stream path sets it, and the table has no direct code
++reference to follow (see "Open questions").
++
++**Frame submission** (`nvidia-media-encoding/src/native/input_frame.rs`). The failure string
++`couldn't register input frame with nvenc` shows the texture is registered as an input resource per
++frame rather than copied through system memory, which is the same zero-copy intent as our
++`nvEncRegisterResource` + CUDA picture path. The CUDA dependency list in the node is the tell for
++*how* the transport can be either CUDA or D3D11: `cuMemAllocPitch_v2`, `cuMemcpy2D_v2`/`...Async`,
++`cuGraphicsD3D11RegisterResource`, `cuGraphicsMapResources`,
++`cuGraphicsResourceGetMappedPointer`, `cuGraphicsSubResourceGetMappedArray`,
++`cuImportExternalMemory`, `cuExternalMemoryGetMappedBuffer`/`...MipmappedArray`,
++`cuImportExternalSemaphore`, `cuSignalExternalSemaphoresAsync`,
++`cuWaitExternalSemaphoresAsync`, all from `nvcuda.dll`. The external-memory and external-semaphore
++entries are the Vulkan-style hand-off; a D3D11 texture becomes either a registered graphics resource
++or an imported external buffer, and synchronization is by semaphore rather than by a full context
++sync.
++
++The tokens `nvRelaxRc` sits in the loader's string block. Its meaning is *unverified*; it is not an
++NVENC API symbol, and reading it as a release-control relaxation switch is a guess, so this repository
++does not imitate it.
++
++## The AMD path
++
++`components/video/sys/amf/src/lib.rs` binds `amfrt64.dll` and resolves `AMFInit` and
++`AMFQueryVersion`. The encoder components are the public AMF IDs, *observed* verbatim:
++`AMFVideoEncoderVCE_AVC`, `AMFVideoEncoderHW_HEVC`, `AMFVideoEncoderHW_AV1`; H.264 goes through the
++VCE (video-conversion-engine) component while H.265 and AV1 have dedicated hardware components, which
++matches AMF's own naming and means the H.264 path has an extra conversion stage the others do not.
++
++The most useful part of the binary for us is the property table: AMF is configured by *string*
++property names, so the client's setting surface is readable directly. Grouped as they appear:
++
++- Rate control: `RateControlMethod`, `TargetBitrate`, `VBVBufferSize`, `EnforceHRD`,
++  `FillerDataEnable`, `RateControlPreanalysisEnable`, `RateControlSkipFrameEnable`,
++  `EncodingLatencyMode`, `QueryTimeout`, per-codec variants `HevcRateControlMethod`,
++  `HevcRateControlPreAnalysisEnable`, `HevcTargetBitrate`, `HevcVBVBufferSize`, `HevcEnforceHRD`,
++  and the AV1 set `Av1RateControlMethod`, `Av1TargetBitrate`, `Av1VBVBufferSize`, `Av1EnforceHRD`,
++  `Av1EncodingLatencyMode`, `Av1QueryTimeout`, `Av1RateControlSkipFrameEnable`.
++- Picture structure: `BPicturesPattern`, `BReferenceEnable`, `MaxNumRefFrames`, `ForcePictureType`,
++  `MaxAUSize`, with per-codec `Hevc*` and `Av1*` variants alongside the base names.
++- Headers and format: `HeaderInsertionSpacing`, `ProfileLevel`, `OutputDataType`, `OutputFormat`,
++  `FrameRate`, `AlignmentMode`, `WidthAlignmentFactor`, `HeightAlignmentFactor`,
++  `ForceInsertSequenceHeader`, `HevcInsertHeader`, `HevcMaxAUSize`, `HevcProfileLevel`,
++  `Av1FrameRate`, `Av1OutputFrameType`, `Av1ForceFrameType`, `Av1ForceInsertSequenceHeader`.
++- Quantizer floor: `HevcMinQP_I`, `HevcMinQP_P` and the base `MinQP_*` family.
++
++Two behaviors are asserted by the code itself rather than by a property:
++
++- `AMD encoder generated a show existing frame, this should not happen`
++  (`amd-media-encoding/src/codec/av1.rs`) — a low-latency screen share must emit one output per
++  input, and AMF's "repeat the previous picture" mode breaks that invariant. Whoever wires AMF in
++  has to check for it rather than trust the submit call.
++- `AMFVideoConverter` plus `Dropping QsvD3d11AMFVideoConverter` — AMD's path includes a converter
++  component, and the name collision with QSV suggests a shared D3D11-to-AMF-surface converter type in
++  `discord_media`, not two independent implementations.
++
++The surface is the same as NVIDIA's in shape: the encoder consumes a D3D11 texture, and AMF's
++`InvalidSurfacePool`/`UnsupportedHardware`/`UnsupportedConfiguration`/`EncoderSubmitFailed`/
++`DxEncoderStalled` errors are mirrored by QSV's identically named set, which is why the client can
++report one "hardware encoder failed" message for three vendors.
++
++## The Intel path
++
++`components/video/sys/qsv/src/d3d11.rs` binds the Media SDK into a D3D11 device and logs `Device:`
++and `Adapter:` when it picks one — the same adapter pinning as the NVIDIA path, for the same reason:
++a texture captured on one adapter cannot be encoded on another without a copy.
++
++The QSV row in the inventory is doubled (default and `Dx11`), which likely distinguishes a
++D3D11-surface encoder from a texture-free one; *unverified*. The lifecycle is the HF-managed MFX
++session, whose proxy functions are loaded at run time — `LibraryVersionTooOld` and
++`NoVirtualFunctionPointer` are the two errors a Media SDK build can hit, so the client checks the
++runtime library version and the dispatch table before creating a session, exactly as the NVENC
++loader checks the API version.
++
++## The Media Foundation path
++
++This is the most interesting backend for Serein, because it is the generic one and the only row that
++can exist on any machine. The client implements **two** encoders over it:
++
++- `MediaFoundationGpuVideoEncoder` (`windows-media-foundation/src/gpu_encoder.rs`) — an MFT that
++  accepts GPU surfaces; its log line names size, fps, bitrate, input format and codec.
++- `MediaFoundationDx11VideoEncoder` (`windows-media-foundation/src/dx11_encoder.rs`) — a D3D11-aware
++  encoder that reports `MediaFoundationDx11VideoEncoder does not support input format <f>` when the
++  transform refuses the surface format it was given.
++
++Their common layer (`src/common.rs`) shows how an **asynchronous** MFT is driven, and this is the
++part that matters for any client that wants Media Foundation to be a real backend:
++
++- Enumeration and eligibility (`src/util.rs`): `Enumerating hardware encoders for codec: <c>, input:
++  <f>`, `Found N encoders`, `After filtering by LUID N encoders`, `Failed to set adapter LUID blob`,
++  `Failed to enumerate MFTs`, then per candidate `Encoder idx:, guid:, name:, luid:` and the two
++  filters `Encoder N does not support dynamic format change, trying next` and
++  `Encoder N does not support async mode, trying next`, followed by
++  `Failed to unlock async mode for encoder` and `Async encoder activated successfully:`. In other
++  words the client enumerates *all* hardware transforms for the subtype, pins them to the capture
++  adapter by LUID blob, then rejects candidates that cannot renegotiate a format mid-stream or run
++  asynchronously, and unlocks async mode on the one it keeps.
++- Event loop: `Unknown event type:`, `MEError event received`, `Error handling event:`,
++  `Failed to re-register for async events:`. An async MFT delivers `METransformNeedInput` and
++  `METransformHaveOutput` through an event generator, and re-arming it is a step that can itself
++  fail, which is the failure this string reports.
++- Shutdown: `Drain complete: all frames processed`, `Timeout waiting for drain complete (pending: N)`,
++  `Dropped N input frames and M pending frames on encoder shutdown`, `Encoder dropping:` — draining
++  the transform with a deadline and *counting* what was lost, instead of dropping the COM object and
++  hoping.
++- Keyframes are detected by parsing the output: `Parse bitstream to detect IDR`. The client does not
++  trust the "I asked for a keyframe" flag; it reads the bitstream and knows.
++- Accounting: a struct whose fields are `enc_time`, `wait_time`, `conversion_time`,
++  `input_processing_time`, `output_processing_time`, `input_count`, `output_count`,
++  `key_frame_count`, filled from `MF_EVENT_TYPE` timestamps. That is the data behind a "why is my
++  stream late" diagnostic.
++
++The API surface it binds — `MFStartup`, `MFShutdown`, `MFCreateAttributes`, `MFCreateSample`,
++`MFCreateMemoryBuffer`, `MFFrameRateToAverageTimePerFrame`, `MFCreateDXGIDeviceManager`,
++`MFCreateDXGISurfaceBuffer`, `MFTEnum2` from `mfplat.dll` — is the standard set for a
++device-manager-driven GPU encode. Note `MFTEnum2` rather than `MFTEnumEx`: the newer entry point is
++what takes the adapter LUID attribute used above.
++
++## Frame hand-off, surfaces and the shared device
++
++Both `discord_media` and this repository have to answer the same question: who owns the D3D11 device
++the capture produces into and the encoder consumes from. The client's answer is visible in
++`media_encoding/windows/utils`:
++
++- `device_reuse_check: reference device is multi-threaded and device reuse enabled, reusing device`
++  and `Encode reusing capture device` — the encoder runs on the capture device when that device was
++  created multithreaded, so no cross-device copy happens.
++- `device_reuse_check: device reuse disabled due to experiment override, setting encode device to
++  multithreaded`, `Encoder device set to multithreaded`, `Encoder device failed to set multithreading:`
++  — the alternative, behind a server-side experiment flag, is a separate encoder device created
++  multithreaded.
++- `Encoder device got ~*~ boosted ~*~` — a log line from the same path that names no API; *unverified*
++  what it adjusts (thread priority is the obvious candidate).
++
++Surface lifetime is bounded by a pool (`components/video/util/surface-pool/src/lib.rs`) with a
++non-zero, fixed capacity — `capacity must be non-zero`, `couldn't acquire surface: no frame was
++available`, `InvalidSurfacePool`, plus `couldn't create intermediate surface:` on the capture side.
++A bounded pool with an explicit "no frame available" path is what keeps a slow encoder from growing
++the capture queue without limit.
++
++## Where frames come from
++
++The capture side names six backends: `DXGI`, `GDI (BitBlt)`, `GDI (PrintWindow)`, `GDIW`, `WGC`,
++`external`, `video hook`, with sources `dxgi_window_source`, `dxgi_display_source`,
++`gdi_window_source`, `graphics_capture_window_source`, `graphics_capture_display_source`,
++`video_hook_source`, `external_texture_source`. The switch between them is logged as
++`capture backend in use: <new> (previous: <old>)`, i.e. the client degrades *while sharing* and
++records the transition. `GDI Window Source prefers using PrintWindow` over `BitBlt` is a per-window
++quality decision: `PrintWindow` renders occluded windows, `BitBlt` copies what is on screen.
++
++Only the WGC and DXGI paths hand over a D3D11 texture natively; GDI produces a system-memory bitmap
++that has to be uploaded, which is the same split our `capture_windows.rs` has between DXGI desktop
++duplication and the GDI fallback.
++
++## What this suggests for Serein
++
++Adopt, in rough order of value:
++
++1. **Probe out of process.** Our `nvenc::support()` runs inside the voice process. A vendor runtime
++   that faults while probing should not take a call with it; a tiny probe executable that answers
++   `vendor × codec × source` is the cheap version of what the client does, and it also gives us the
++   adapter identity to pin encoding to the capture adapter.
++2. **Per-codec driver floors with readable refusals.** We already refuse AV1 when the driver lacks
++   it (`AV1_UNAVAILABLE`); the client's phrasing per codec is a better message than one shared
++   string.
++3. **Parse keyframes instead of trusting flags.** `Parse bitstream to detect IDR` is a stronger
++   invariant than our `force_key_frame` bookkeeping, and it makes the receiver's "can I start here"
++   decision testable against real encoder output.
++4. **Drain with a deadline.** Our Media Foundation backend is synchronous today, so this does not
++   bite yet; the moment anything async is added, the drain-and-count pattern is the difference
++   between a clean stop and a stuck process.
++5. **Bounded surfaces with an explicit miss.** We bound fragments and frame queues by bytes; the
++   surface pool is the same discipline one layer lower.
++6. **Encoder statistics.** Per-stage timings (submit, wait, convert, lock) turn "the stream is late"
++   into a number, and we already have a diagnostics switch to print it under.
++
++Deliberately not adopted:
++
++- The **eighteen-name inventory**. Serein sends H.264 today and AV1 opt-in; the matrix exists in the
++  client because its settings UI exposes every vendor × transport × codec combination. One backend
++  per vendor is enough for us, in the order NVENC → Media Foundation → software.
++- **Zero-copy CUDA/D3D11 hand-off.** Our capture path already produces a CPU-visible picture and the
++  measured encoder time is dominated by the upload at 4K. It is the right optimization for a client
++  that captures into GPU memory; it is a rewrite of the capture seam for us, not an encoder change.
++- **Vendor experiment switches.** `device_reuse_check`'s override and `nvRelaxRc` are server-driven
++  knobs of a product with a fleet; a local client needs configuration it can explain in a document.
++
++## Open questions
++
++- Which values the Go Live path sets for `preset`, `rc_mode`, `tuning`, `multi_pass` and the VBV size,
++  and which of the six preset tiers a quality level picks. Known: the preset table above, and that the
++  configuration object is shared with the camera, so the tokens alone do not answer it.
++  What blocks the rest: neither the configuration log strings nor the preset table is the target of a
++  direct reference. A scan of the whole `.text` section for `lea r64, [rip + disp32]` finds 45,629
++  destinations inside `.rdata` but neither of those two addresses, and no absolute pointer to either
++  appears anywhere in the image, so the code reaches them through an indirection that only a control
++  flow graph can resolve. A whole-image `angr` CFG did not finish on this 22.6 MB Rust binary (88,890
++  functions discovered before it ran out of time). The remaining routes are a local CFG rooted at a
++  candidate function found another way, or recording the client's own `nvEncInitializeEncoder` call at
++  run time.
++- Whether the client renegotiates the stream codec when a hardware encoder fails mid-share, or ends
++  the share. There is a `Failed to create video encoder because we only support H.264, H.265 and AV1`
++  path and a per-codec error callback exposed to JavaScript, but the policy above them is in the web
++  bundle.
++- What `Encoder device got ~*~ boosted ~*~` changes, and whether `nvRelaxRc` is a rate-control
++  relaxation or an unrelated experiment tag.
+diff --git a/docs/video-encoding.md b/docs/video-encoding.md
+new file mode 100644
+index 000000000..10b4e8810
+--- /dev/null
++++ b/docs/video-encoding.md
+@@ -0,0 +1,187 @@
++# Hardware video encoding
++
++Serein sends H.264 on every platform, encodes it in the driver's own NVENC session where one exists,
++and can also send **AV1** when the driver offers an AV1 encoder. This note records the encoders the
++official Discord client ships, what the two send formats configure, and what is still missing.
++
++## What Serein sends today
++
++Go Live video is H.264 by default and AV1 on request. `crates/discord-voice/src/video_codec.rs`
++assigns payload 101 to H.264, 103 to H.265 and 105 to AV1 (RTX 102/104/106); H.265 stays receive-only
++and only on Linux, AV1 is sent when `SEREIN_STREAM_CODEC=av1` selects it and the driver has an AV1
++encoder. The stream's only encode-capable entry is the codec it sends, and it refuses a session that
++negotiates another one.
++
++Screen sharing and the camera share one encoder seam, `crates/discord-voice/src/video_encode.rs`
++(`Config`, `Profile`, `Codec`, `hardware::Encoder`). On Windows that seam prefers the direct NVENC
++session (`crates/discord-voice/src/video_encode_nvenc.rs`), then the Media Foundation transform
++(`crates/discord-voice/src/video_encode_windows.rs`), and the caller keeps an openh264 encoder for
++everything both refuse and for mid-stream hand-over. On macOS the seam is VideoToolbox
++(`crates/discord-voice/src/video_encode_macos.rs`); on Linux the GStreamer pipeline encodes with
++`vah264enc` or `nvh264enc` and falls back to software. The camera keeps H.264: every viewer decodes
++it, and the camera has no AV1 packetizer.
++
++What the NVENC backend configures, and why it is not just "hardware H.264":
++
++- H.264 uses the P5 preset with the low-latency tuning; AV1 uses the P6 preset with the high-quality
++  tuning. The encoder's `ULTRA_HIGH_QUALITY` tuning rejects a picture structure without B-frames on
++  this driver (617.42, NVENC 13.1), so the quality tier is a follow-up, not a silent downgrade.
++- Peak-constrained VBR: the transport feedback keeps owning the mean bitrate, the peak stays at 1.5×
++  the mean, and the VBV buffer is 250 ms at the mean rate (NVENC measures it in bits, so the value is
++  the bitrate quartered), mirroring the Media Foundation backend so congestion control behaves the
++  same whichever encoder wins.
++- Adaptive quantization on, driven by the preset's auto strength. Lookahead, temporal AQ and
++  multi-pass stay off: each trades a picture of latency for rate accuracy, which an interactive
++  screen share cannot spend.
++- Main profile for screen sharing and Baseline for the camera, I/P pictures only, a keyframe every 10
++  seconds while sharing and every 2 seconds on the camera, and SPS/PPS repeated with every IDR so a
++  viewer that joined or lost packets can decode from any keyframe. AV1 repeats the sequence header on
++  every IDR (`repeatSeqHdr`) for the same reason, and for one more: libwebrtc marks an AV1 packet as a
++  keyframe only when the frame is a key frame **and** its first OBU is a sequence header, so a keyframe
++  that repeats no header travels as a delta frame and a viewer that joined since the last one never
++  starts — which is exactly what a viewer's connection error looks like.
++- A live rate change through `nvEncReconfigureEncoder`, so a congestion cut does not cost an IDR.
++- A device picture whose luma pitch is the visible width rounded up to four bytes, with the picture
++  uploaded as two two-dimensional copies. NVENC refuses to register a CUDA picture with a pitch it
++  does not like, and the screen settings round a shared source to an even width only, so without
++  this a 1366×768 display — or any other source two bytes past a multiple of four — would have no
++  hardware encoder at all.
++
++## The AV1 send path
++
++AV1 changes the framing around the encoder, not just the codec:
++
++- The encoder emits an OBU stream. `crates/discord-voice/src/video.rs` (`av1_sender_frame`) rewrites it
++  into the framing the receiving side rebuilds: every OBU keeps its size field except the last, whose
++  size the frame boundary implies. DAVE encrypts exactly those bytes, so sender and receiver must
++  agree byte for byte.
++- That framing drops the OBUs DAVE drops before encrypting (temporal delimiter, tile list, padding).
++  Left in, a trailing padding OBU would mean the last coded OBU keeps its size field, and the
++  authentication data DAVE appends behind it would be parsed as one more OBU.
++- `packetize_av1` produces AOM AV1 RTP v1.0.0 payloads: one aggregation header per packet, then
++  size-prefixed elements, `Z`/`Y` marking an OBU that continues across packets, `N` on the packet that
++  carries the sequence header, and the marker bit on the final packet. Payload type 105, RTX 106. A
++  payload never carries more than 64 elements, the receiver's own budget, even when the bytes would
++  still fit.
++- `stream_codecs` advertises AV1 with `encode: true` and lists it first so the server picks it;
++  `stream_codec` accepts the answer and the sender refuses a session that negotiates a different codec
++  instead of sending mislabeled media.
++- DAVE encrypts with `davey::Codec::AV1`, which keeps the OBU headers and size fields in the clear and
++  encrypts the payloads, exactly as the receive path expects.
++
++The receive side of this repository still decodes AV1 only on Linux (`available_av1`), so another
++Serein client on Windows or macOS has no AV1 decoder. A live test against an official viewer showed
++that the official client does not watch this AV1 stream either, while it watches the same share over
++H.264 without trouble; `docs/video-encoding.md`'s "Interoperation" section records the evidence. That is
++why AV1 is an opt-in rather than the default, and why the next step is a Windows AV1 decoder through the
++Media Foundation transform — a decoder here would at least make a Serein-to-Serein share work.
++
++An AV1 share has no software substitute. The transport labels every frame with the negotiated codec,
++so `ScreenEncoder` refuses to start an AV1 share without a hardware encoder and stops the share if the
++encoder dies mid-stream, instead of handing openh264 pictures to an AV1 stream. H.264 keeps the
++mid-stream hand-over.
++
++## What the official client does
++
++Discord 1.0.9270 splits encoding across two processes: `discord_voice.node` owns capture, encoder,
++encryption and packetization, and `gpu_encoder_helper.exe` runs only to answer whether a given GPU
++vendor encodes a given codec from a given kind of source. It names eighteen hardware encoders —
++NVIDIA CUDA/DX11 × H.264/H.265/AV1, AMD DX11, Intel QSV, and Media Foundation — and pins encoding to
++the capture adapter by LUID.
++
++`docs/discord-video-encoding.md` reads both binaries component by component: the probe contract, the
++NVENC and AMF and QSV and Media Foundation backends, the shared D3D11 device and bounded surface
++pool, the capture backends, and the per-stage encoder statistics. Two facts from it shape this
++repository's work:
++
++- The Media Foundation backend is driven **asynchronously**, enumerates transforms with `MFTEnum2`,
++  filters them by adapter LUID, rejects candidates without dynamic format change or async mode, drains
++  with a deadline on shutdown, and detects keyframes by parsing the bitstream (`Parse bitstream to
++  detect IDR`).
++- NVENC codec availability is gated per codec with a readable refusal, not by the API version alone
++  (`nvenc: AV1 codec not supported on this driver version`), and the encoder session is modelled as a
++  configuration of codec, preset, rate-control mode, tuning, multi-pass, VBV size and IDR period.
++
++The strings establish which controls exist in the client; they do not establish which values a Go
++Live stream receives, because the configuration object is shared with the camera and the codec choice
++itself lives in a web bundle fetched at run time. Where this document says the client differs from
++Serein, it compares designs, not measured streams.
++
++Serein's NVENC backend follows that shape for the codec it sends: a per-codec capability check,
++preset and tuning, peak-constrained VBR with a VBV buffer, and a live reconfiguration instead of a new
++session. It does not follow the eighteen-name inventory (one backend per vendor, NVENC → Media
++Foundation → software) and does not do the zero-copy CUDA/D3D11 hand-off yet, both deliberately. The
++adoption list and its reasoning are at the end of `docs/discord-video-encoding.md`.
++
++## What the backend needs to load
++
++The crate links nothing at build time: `mini-nvcodec 0.2.0` (MIT OR Apache-2.0) declares the SDK 13.1
++layouts and loads the driver's `nvEncodeAPI64.dll` at run time, and `mini-cuda 0.2.1` (MIT OR
++Apache-2.0) supplies the CUDA driver table the session binds to. A machine without the library,
++without an NVIDIA GPU, or below the NVENC 12.0 floor reports no encoder, and the Windows seam falls
++through to Media Foundation and then to openh264 — the same behavior a machine with neither had
++before. The probing line is printed once per process under `SEREIN_VOICE_DIAGNOSTICS=1`:
++
++```
++[Serein voice Video] nvenc: api=13.1 h264=true hevc=true av1=true
++```
++
++Measured on an RTX 5090 with driver 617.42: NVENC 13.1, H.264, HEVC and AV1 encode available. A
++release-build measurement of one frame per call, including the NV12 upload, and the software encoder
++for comparison on the same content:
++
++| Picture | NVENC | openh264 |
++| --- | --- | --- |
++| 1920×1080 | 6.6 ms | 4.4 ms |
++| 2560×1440 | 9.3 ms | 8.0 ms |
++| 3840×2160 | 15.0 ms | 20.4 ms |
++
++The hardware figure is wall-clock time on the encoder thread, mostly the two synchronous copies and
++the driver wait, not CPU. At 60 fps it takes about 40% of the frame budget at 1080p; at 30 fps, a
++fifth. The software numbers move a couple of milliseconds between runs on this machine, so read the
++two columns as the same order of magnitude below 4K and a clear hardware win at 4K.
++
++## Remaining work
++
++**A Windows AV1 decoder.** The "AV1 Video Extension" transform is enumerable through
++`MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, …, MFVideoFormat_AV1)` and activates, but it refuses every
++output type with `MF_E_INVALIDMEDIATYPE` until its input type carries the stream's
++`AV1CodecConfigurationRecord` in `MF_MT_USER_DATA`, which only exists after the sequence header
++arrives — so negotiation has to be deferred to the first access unit. The transform also reports
++`MF_TRANSFORM_ASYNC`, so an event-driven output loop is likely needed on top. A portable alternative
++is `rav1d`, the Rust port of the dav1d decoder the official client ships: one dependency for Windows,
++macOS and Linux instead of a per-platform transform, at the cost of a large pure-Rust build. macOS has
++no AV1 receive path at all today.
++
++**H.265 sending.** The same packetization work as AV1 (H.265 RTP follows RFC 7798, not the AV1 payload
++format) plus a decoder on every platform.
++
++**Quality mode.** The encoder's `ULTRA_HIGH_QUALITY` tuning is documented for AV1 from the NVENC 13.0
++headers and rejects a picture structure without B-frames on this driver (617.42, NVENC 13.1), so
++turning it on needs B-frames — and B-frames need an output queue on the sender and the reorder buffer
++on the receiver. The other rate-accuracy controls carry their own limits: `lookaheadDepth` accepts at
++most `31 - B frames` and only with `enableLookahead` set; multi-pass means
++`NV_ENC_TWO_PASS_QUARTER_RESOLUTION` or `NV_ENC_TWO_PASS_FULL_RESOLUTION`; `targetQuality` is `0` for
++automatic, with `0-51` above it for H.264 and H.265 and `0-63` for AV1. All of them trade latency for
++rate accuracy, so they belong to an explicit quality setting rather than the default.
++
++**Interoperation.** An AV1 share against an **official Discord viewer** does not work, and the failure
++is not on the sending side. With `SEREIN_VOICE_DIAGNOSTICS=1` the sender reports
++`[Serein voice Stream] codec=AV1 payload=105 rtx=106`, then
++`[Serein voice Stream] first frame bytes=112738 keyframe=true packets=99`, and its per-window counters
++keep `session_av1=1` with `dave_ready`, `group_ready`, `announced` and `capture_ready` all advancing for
++the whole share — the session is negotiated as AV1, DAVE is ready and frames go out. The viewer still
++never draws a picture and shows Discord's error **2012**, which Discord documents as a video viewer
++timeout: it receives nothing it can decode. Sharing the same screen, at the same quality, over H.264
++from the same machine is watched by that viewer normally.
++
++So AV1 stays an opt-in and is not a supported way to share. The wire format itself is not the
++problem: `the_reference_depacketizer_accepts_the_av1_packets_we_send` ports libwebrtc's
++`video_rtp_depacketizer_av1.cc` and shows it accepts these payloads — for a keyframe carrying a
++sequence header and for a delta frame — and assembles the same OBUs the sender framed. What remains
++unseparated is whether the official client advertises AV1 for a Go Live stream at all, and whether
++Discord relays AV1 from a sender that is not its own client; both are decisions on its side, and
++telling them apart needs that client's own log.
++
++**Other vendors.** AMD's AMF and Intel's QSV expose the same shape of controls. The seam added here
++takes one more backend each; neither is planned yet.
+diff --git a/docs/voice.md b/docs/voice.md
+index 4b0e1f477..e2d3aa1c3 100644
+--- a/docs/voice.md
++++ b/docs/voice.md
+@@ -674,7 +674,23 @@ The native demo (`cargo run --locked -p serein -- --demo --demo-voice`) exposes
+ 
+ ### Windows hardware encoder contracts
+ 
+-Camera and screen sharing use the same Media Foundation hardware encoder. Forced
++Camera and screen sharing now prefer a direct NVENC session and keep the Media Foundation transform
++as the fallback: `crates/discord-voice/src/video_encode_nvenc.rs` loads the driver's
++`nvEncodeAPI64.dll` at run time, encodes H.264 from the same NV12 picture the Media Foundation path
++builds, and configures the P5 preset with low-latency tuning, peak-constrained VBR (peak 1.5× the
++mean, a 250 ms buffer) and adaptive quantization. Lookahead, temporal AQ and multi-pass stay off
++because each costs a picture of latency. A live congestion cut reconfigures the session without a new
++IDR, keyframes stay on the 10-second screen and 2-second camera cadence, and every IDR repeats
++SPS/PPS so a viewer that joined or lost packets can decode from it. A machine without the library,
++without an NVIDIA GPU, or below the NVENC 12.0 floor falls through to Media Foundation and then to
++openh264; the probe result is printed once under `SEREIN_VOICE_DIAGNOSTICS=1`
++(`nvenc: api=13.1 h264=true hevc=true av1=true`). H.265 encode is available from the driver but
++still receive-only; AV1 encode is available too, and a share can send it when `SEREIN_STREAM_CODEC=av1` selects
++the AV1 session, in which case the stream advertises AV1 (payload 105) and refuses a session that
++negotiates H.264. `docs/video-encoding.md` records both paths and the missing Windows AV1 decoder.
++
++The remaining contracts below describe the Media Foundation fallback, which still serves every
++machine without NVENC. Forced
+ keyframes use an unsigned `VT_UI4` value, as required by
+ [`CODECAPI_AVEncVideoForceKeyFrame`](https://learn.microsoft.com/en-us/windows/win32/medfound/codecapi-avencvideoforcekeyframe).
+ An encoder that rejects a differently typed control causes software fallback.

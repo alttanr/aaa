@@ -1,0 +1,1196 @@
+diff --git a/apps/desktop/examples/profile_preview.rs b/apps/desktop/examples/profile_preview.rs
+index 0a672bbc5..94e385d8c 100644
+--- a/apps/desktop/examples/profile_preview.rs
++++ b/apps/desktop/examples/profile_preview.rs
+@@ -95,7 +95,10 @@ impl eframe::App for Preview {
+ 		let ctx = ui.ctx().clone();
+ 		ui::design::paint_backdrop(&ctx);
+ 		// Only synthetic fixtures execute these commands; no service adapters exist here.
+-		for command in self.messaging.show(ui, &mut self.state) {
++		let mut commands = self.messaging.show(ui, &mut self.state);
++		// Star changes are collected after the widgets, as the app host does.
++		commands.extend(self.state.take_gif_favorites_command());
++		for command in commands {
+ 			let event = match command {
+ 				client_core::Command::ApplicationCommands {
+ 					channel,
+@@ -168,6 +171,17 @@ impl eframe::App for Preview {
+ 						)),
+ 					},
+ 				),
++				client_core::Command::Gifs { query, request } => client_core::Event::Gifs {
++					request,
++					result: Ok(test_support::gif_page(query.as_deref())),
++				},
++				client_core::Command::GifFavorites { request, .. } => {
++					client_core::Event::GifFavorites {
++						request,
++						result: Ok(self.state.gifs.favorites.clone()),
++						frequent_emoji: self.state.emoji_frecency.ranking.clone(),
++					}
++				}
+ 				_ => continue,
+ 			};
+ 			self.state.apply(client_core::Envelope {
+@@ -892,7 +906,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 	let args: Vec<_> = std::env::args().skip(1).collect();
+ 	let value = |prefix: &str| args.iter().find_map(|arg| arg.strip_prefix(prefix));
+ 	if !args.iter().any(|arg| arg == "--demo") {
+-		return Err("Usage: profile_preview --demo [--output=PATH.png | --smoke | --interactive] [--page=stickers|slash-commands|slash-command-search|slash-command-options|profile|markdown|embeds|channel-links|channel-link-replies|profile-card|collectibles|member-tags|dm-tags|account|appearance|storage|updates|general|chat|language|notifications|keybinds|extensions|server|server-engagement|server-safety|server-emoji|server-stickers|server-members|server-roles|server-invites|server-integrations|server-audit-log] [--command=help|weather] [--themes] [--extension=ID] [--thumbnail] [--proxy-artwork] [--width=1120] [--height=760] [--scroll=PIXELS] [--toolbar-hover=normal|shift] [--close-settings] [--name-colors] [--voice-roles] [--keybinds-custom] [--keybinds-side] [--light] [--toasts] [--compact] [--transparency=0..100]".into());
++		return Err("Usage: profile_preview --demo [--output=PATH.png | --smoke | --interactive] [--page=stickers|gifs|slash-commands|slash-command-search|slash-command-options|profile|markdown|embeds|channel-links|channel-link-replies|profile-card|collectibles|member-tags|dm-tags|account|appearance|storage|updates|general|chat|language|notifications|keybinds|extensions|server|server-engagement|server-safety|server-emoji|server-stickers|server-members|server-roles|server-invites|server-integrations|server-audit-log] [--command=help|weather] [--themes] [--extension=ID] [--thumbnail] [--proxy-artwork] [--width=1120] [--height=760] [--picker-width=424..65535] [--scroll=PIXELS] [--toolbar-hover=normal|shift] [--close-settings] [--name-colors] [--voice-roles] [--keybinds-custom] [--keybinds-side] [--light] [--toasts] [--compact] [--transparency=0..100]".into());
+ 	}
+ 	let smoke = args.iter().any(|arg| arg == "--smoke");
+ 	let interactive = args.iter().any(|arg| arg == "--interactive");
+@@ -907,6 +921,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 		"profile"
+ 			| "server-profile"
+ 			| "stickers"
++			| "gifs"
+ 			| "slash-commands"
+ 			| "slash-command-search"
+ 			| "slash-command-options"
+@@ -1003,6 +1018,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 		})
+ 		.unwrap_or_default();
+ 	let light = args.iter().any(|arg| arg == "--light");
++	let picker_width = value("--picker-width=")
++		.map(str::parse::<u16>)
++		.transpose()?;
++	if picker_width
++		.is_some_and(|width| !model::ReadingPreferences::PICKER_WIDTH_RANGE.contains(&width))
++	{
++		return Err("Picker width out of range".into());
++	}
+ 	let toasts = args.iter().any(|arg| arg == "--toasts");
+ 	let transparency = value("--transparency=").map(str::parse::<u8>).transpose()?;
+ 	if transparency.is_some_and(|amount| amount > 100) {
+@@ -1262,6 +1285,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 					},
+ 				);
+ 			}
++			if let Some(picker_width) = picker_width {
++				messaging.reading_preferences.picker_width = picker_width;
++			}
+ 			messaging.transparency_blur = transparency.is_some();
+ 			messaging.transparency = transparency.unwrap_or(0);
+ 			messaging.tray_available = platform::tray::supported();
+@@ -1333,6 +1359,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 			} else if page == "stickers" {
+ 				test_support::seed_stickers(&mut state);
+ 				messaging.preview_sticker_picker();
++			} else if page == "gifs" {
++				let favorites: Vec<_> = test_support::gif_page(None)
++					.gifs
++					.into_iter()
++					.skip(2)
++					.take(5)
++					.collect();
++				state.restore_gif_favorites(favorites);
++				messaging.preview_gif_picker("trending");
+ 			} else if page == "collectibles" {
+ 				// Synthetic cosmetics: the UI draws their artwork locally, offline. They are
+ 				// opt-in, so this page turns all four on.
+diff --git a/apps/desktop/src/cache.rs b/apps/desktop/src/cache.rs
+index 794a99085..1f8d1bcf6 100644
+--- a/apps/desktop/src/cache.rs
++++ b/apps/desktop/src/cache.rs
+@@ -1001,6 +1001,7 @@ mod tests {
+ 			let value = model::ReadingPreferences {
+ 				zoom_percent: 125,
+ 				sidebar_width: 300,
++				picker_width: 424,
+ 				show_members: false,
+ 				show_members_dms: false,
+ 				compact_messages: false,
+diff --git a/apps/desktop/src/reading_settings.rs b/apps/desktop/src/reading_settings.rs
+index b711cd594..365364754 100644
+--- a/apps/desktop/src/reading_settings.rs
++++ b/apps/desktop/src/reading_settings.rs
+@@ -150,6 +150,7 @@ mod tests {
+ 				.restore(Ok(ReadingPreferences {
+ 					zoom_percent: 150,
+ 					sidebar_width: 360,
++					picker_width: 424,
+ 					show_members: false,
+ 					show_members_dms: false,
+ 					compact_messages: false,
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index e755d96e0..5bc9bfbee 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -728,6 +728,12 @@ impl LocalStore {
+ 		if !has_double_click_enabled {
+ 			transaction.execute_batch("ALTER TABLE reading_preferences ADD COLUMN double_click_reaction_enabled INTEGER NOT NULL DEFAULT 0 CHECK(typeof(double_click_reaction_enabled)='integer' AND double_click_reaction_enabled IN (0,1));")?;
+ 		}
++		let has_picker_width: bool = transaction.query_row(
++			"SELECT EXISTS(SELECT 1 FROM pragma_table_info('reading_preferences') WHERE name='picker_width')", [], |row| row.get(0),
++		)?;
++		if !has_picker_width {
++			transaction.execute_batch("ALTER TABLE reading_preferences ADD COLUMN picker_width INTEGER NOT NULL DEFAULT 424 CHECK(typeof(picker_width)='integer' AND picker_width BETWEEN 424 AND 65535);")?;
++		}
+ 		let has_author_roles: bool = transaction.query_row(
+ 			"SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author_roles')",
+ 			[],
+@@ -877,7 +883,7 @@ impl LocalStore {
+ 		let stored = self
+ 			.0
+ 			.query_row(
+-				"SELECT zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled FROM reading_preferences WHERE singleton=1",
++				"SELECT zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled,picker_width FROM reading_preferences WHERE singleton=1",
+ 				[],
+ 				|row| {
+ 					Ok(match (
+@@ -893,6 +899,7 @@ impl LocalStore {
+ 						row.get_ref(9)?,
+ 						row.get_ref(10)?,
+ 						row.get_ref(11)?,
++						row.get_ref(12)?,
+ 					) {
+ 						(
+ 							ValueRef::Integer(zoom @ 50..=150),
+@@ -907,9 +914,11 @@ impl LocalStore {
+ 							ValueRef::Integer(compact_messages @ 0..=1),
+ 							ValueRef::Integer(double_click_reaction @ 0..=5),
+ 							ValueRef::Integer(double_click_enabled @ 0..=1),
++							ValueRef::Integer(picker_width @ 424..=65535),
+ 						) => Some(ReadingPreferences {
+ 							zoom_percent: zoom as u16,
+ 							sidebar_width: width as u16,
++							picker_width: picker_width as u16,
+ 							show_members: members == 1,
+ 							show_members_dms: members_dms == 1,
+ 							compact_messages: compact_messages == 1,
+@@ -941,10 +950,10 @@ impl LocalStore {
+ 			self.0
+ 				.execute("DELETE FROM reading_preferences WHERE singleton=1", [])?;
+ 		} else {
+-			self.0.execute("INSERT INTO reading_preferences(singleton,zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled)
+-				VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(singleton) DO UPDATE SET
+-				zoom_percent=excluded.zoom_percent,sidebar_width=excluded.sidebar_width,show_members=excluded.show_members,animate_gifs=excluded.animate_gifs,hide_media_links=excluded.hide_media_links,confirm_external_links=excluded.confirm_external_links,smooth_scrolling=excluded.smooth_scrolling,scroll_speed_percent=excluded.scroll_speed_percent,show_members_dms=excluded.show_members_dms,compact_messages=excluded.compact_messages,double_click_reaction=excluded.double_click_reaction,double_click_reaction_enabled=excluded.double_click_reaction_enabled",
+-				params![preferences.zoom_percent, preferences.sidebar_width, preferences.show_members, preferences.animate_gifs, preferences.hide_media_links, preferences.confirm_external_links, preferences.smooth_scrolling, preferences.scroll_speed_percent, preferences.show_members_dms, preferences.compact_messages, preferences.double_click_reaction, preferences.double_click_reaction_enabled])?;
++			self.0.execute("INSERT INTO reading_preferences(singleton,zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled,picker_width)
++				VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(singleton) DO UPDATE SET
++				zoom_percent=excluded.zoom_percent,sidebar_width=excluded.sidebar_width,show_members=excluded.show_members,animate_gifs=excluded.animate_gifs,hide_media_links=excluded.hide_media_links,confirm_external_links=excluded.confirm_external_links,smooth_scrolling=excluded.smooth_scrolling,scroll_speed_percent=excluded.scroll_speed_percent,show_members_dms=excluded.show_members_dms,compact_messages=excluded.compact_messages,double_click_reaction=excluded.double_click_reaction,double_click_reaction_enabled=excluded.double_click_reaction_enabled,picker_width=excluded.picker_width",
++				params![preferences.zoom_percent, preferences.sidebar_width, preferences.show_members, preferences.animate_gifs, preferences.hide_media_links, preferences.confirm_external_links, preferences.smooth_scrolling, preferences.scroll_speed_percent, preferences.show_members_dms, preferences.compact_messages, preferences.double_click_reaction, preferences.double_click_reaction_enabled, preferences.picker_width])?;
+ 		}
+ 		Ok(())
+ 	}
+@@ -2678,6 +2687,7 @@ mod tests {
+ 		let preferences = ReadingPreferences {
+ 			zoom_percent: 125,
+ 			sidebar_width: 300,
++			picker_width: 424,
+ 			show_members: false,
+ 			show_members_dms: false,
+ 			compact_messages: false,
+@@ -3036,6 +3046,7 @@ mod tests {
+ 		let preferences = ReadingPreferences {
+ 			zoom_percent: 125,
+ 			sidebar_width: 300,
++			picker_width: 424,
+ 			show_members: false,
+ 			show_members_dms: false,
+ 			compact_messages: false,
+@@ -3058,6 +3069,7 @@ mod tests {
+ 			ReadingPreferences {
+ 				zoom_percent: 150,
+ 				sidebar_width: 360,
++				picker_width: 424,
+ 				show_members: true,
+ 				show_members_dms: true,
+ 				compact_messages: false,
+@@ -3256,6 +3268,7 @@ mod tests {
+ 		let preferences = ReadingPreferences {
+ 			zoom_percent: 80,
+ 			sidebar_width: 310,
++			picker_width: 424,
+ 			show_members: false,
+ 			show_members_dms: false,
+ 			animate_gifs: true,
+@@ -3325,11 +3338,14 @@ mod tests {
+ 	#[test]
+ 	fn reading_preferences_validate_storage_types_bounds_and_atomic_replacement() {
+ 		let store = LocalStore::initialize(Connection::open_in_memory().unwrap()).unwrap();
+-		for (zoom_percent, sidebar_width) in [(50, 190), (80, 190), (150, 360)] {
++		for (zoom_percent, sidebar_width, picker_width) in
++			[(50, 190, 424), (80, 190, 65535), (150, 360, 600)]
++		{
+ 			for show_members in [false, true] {
+ 				let preferences = ReadingPreferences {
+ 					zoom_percent,
+ 					sidebar_width,
++					picker_width,
+ 					show_members,
+ 					show_members_dms: show_members,
+ 					compact_messages: false,
+@@ -3346,19 +3362,22 @@ mod tests {
+ 			}
+ 		}
+ 		let previous = store.reading_preferences().unwrap();
+-		for (zoom_percent, sidebar_width) in [
+-			(0, 236),
+-			(49, 236),
+-			(151, 236),
+-			(u16::MAX, 236),
+-			(100, 189),
+-			(100, 361),
+-			(100, u16::MAX),
++		for (zoom_percent, sidebar_width, picker_width) in [
++			(0, 236, 424),
++			(49, 236, 424),
++			(151, 236, 424),
++			(u16::MAX, 236, 424),
++			(100, 189, 424),
++			(100, 361, 424),
++			(100, u16::MAX, 424),
++			(100, 236, 423),
++			(100, 236, 0),
+ 		] {
+ 			assert_eq!(
+ 				store.save_reading_preferences(ReadingPreferences {
+ 					zoom_percent,
+ 					sidebar_width,
++					picker_width,
+ 					show_members: false,
+ 					show_members_dms: false,
+ 					compact_messages: false,
+@@ -3379,6 +3398,7 @@ mod tests {
+ 			store.save_reading_preferences(ReadingPreferences {
+ 				zoom_percent: 90,
+ 				sidebar_width: 200,
++				picker_width: 424,
+ 				show_members: false,
+ 				show_members_dms: false,
+ 				compact_messages: false,
+@@ -3423,6 +3443,11 @@ mod tests {
+ 			"sidebar_width=189",
+ 			"sidebar_width=361",
+ 			"sidebar_width=x'00'",
++			"picker_width=423",
++			"picker_width=65536",
++			"picker_width=-1",
++			"picker_width=80.5",
++			"picker_width='invalid'",
+ 			"show_members=2",
+ 			"show_members=-1",
+ 			"show_members='invalid'",
+diff --git a/crates/model/src/reading_preferences.rs b/crates/model/src/reading_preferences.rs
+index a5cbf3533..8a11c87b7 100644
+--- a/crates/model/src/reading_preferences.rs
++++ b/crates/model/src/reading_preferences.rs
+@@ -32,6 +32,8 @@ impl TextSizes {
+ pub struct ReadingPreferences {
+ 	pub zoom_percent: u16,
+ 	pub sidebar_width: u16,
++	/// Expression picker popout width, dragged from its left edge like Discord.
++	pub picker_width: u16,
+ 	/// Member list in servers; direct and group messages keep their own choice.
+ 	pub show_members: bool,
+ 	pub show_members_dms: bool,
+@@ -52,6 +54,7 @@ impl Default for ReadingPreferences {
+ 		Self {
+ 			zoom_percent: 100,
+ 			sidebar_width: 236,
++			picker_width: 424,
+ 			show_members: true,
+ 			show_members_dms: true,
+ 			compact_messages: false,
+@@ -67,6 +70,10 @@ impl Default for ReadingPreferences {
+ }
+ impl ReadingPreferences {
+ 	pub const DOUBLE_CLICK_REACTIONS: [&'static str; 6] = ["❤️", "👍", "😂", "🎉", "😮", "😢"];
++	/// The popout never shrinks below its two-column default and grows to the window
++	/// width like Discord; the u16 ceiling is the only stored bound, the live drag
++	/// clamps to the content rect.
++	pub const PICKER_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 424..=u16::MAX;
+ 
+ 	pub fn double_click_emoji(self) -> &'static str {
+ 		Self::DOUBLE_CLICK_REACTIONS
+@@ -78,6 +85,7 @@ impl ReadingPreferences {
+ 	pub fn is_valid(self) -> bool {
+ 		(50..=150).contains(&self.zoom_percent)
+ 			&& (190..=360).contains(&self.sidebar_width)
++			&& Self::PICKER_WIDTH_RANGE.contains(&self.picker_width)
+ 			&& (25..=300).contains(&self.scroll_speed_percent)
+ 			&& usize::from(self.double_click_reaction) < Self::DOUBLE_CLICK_REACTIONS.len()
+ 	}
+@@ -99,6 +107,7 @@ mod tests {
+ 					let preferences = ReadingPreferences {
+ 						zoom_percent,
+ 						sidebar_width,
++						picker_width: 424,
+ 						show_members,
+ 						show_members_dms: show_members,
+ 						compact_messages: false,
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index 347470314..94c42cc27 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -904,6 +904,7 @@ emoji-picker-popup-back-to-gif-categories = Zpět na kategorie GIF
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Tuto reakci nyní nelze přidat
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Kliknutím na GIF jej ihned odešlete
++emoji-picker-popup-drag-to-resize = Tažením změníte velikost
+ # Context: popup
+ emoji-picker-popup-emoji = Emoji
+ # Context: popup
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 2f0fcb541..7de20609e 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -893,6 +893,7 @@ emoji-picker-popup-back-to-gif-categories = Zurück zu den GIF-Kategorien
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Diese Reaktion kann momentan nicht hinzugefügt werden
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Klicken Sie auf ein GIF, um es sofort zu versenden
++emoji-picker-popup-drag-to-resize = Zum Ändern der Größe ziehen
+ # Context: popup
+ emoji-picker-popup-emoji = Emoji
+ # Context: popup
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index f9f5c86a9..09dfe8ad7 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -904,6 +904,7 @@ emoji-picker-popup-back-to-gif-categories = Back to GIF categories
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Cannot add this reaction right now
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Click a GIF to send it right away
++emoji-picker-popup-drag-to-resize = Drag to resize
+ # Context: popup
+ emoji-picker-popup-emoji = Emoji
+ # Context: popup
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index 6aeb3d56b..108bab194 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -893,6 +893,7 @@ emoji-picker-popup-back-to-gif-categories = Volver a categorías GIF
+ emoji-picker-popup-cannot-add-this-reaction-right-now = No se puede agregar esta reacción en este momento.
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Haga clic en un GIF para enviarlo de inmediato
++emoji-picker-popup-drag-to-resize = Arrastre para cambiar el tamaño
+ # Context: popup
+ emoji-picker-popup-emoji = emojis
+ # Context: popup
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index f1cd69808..f097f6442 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -893,6 +893,7 @@ emoji-picker-popup-back-to-gif-categories = Retour aux catégories GIF
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Impossible d'ajouter cette réaction pour le moment
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Cliquez sur un GIF pour l'envoyer immédiatement
++emoji-picker-popup-drag-to-resize = Faites glisser pour redimensionner
+ # Context: popup
+ emoji-picker-popup-emoji = Émoji
+ # Context: popup
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 2a387a078..be3589fbf 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -893,6 +893,7 @@ emoji-picker-popup-back-to-gif-categories = Torna alle categorie GIF
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Impossibile aggiungere questa reazione in questo momento
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Fai clic su una GIF per inviarla subito
++emoji-picker-popup-drag-to-resize = Trascina per ridimensionare
+ # Context: popup
+ emoji-picker-popup-emoji = Emoji
+ # Context: popup
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index e43c07341..646517c4b 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -878,6 +878,7 @@ emoji-picker-popup-back-to-gif-categories = GIF カテゴリに戻る
+ emoji-picker-popup-cannot-add-this-reaction-right-now = 現在このリアクションを追加できません
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = GIF をクリックしてすぐに送信します
++emoji-picker-popup-drag-to-resize = ドラッグでサイズを変更
+ # Context: popup
+ emoji-picker-popup-emoji = 絵文字
+ # Context: popup
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index 3a1e0a076..ed27bf8a1 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -904,6 +904,7 @@ emoji-picker-popup-back-to-gif-categories = GIF 카테고리로 돌아가기
+ emoji-picker-popup-cannot-add-this-reaction-right-now = 지금은 이 반응을 추가할 수 없습니다
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = GIF를 클릭하면 바로 전송됩니다
++emoji-picker-popup-drag-to-resize = 드래그하여 크기 조절
+ # Context: popup
+ emoji-picker-popup-emoji = 이모지
+ # Context: popup
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 4e016f543..3dd20c5c5 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -877,6 +877,7 @@ emoji-picker-popup-back-to-gif-categories = Wróć do kategorii GIF-ów
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Nie można teraz dodać tej reakcji
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Kliknij GIF, aby wysłać go od razu
++emoji-picker-popup-drag-to-resize = Przeciągnij, aby zmienić rozmiar
+ # Context: popup
+ emoji-picker-popup-emoji = Emoji
+ # Context: popup
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index 68a1c57dd..28d660045 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -893,6 +893,7 @@ emoji-picker-popup-back-to-gif-categories = Voltar para categorias GIF
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Não é possível adicionar esta reação no momento
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Clique em um GIF para enviá-lo imediatamente
++emoji-picker-popup-drag-to-resize = Arraste para redimensionar
+ # Context: popup
+ emoji-picker-popup-emoji = Emoji
+ # Context: popup
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 70e279cdc..0af3c4792 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -894,6 +894,7 @@ emoji-picker-popup-back-to-gif-categories = Вернуться к категор
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Невозможно добавить эту реакцию прямо сейчас
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Нажмите на GIF, чтобы сразу отправить его
++emoji-picker-popup-drag-to-resize = Перетащите, чтобы изменить размер
+ # Context: popup
+ emoji-picker-popup-emoji = Эмодзи
+ # Context: popup
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 85bd5eb80..e5cafc921 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -894,6 +894,7 @@ emoji-picker-popup-back-to-gif-categories = GIF kategorilerine geri dön
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Bu reaksiyon şu anda eklenemiyor
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Hemen göndermek için bir GIF'e tıklayın
++emoji-picker-popup-drag-to-resize = Boyutlandırmak için sürükleyin
+ # Context: popup
+ emoji-picker-popup-emoji = Emoji
+ # Context: popup
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index 79f531ccb..801cee4f8 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -904,6 +904,7 @@ emoji-picker-popup-back-to-gif-categories = Quay lại danh mục GIF
+ emoji-picker-popup-cannot-add-this-reaction-right-now = Không thể thêm phản ứng này ngay bây giờ
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = Bấm vào ảnh GIF để gửi ngay
++emoji-picker-popup-drag-to-resize = Kéo để thay đổi kích thước
+ # Context: popup
+ emoji-picker-popup-emoji = Biểu tượng cảm xúc
+ # Context: popup
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index ee45d40f8..2de51b354 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -900,6 +900,7 @@ emoji-picker-popup-back-to-gif-categories = 返回 GIF 分类
+ emoji-picker-popup-cannot-add-this-reaction-right-now = 目前无法加入这个反应
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = 点击 GIF 即可立刻传送
++emoji-picker-popup-drag-to-resize = 拖动以调整大小
+ # Context: popup
+ emoji-picker-popup-emoji = 表情符号
+ # Context: popup
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index 8098710fa..ed29fddf7 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -900,6 +900,7 @@ emoji-picker-popup-back-to-gif-categories = 返回 GIF 分類
+ emoji-picker-popup-cannot-add-this-reaction-right-now = 目前無法加入這個反應
+ # Context: popup
+ emoji-picker-popup-click-a-gif-to-send-it-right-away = 點擊 GIF 即可立刻傳送
++emoji-picker-popup-drag-to-resize = 拖曳以調整大小
+ # Context: popup
+ emoji-picker-popup-emoji = 表情符號
+ # Context: popup
+diff --git a/crates/ui/src/emoji_picker.rs b/crates/ui/src/emoji_picker.rs
+index f97d70973..93b4f202d 100644
+--- a/crates/ui/src/emoji_picker.rs
++++ b/crates/ui/src/emoji_picker.rs
+@@ -419,6 +419,8 @@ pub(crate) struct Picker {
+ 	pub hide_nitro_emojis: bool,
+ 	/// Device preference: resting on the GIF button loads the picker home before it opens.
+ 	pub preload: bool,
++	/// Device preference: composer popout width, dragged from its left edge like Discord.
++	pub width: u16,
+ 	stickers: crate::stickers::Browser,
+ 	reaction: Option<(Target, egui::Rect, egui::Id)>,
+ 	// ponytail: session-only usage; persist if cross-launch favorites are needed.
+@@ -448,6 +450,7 @@ impl Default for Picker {
+ 		Self {
+ 			hide_nitro_emojis: false,
+ 			preload: false,
++			width: WIDTH as u16,
+ 			stickers: crate::stickers::Browser::default(),
+ 			reaction: None,
+ 			frequent: Vec::with_capacity(32),
+@@ -474,6 +477,16 @@ impl Default for Picker {
+ const GIF_DEBOUNCE: f64 = 0.3;
+ 
+ impl Picker {
++	fn popup_id(&self) -> egui::Id {
++		egui::Id::unique(("emoji-picker", self.reaction.map(|(target, _, _)| target)))
++	}
++
++	/// True while the popout's left-edge grip is dragged, which needs the cursor position
++	/// outside the window too.
++	pub(crate) fn resizing(&self, ctx: &egui::Context) -> bool {
++		ctx.is_being_dragged(self.popup_id().with("resize"))
++	}
++
+ 	/// The same bundled Unicode catalog and cells, without composer or network actions.
+ 	pub(crate) fn unicode_button(&mut self, ui: &mut egui::Ui, selected: &mut Option<String>) {
+ 		self.unicode_button_with(ui, selected, true);
+@@ -1131,7 +1144,19 @@ impl Picker {
+ 			self.server = None;
+ 		}
+ 		let bounds = ui.ctx().content_rect().shrink(8.0);
+-		let width = WIDTH.min(bounds.width());
++		// Reaction and form-field popouts stay compact; the composer popout drags wider.
++		let resizable = self.reaction.is_none();
++		let min_width = f32::from(*model::ReadingPreferences::PICKER_WIDTH_RANGE.start());
++		// Discord stretches the popout across the whole window, over the channel sidebar and
++		// the member list; only the window bounds limit it, not the chat column. It grows left
++		// from the trigger, and once the window's left edge stops it, it grows right past the
++		// trigger, as a popout kept on screen does.
++		let room = bounds.width();
++		let width = if resizable {
++			f32::from(self.width).max(min_width).min(room)
++		} else {
++			WIDTH.min(bounds.width())
++		};
+ 		let height = HEIGHT.min(bounds.height());
+ 		let clearable = match self.reaction {
+ 			Some((Target::Choose { clearable }, _, _)) => Some(clearable),
+@@ -1162,6 +1187,7 @@ impl Picker {
+ 			)
+ 		};
+ 		let mut selected: Option<Pick> = None;
++		let mut resize_handle = egui::Rect::NOTHING;
+ 		let mut used = None;
+ 		let mut gif_action: Option<GifAction> = None;
+ 		let mut hovered: Option<(Option<egui::Image<'static>>, String, String)> = None;
+@@ -1199,8 +1225,7 @@ impl Picker {
+ 		{
+ 			commands.push(command);
+ 		}
+-		let popup_id =
+-			egui::Id::unique(("emoji-picker", self.reaction.map(|(target, _, _)| target)));
++		let popup_id = self.popup_id();
+ 		let area = egui::Area::new(popup_id)
+ 			.kind(egui::UiKind::Popup)
+ 			.enabled(ui.is_enabled())
+@@ -2050,6 +2075,83 @@ impl Picker {
+ 								}
+ 							},
+ 						);
++						// Discord's left-edge grip: drag sideways to widen the popout.
++						// Straddle the visible border so hovering the edge itself grabs it.
++						if resizable {
++							let handle = egui::Rect::from_min_size(
++								egui::pos2(rect.left() - 4.0, rect.top()),
++								egui::vec2(12.0, height),
++							);
++							resize_handle = handle;
++							let response =
++								ui.interact(handle, popup_id.with("resize"), egui::Sense::drag());
++							// Travel counts from the press origin, not the frame's latest
++							// position, which may include travel made before or after the
++							// press in the same frame.
++							let anchor_id = popup_id.with("resize-anchor");
++							if response.drag_started() {
++								let origin = ui
++									.input(|input| input.pointer.press_origin())
++									.or_else(|| response.interact_pointer_pos());
++								ui.data_mut(|data| {
++									data.insert_temp(anchor_id, (width, origin, false))
++								});
++							}
++							// A window narrower than the default must not write an
++							// out-of-range preference; the display clamps separately.
++							if (response.dragged() || response.drag_stopped())
++								&& room >= min_width
++								&& let Some((start, Some(origin), moved)) = ui.data(|data| {
++									data.get_temp::<(f32, Option<egui::Pos2>, bool)>(anchor_id)
++								}) {
++								// The release ends the drag: a move after it in the same
++								// frame is not travel.
++								let release = ui.input(|input| {
++									input.events.iter().find_map(|event| match event {
++										egui::Event::PointerButton {
++											pos,
++											button: egui::PointerButton::Primary,
++											pressed: false,
++											..
++										} => Some(*pos),
++										_ => None,
++									})
++								});
++								if let Some(pos) =
++									release.or_else(|| response.interact_pointer_pos())
++								{
++									let travel = pos.x - origin.x;
++									// A press without travel keeps a saved width the window clamps.
++									let moved = moved || travel != 0.0;
++									ui.data_mut(|data| {
++										data.insert_temp(anchor_id, (start, Some(origin), moved));
++									});
++									if moved {
++										// Rounded, not truncated, so a slow drag still moves the edge.
++										self.width =
++											(start - travel).clamp(min_width, room).round() as u16;
++									}
++								}
++							}
++							if response.hovered() || response.dragged() {
++								ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
++								ui.painter().rect_filled(
++									egui::Rect::from_min_size(
++										egui::pos2(rect.left() + 1.0, rect.top() + 8.0),
++										egui::vec2(2.0, height - 16.0),
++									),
++									1,
++									colors.border,
++								);
++							}
++							response.widget_info(|| {
++								egui::WidgetInfo::labeled(
++									egui::Role::Button,
++									true,
++									crate::i18n::translate("emoji-picker-popup-drag-to-resize"),
++								)
++							});
++						}
+ 					});
+ 			});
+ 		if clearable.is_some() && ui.layer_id().order == area.response.layer_id.order {
+@@ -2083,14 +2185,20 @@ impl Picker {
+ 			Some(GifAction::Send(url)) => selected = Some(Pick::Send(url)),
+ 			None => {}
+ 		}
+-		// Click anywhere outside the popout (except the triggers) dismisses it.
++		// Click anywhere outside the popout (except the triggers and grip) dismisses it.
+ 		let clicked_outside = ui.input(|i| {
++			// The press origin, not the latest position: a press on the grip may move off it
++			// before the frame ends.
+ 			i.pointer.any_pressed()
+-				&& i.pointer.interact_pos().is_some_and(|pos| {
+-					!area.response.rect.contains(pos)
+-						&& !trigger.rect.contains(pos)
+-						&& gif_trigger.is_none_or(|trigger| !trigger.rect.contains(pos))
+-				})
++				&& i.pointer
++					.press_origin()
++					.or(i.pointer.interact_pos())
++					.is_some_and(|pos| {
++						!area.response.rect.contains(pos)
++							&& !resize_handle.contains(pos)
++							&& !trigger.rect.contains(pos)
++							&& gif_trigger.is_none_or(|trigger| !trigger.rect.contains(pos))
++					})
+ 		});
+ 		// Shift keeps the popout open for another emoji or reaction, like Discord.
+ 		let keep = matches!(selected, Some(Pick::Insert(_) | Pick::React(..)))
+@@ -2336,6 +2444,13 @@ const WIDTH: f32 = 424.0;
+ const HEIGHT: f32 = 476.0;
+ const TILE_GAP: f32 = 8.0;
+ const TILE_HEIGHT: f32 = 92.0;
++
++/// Columns of roughly default-size tiles that fit `width`, like Discord; the two-column
++/// default is the minimum. The body is inset 16 px per side, so the default column is 192 px.
++fn gif_columns(width: f32) -> usize {
++	let base = (WIDTH - 32.0 - TILE_GAP) / 2.0;
++	(((width + TILE_GAP) / (base + TILE_GAP)).round() as usize).max(2)
++}
+ /// Category tiles shown while trending loads, a typical category count.
+ const CATEGORY_PLACEHOLDERS: usize = 8;
+ 
+@@ -2363,13 +2478,20 @@ fn status_row(ui: &mut egui::Ui, colors: &crate::design::Palette, text: &str) {
+ /// of them or the rows that fit the view. Results vary in height, so every placeholder stands
+ /// at the home tile height. `label` is a locale key.
+ fn gif_placeholder(ui: &mut egui::Ui, label: &str, count: Option<usize>) {
++	let columns = gif_columns(ui.available_width());
+ 	let count = count.unwrap_or_else(|| {
+-		2 * crate::skeleton::fitting_count(ui.available_height(), TILE_HEIGHT + TILE_GAP, TILE_GAP)
++		columns
++			* crate::skeleton::fitting_count(
++				ui.available_height(),
++				TILE_HEIGHT + TILE_GAP,
++				TILE_GAP,
++			)
+ 	});
++	let column = (ui.available_width() - (columns - 1) as f32 * TILE_GAP) / columns as f32;
+ 	crate::skeleton::tiles(
+ 		ui,
+ 		&crate::i18n::translate(label),
+-		egui::vec2((ui.available_width() - TILE_GAP) / 2.0, TILE_HEIGHT),
++		egui::vec2(column, TILE_HEIGHT),
+ 		TILE_GAP,
+ 		count,
+ 	);
+@@ -2503,7 +2625,8 @@ fn gif_home(
+ 	let loading = categories.is_empty() && trending.is_some_and(|view| view.loading);
+ 	// Placeholder tiles stand in for the categories until they arrive.
+ 	let placeholders = if loading { CATEGORY_PLACEHOLDERS } else { 0 };
+-	let rows = 1 + (categories.len() + placeholders).div_ceil(2);
++	let columns = gif_columns(ui.available_width());
++	let rows = (2 + categories.len() + placeholders).div_ceil(columns);
+ 	let status_row = failed.is_some();
+ 	let tiles_height = rows as f32 * TILE_HEIGHT + (rows.saturating_sub(1)) as f32 * TILE_GAP;
+ 	let total = tiles_height + 8.0 + if status_row { TILE_GAP + 40.0 } else { 0.0 };
+@@ -2512,14 +2635,14 @@ fn gif_home(
+ 		.auto_shrink([false, false])
+ 		.show(ui, |ui| {
+ 			let width = ui.available_width();
+-			let column = (width - TILE_GAP) / 2.0;
++			let column = (width - (columns - 1) as f32 * TILE_GAP) / columns as f32;
+ 			// Prefetch artwork one row ahead of the viewport so scrolling stays smooth.
+ 			let load_rect = ui
+ 				.clip_rect()
+ 				.expand2(egui::vec2(0.0, TILE_HEIGHT + TILE_GAP));
+ 			let (area, _) = ui.allocate_exact_size(egui::vec2(width, total), egui::Sense::hover());
+ 			let cell = |index: usize| {
+-				let (col, row) = (index % 2, index / 2);
++				let (col, row) = (index % columns, index / columns);
+ 				egui::Rect::from_min_size(
+ 					egui::pos2(
+ 						area.left() + col as f32 * (column + TILE_GAP),
+@@ -2601,17 +2724,24 @@ fn gif_home(
+ 				);
+ 			}
+ 			if loading {
+-				let placeholder = egui::Rect::from_min_max(
+-					cell(2).min,
+-					egui::pos2(area.right(), area.top() + tiles_height),
+-				);
+-				ui.scope_builder(egui::UiBuilder::new().max_rect(placeholder), |ui| {
+-					gif_placeholder(
+-						ui,
+-						"emoji-picker-gif-home-loading-trending-categories",
+-						Some(placeholders),
+-					);
+-				});
++				// Placeholder tiles sit in the same cells the loaded categories will use.
++				let fill = crate::skeleton::fill(ui);
++				let mut span = egui::Rect::NOTHING;
++				for index in 2..2 + placeholders {
++					let rect = cell(index);
++					span = span.union(rect);
++					if ui.is_rect_visible(rect) {
++						ui.painter().rect_filled(rect, 8, fill);
++					}
++				}
++				let label =
++					crate::i18n::translate("emoji-picker-gif-home-loading-trending-categories");
++				ui.interact(
++					span,
++					ui.scope_id().with("gif-home-loading"),
++					egui::Sense::hover(),
++				)
++				.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, label.clone()));
+ 			}
+ 		});
+ 	if retry {
+@@ -2620,7 +2750,7 @@ fn gif_home(
+ 	chosen.map(Ok)
+ }
+ 
+-/// Two-column masonry of static previews; the star toggles a favorite, a click sends.
++/// Masonry of static previews, one column per `gif_columns`; the star toggles a favorite, a click sends.
+ #[allow(clippy::too_many_arguments)]
+ fn gif_grid(
+ 	ui: &mut egui::Ui,
+@@ -2638,19 +2768,24 @@ fn gif_grid(
+ 		.auto_shrink([false, false])
+ 		.show(ui, |ui| {
+ 			let width = ui.available_width();
+-			let column = (width - TILE_GAP) / 2.0;
++			let columns = gif_columns(width);
++			let column = (width - (columns - 1) as f32 * TILE_GAP) / columns as f32;
+ 			// Prefetch artwork one row ahead of the viewport so scrolling stays smooth.
+ 			let load_rect = ui.clip_rect().expand2(egui::vec2(0.0, 320.0));
+-			let mut heights = [0.0f32; 2];
++			let mut heights = vec![0.0f32; columns];
+ 			let mut placed = Vec::with_capacity(gifs.len());
+ 			for gif in gifs {
+ 				let height =
+ 					(column * gif.height as f32 / gif.width.max(1) as f32).clamp(64.0, 320.0);
+-				let col = if heights[1] < heights[0] { 1 } else { 0 };
++				let col = heights
++					.iter()
++					.enumerate()
++					.min_by(|(_, a), (_, b)| a.total_cmp(b))
++					.map_or(0, |(index, _)| index);
+ 				placed.push((col, heights[col], height));
+ 				heights[col] += height + TILE_GAP;
+ 			}
+-			let total = heights[0].max(heights[1]).max(1.0);
++			let total = heights.iter().copied().fold(1.0f32, f32::max);
+ 			let (area, _) = ui.allocate_exact_size(egui::vec2(width, total), egui::Sense::hover());
+ 			for (gif, (col, y, height)) in gifs.iter().zip(placed) {
+ 				let rect = egui::Rect::from_min_size(
+@@ -3217,6 +3352,272 @@ mod tests {
+ 		);
+ 	}
+ 
++	#[test]
++	fn picker_left_edge_drag_widens_the_popout_and_adds_gif_columns() {
++		let ctx = egui::Context::default();
++		let mut state = test_support::demo_state();
++		let channel = state.selected.unwrap();
++		let favorites: Vec<_> = (0..8)
++			.map(|index| model::Gif {
++				id: format!("resize-{index}"),
++				title: String::new(),
++				url: format!("https://tenor.com/view/resize-{index}"),
++				preview: format!(
++					"https://media.discordapp.net/attachments/111/222/resize-{index}.gif"
++				),
++				width: 300,
++				height: 200,
++			})
++			.collect();
++		state.restore_gif_favorites(favorites);
++		let mut picker = Picker {
++			open: true,
++			focus: true,
++			channel: Some(channel),
++			generation: state.generation,
++			tab: Tab::Gifs,
++			gif_section: GifSection::Favorites,
++			..Picker::default()
++		};
++		let mut avatars = Avatars::default();
++		let mut commands = Vec::new();
++		let mut time = 0.0;
++		let to = egui::Event::PointerMoved;
++		let at = |x| egui::pos2(x, 200.0);
++		let button = |pos, pressed| egui::Event::PointerButton {
++			pos,
++			button: egui::PointerButton::Primary,
++			pressed,
++			modifiers: egui::Modifiers::NONE,
++		};
++		let press = |pos| button(pos, true);
++		let release = |pos| button(pos, false);
++		let mut frame = |picker: &mut Picker, events| {
++			let mut fill = egui::Color32::TRANSPARENT;
++			time += 0.5;
++			let output = ctx.run_ui(
++				egui::RawInput {
++					time: Some(time),
++					screen_rect: Some(egui::Rect::from_min_size(
++						egui::Pos2::ZERO,
++						egui::vec2(1200.0, 800.0),
++					)),
++					events,
++					..Default::default()
++				},
++				|ui| {
++					fill = crate::design::palette(ui).raised;
++					// The trigger ends the composer row short of the window's right edge.
++					ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
++						ui.add_space(200.0);
++						picker.show(ui, &mut state, channel, &mut avatars, &mut commands);
++					});
++				},
++			);
++			// Placeholder tiles paint as raised rounded rects; their left edges are the columns.
++			let mut columns = Vec::new();
++			fn tile_lefts(shape: &egui::Shape, fill: egui::Color32, out: &mut Vec<f32>) {
++				match shape {
++					egui::Shape::Rect(rect)
++						if rect.fill == fill
++							&& rect.rect.width() > 50.0
++							&& rect.rect.height() >= 64.0 =>
++					{
++						out.push(rect.rect.left());
++					}
++					egui::Shape::Vec(shapes) => {
++						for shape in shapes {
++							tile_lefts(shape, fill, out);
++						}
++					}
++					_ => {}
++				}
++			}
++			for clipped in &output.shapes {
++				tile_lefts(&clipped.shape, fill, &mut columns);
++			}
++			let cursor = output.platform_output.cursor_icon;
++			output.drop_without_applying_deltas();
++			columns.sort_by(f32::total_cmp);
++			columns.dedup_by(|a, b| (*a - *b).abs() < 1.0);
++			(columns.len(), cursor)
++		};
++		let drag = |from: egui::Pos2, moves: &[egui::Pos2]| {
++			// Move onto the grip before pressing, like a real pointer: the press frame
++			// must carry no travel delta from the previous drag's release position.
++			let mut frames = vec![vec![to(from)], vec![press(from)]];
++			for &pos in moves {
++				frames.push(vec![to(pos)]);
++			}
++			frames.push(vec![release(*moves.last().unwrap())]);
++			frames
++		};
++		// The trigger's right edge at x = 1000 anchors the popout. Wider than the 992 points
++		// left of it, the popout stops at the window edge at x = 8 and grows right past the
++		// trigger, up to the 1184-point window. The grip sits just inside the left edge.
++		let grip = |picker: &Picker| {
++			at((1000.0 - f32::from(picker.width).clamp(424.0, 1184.0)).max(8.0) + 4.0)
++		};
++		let by = |from: egui::Pos2, dx: f32| at(from.x + dx);
++		frame(&mut picker, vec![]);
++		let default_cols = frame(&mut picker, vec![]).0;
++		assert_eq!(default_cols, 2, "the default is the two-column minimum");
++		// Arriving from elsewhere and pressing in the same frame must not count
++		// the approach as drag travel.
++		let g = grip(&picker);
++		frame(&mut picker, vec![to(by(g, 100.0))]);
++		frame(&mut picker, vec![to(g), press(g)]);
++		assert_eq!(picker.width, 424, "the approach is not drag travel");
++		frame(&mut picker, vec![to(by(g, -200.0))]);
++		assert_eq!(picker.width, 624, "travel after the press still resizes");
++		assert!(
++			picker.resizing(&ctx),
++			"a resize tracks the cursor outside the window"
++		);
++		frame(&mut picker, vec![to(g)]);
++		assert_eq!(
++			picker.width, 424,
++			"returning to the press origin restores it"
++		);
++		frame(&mut picker, vec![release(g)]);
++		assert!(!picker.resizing(&ctx));
++		// Hovering the grip advertises the resize cursor. The window constraint places the
++		// popout by its previous size, so the grip settles a frame after the shrink.
++		frame(&mut picker, vec![]);
++		let (_, cursor) = frame(&mut picker, vec![to(g)]);
++		assert_eq!(cursor, egui::CursorIcon::ResizeHorizontal);
++		// A move and the release in the same frame still applies the final move.
++		for events in [vec![to(g)], vec![press(g)]] {
++			frame(&mut picker, events);
++		}
++		frame(&mut picker, vec![to(by(g, -200.0)), release(by(g, -200.0))]);
++		assert_eq!(picker.width, 624, "the release frame applies the last move");
++		// Drags back to the minimum and returns the grip there.
++		type Frame<'a> = dyn FnMut(&mut Picker, Vec<egui::Event>) -> (usize, egui::CursorIcon) + 'a;
++		let narrow = |picker: &mut Picker, frame: &mut Frame| {
++			let g = grip(picker);
++			for events in drag(g, &[by(g, 988.0)]) {
++				frame(picker, events);
++			}
++			assert_eq!(picker.width, 424);
++			grip(picker)
++		};
++		let g = narrow(&mut picker, &mut frame);
++		// Travel in the press frame counts from the press, not from the frame's last position.
++		for events in [
++			vec![to(g)],
++			vec![press(g), to(by(g, -2.0))],
++			vec![to(by(g, -200.0))],
++			vec![release(by(g, -200.0))],
++		] {
++			frame(&mut picker, events);
++		}
++		assert_eq!(picker.width, 624, "the press frame's own travel is kept");
++		let g = narrow(&mut picker, &mut frame);
++		// Movement after the release in the stop frame is not drag travel.
++		for events in [
++			vec![to(g)],
++			vec![press(g)],
++			vec![to(by(g, -200.0))],
++			vec![release(by(g, -200.0)), to(by(g, -100.0))],
++		] {
++			frame(&mut picker, events);
++		}
++		assert_eq!(
++			picker.width, 624,
++			"a move after the release keeps the width"
++		);
++		let g = narrow(&mut picker, &mut frame);
++		// A press on the grip that moves off the picker in the same frame is not an outside click.
++		for events in [
++			vec![to(g)],
++			vec![press(g), to(by(g, -100.0))],
++			vec![release(by(g, -100.0))],
++		] {
++			frame(&mut picker, events);
++		}
++		assert!(
++			picker.open,
++			"a grip press that moves off it closed the picker"
++		);
++		let g = narrow(&mut picker, &mut frame);
++		// Two move frames: the width must follow the pointer across the whole drag.
++		for events in drag(g, &[by(g, -112.0), by(g, -200.0)]) {
++			frame(&mut picker, events);
++		}
++		assert_eq!(picker.width, 624);
++		let mid_cols = frame(&mut picker, vec![]).0;
++		assert!(mid_cols > default_cols, "widening adds columns");
++		// A drag from 624 past the window edge and back to its press origin must
++		// restore 624, not undershoot by the overshoot, and must still clamp.
++		let g = grip(&picker);
++		for events in [vec![to(g)], vec![press(g)], vec![to(by(g, -2000.0))]] {
++			frame(&mut picker, events);
++		}
++		assert_eq!(
++			picker.width, 1184,
++			"the drag clamps to the window width, past the space left of the trigger"
++		);
++		frame(&mut picker, vec![to(g)]);
++		assert_eq!(
++			picker.width, 624,
++			"returning to the press origin restores the press width"
++		);
++		for events in [vec![to(by(g, -2000.0))], vec![release(by(g, -2000.0))]] {
++			frame(&mut picker, events);
++		}
++		assert_eq!(picker.width, 1184);
++		let wide_cols = frame(&mut picker, vec![]).0;
++		assert!(wide_cols > mid_cols, "a wider popout adds more columns");
++		let g = grip(&picker);
++		for events in drag(g, &[by(g, 588.0)]) {
++			frame(&mut picker, events);
++		}
++		assert_eq!(picker.width, 596);
++		let back_cols = frame(&mut picker, vec![]).0;
++		assert!(back_cols < wide_cols && back_cols > default_cols);
++		narrow(&mut picker, &mut frame);
++		assert_eq!(
++			frame(&mut picker, vec![]).0,
++			default_cols,
++			"the popout never shrinks below its two-column default"
++		);
++		// A press on the grip without movement must not overwrite a saved width
++		// that the viewport clamps.
++		picker.width = 3000;
++		frame(&mut picker, vec![]);
++		assert_eq!(picker.width, 3000);
++		let g = grip(&picker);
++		for events in [vec![to(g)], vec![press(g)], vec![release(g)]] {
++			frame(&mut picker, events);
++		}
++		assert_eq!(
++			picker.width, 3000,
++			"a motionless press keeps the saved width"
++		);
++		for events in [
++			vec![press(g)],
++			vec![to(by(g, -100.0))],
++			vec![release(by(g, -100.0))],
++		] {
++			frame(&mut picker, events);
++		}
++		assert_eq!(picker.width, 1184, "movement writes the displayed width");
++		picker.width = 424;
++		frame(&mut picker, vec![]);
++		// Reaction popouts stay compact: a drag on their left edge hits no handle.
++		picker.reaction = Some((
++			Target::React(model::Id(500)),
++			egui::Rect::NOTHING,
++			egui::Id::NULL,
++		));
++		picker.tab = Tab::Emoji;
++		for events in drag(at(12.0), &[at(-188.0)]) {
++			frame(&mut picker, events);
++		}
++		assert_eq!(picker.width, 424);
++	}
++
+ 	#[test]
+ 	fn gif_favorite_loading_is_single_flight_and_video_placeholders_never_request_media() {
+ 		let ctx = egui::Context::default();
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 35b7584d7..cc875f1b1 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -866,10 +866,10 @@ impl MessagingUi {
+ 		press
+ 	}
+ 
+-	/// True while a drive or a text selection drag needs the cursor position, including
+-	/// outside the window.
++	/// True while a drive, a text selection drag or a picker resize needs the cursor position,
++	/// including outside the window.
+ 	pub fn tracking_pointer(&self, ctx: &egui::Context) -> bool {
+-		self.scroll.tracking() || select::dragging(ctx)
++		self.scroll.tracking() || select::dragging(ctx) || self.emoji_picker.resizing(ctx)
+ 	}
+ 
+ 	/// Returns whether the configured push-to-talk chord is held in the focused window.
+@@ -4590,6 +4590,7 @@ impl MessagingUi {
+                                     .color(if count_before >= max_content { colors.danger } else { colors.muted }),
+                             );
+                         }
++                        self.emoji_picker.width = self.reading_preferences.picker_width;
+                         let pick = ui
+                             .add_enabled_ui(!application_command && !self.ime_active && !ime_this_frame, |ui| {
+                                 self.emoji_picker.hide_nitro_emojis = self.hide_nitro_emojis;
+@@ -4598,6 +4599,7 @@ impl MessagingUi {
+                                     .show(ui, state, channel, &mut self.avatars, commands)
+                             })
+                             .inner;
++                        self.reading_preferences.picker_width = self.emoji_picker.width;
+                         let picked = pick.is_some() && !self.emoji_picker.is_open();
+                         // A chosen GIF is its own message; the typed draft stays untouched.
+                         if self.emoji_picker.is_open() {
+diff --git a/crates/ui/src/reading.rs b/crates/ui/src/reading.rs
+index dea3ef4d5..d3a2c647f 100644
+--- a/crates/ui/src/reading.rs
++++ b/crates/ui/src/reading.rs
+@@ -108,6 +108,7 @@ impl MessagingUi {
+ 			let defaults = ReadingPreferences::default();
+ 			value.zoom_percent = defaults.zoom_percent;
+ 			value.sidebar_width = defaults.sidebar_width;
++			value.picker_width = defaults.picker_width;
+ 			value.show_members = defaults.show_members;
+ 			value.show_members_dms = defaults.show_members_dms;
+ 			self.reading_save_requested = true;
+@@ -377,6 +378,7 @@ mod tests {
+ 		let custom = ReadingPreferences {
+ 			zoom_percent: 125,
+ 			sidebar_width: 300,
++			picker_width: 600,
+ 			show_members: false,
+ 			show_members_dms: false,
+ 			compact_messages: true,
+diff --git a/docs/design.md b/docs/design.md
+index 113cfa7f3..d51aa19e9 100644
+--- a/docs/design.md
++++ b/docs/design.md
+@@ -114,6 +114,9 @@ only while such a palette is active.
+   request itself. A bookmark is not shown because Serein has no bookmark store/service path.
+ - Composer: rounded `raised` bar with attach (+), placeholder `Message #channel`, emoji picker
+   and send icons; a character counter appears within 200 characters of the limit.
++  The emoji/GIF/sticker popout drags from its left edge, like Discord: from the two-column
++  default up to the window width, remembered per device, with extra GIF columns at roughly
++  the default tile size. Reaction and form-field popouts keep the fixed width.
+   Typing `@game` offers a game-search option. Selecting it leaves an `@game` filter chip
+   and opens a scrollable catalog above the composer; names match case-insensitively by
+   prefix and substring, including multiword names. Click, Tab or Enter inserts a game
+diff --git a/docs/pr-evidence/gif-picker-resize/after.png b/docs/pr-evidence/gif-picker-resize/after.png
+new file mode 100644
+index 000000000..06c85c429
+Binary files /dev/null and b/docs/pr-evidence/gif-picker-resize/after.png differ
+diff --git a/docs/pr-evidence/gif-picker-resize/before.png b/docs/pr-evidence/gif-picker-resize/before.png
+new file mode 100644
+index 000000000..1c2050745
+Binary files /dev/null and b/docs/pr-evidence/gif-picker-resize/before.png differ
+diff --git a/docs/storage-policy.md b/docs/storage-policy.md
+index d3d6b7264..9fe8bc006 100644
+--- a/docs/storage-policy.md
++++ b/docs/storage-policy.md
+@@ -633,6 +633,12 @@ message storage; source channels/messages are never fetched. Existing rows retai
+ their content and default to ordinary messages until refreshed. Schema-15 binaries
+ cannot reopen this upgraded cache.
+ 
++Picker width (schema 29, no version change): one checked application-wide integer
++(424–65535, default 424) stores the expression popout's dragged width beside the other
++reading preferences; the live drag clamps to the window, so the u16 ceiling is the only
++stored bound. Existing databases migrate to the default; older binaries select
++their own columns and ignore it. The value is device-local layout, not account data.
++
+ Forward sources (schema 29, no version change): a nullable `forward_origin` JSON column, at
+ most 128 bytes, keeps the source server, channel and message IDs from a forward's type-1
+ `message_reference` so cached forwards keep their "server · time" source line. Only forwarded

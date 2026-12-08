@@ -1,0 +1,273 @@
+# Patch notes
+
+Everything changed in this project, newest first. Patch numbers (0001, 0002, …) match the files
+in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream Serein.
+
+---
+
+## 2026-12-08
+
+### aaa.exe updates itself (Patch 0084)
+- **How it works:**
+  - aaa.exe checks this repository's GitHub releases when it starts and then every 6 hours.
+    It doesn't check at any other time, unless you click **Check for updates** in
+    Settings > Updates.
+  - A newer version downloads quietly in the background and is checked against the release's
+    SHA-256 checksum.
+  - The new aaa.exe replaces the old one **when aaa closes**, so a call is never cut off. To
+    install straight away, click **Restart to update**.
+  - If aaa crashes or Windows shuts down first, nothing is replaced; it tries again next time.
+  - If the swap fails, the old aaa.exe is put back.
+  - It works wherever aaa.exe is and whatever it's called; only that one file is replaced.
+- **Safety:** only github.com addresses are trusted, the file must come from this
+  repository's own release, and the zip may contain aaa.exe and nothing else.
+- **Versions** are numbered `1.YYYYMMDD.N` and shown in Settings > Updates.
+- **Serein never updates itself.** Non-aaa builds don't even check upstream Serein for updates
+  any more; new Serein versions only come in as patches, ported by hand.
+- **Updates page:** in aaa it says "aaa <version>", and the Nightly/Production choice is gone,
+  since aaa has a single release channel.
+- **Publishing:**
+  - `serein-mods/tools/publish-aaa.ps1` picks the next version, builds, zips (about 40-50 MB)
+    with SHA256SUMS.txt, and pushes them to a temporary `aaa-release-upload` branch.
+  - The new "Publish aaa release" workflow (`.github/workflows/publish-aaa.yml`) checks the
+    upload, creates the release and deletes the branch. It uses only git and the GitHub CLI
+    that come with the runner, no third-party actions.
+  - Size limits: the zip stays under GitHub's 100 MB push limit (the script stops if it ever
+    wouldn't), and release files may be up to 2 GiB. aaa.exe itself is never committed.
+
+### Upstream Serein (up to nightly 2026-12-08)
+Checked all 25 upstream changes since our base (nightly 2026-12-05). (Patch 0083.)
+- **Already in:** Stage channels (#1364), inline link-embed videos (#1384), blurred spoiler
+  previews (#1381), hide-server-list setting and shortcut (#1354), GIF on hover (#1353),
+  search with arrow keys (#1329), copy links from embeds (#1328), switcher order fix (#1372),
+  group DM remove-member (#1371), channel links in embeds (#1341), profile message focus
+  (#1359), and the earlier ports of #1349, #1356, #1357, #1361, #1363 and #1383.
+- **Ported now:**
+  - **Calls survive a voice-server change during a move.** Upstream's final version of #1319
+    replaces our early copy (0009). When an admin moves you and Discord names the new voice
+    server before reporting the move, Serein now waits up to 2 seconds for the move instead
+    of ending the call, and only replays a server meant for the channel you're moving to.
+  - A test now checks that the voice address keeps its path through connect and reconnect
+    (#1361).
+  - The theme catalog points at upstream's newer commit and lists the Obsidian I theme.
+  - Security update for the fuzz test lockfile (serde_json 1.0.157, RUSTSEC-2026-0649/0650).
+    The app was already on that version.
+  - A gateway test fix, and upstream's notes in `docs/`.
+- **Skipped:** Intel Mac and Windows ARM release jobs, and the niri tray (Linux).
+- Checked for anything malicious: all of it is upstream's own code, and the catalog only links
+  to github.com/ViceVerse-cz/Serein.
+- One upstream voice test failed now and then because it reused a call that was still closing
+  its audio devices. It now uses a fresh one, as upstream did later. Tests: 27 app voice,
+  73 gateway and 168 voice-engine tests pass.
+
+### Added
+- **Vencord plugins have their own page, like Extensions.** (Patch 0082, Vencord Tweaks 1.6.0.)
+  Opening Vencord Tweaks' settings (the gear on its card) now shows every Vencord plugin as its
+  own card, in a wide window, instead of a long checkbox list behind four tabs.
+  - Each card has the plugin's name, Vencord's short description and an on/off switch. The
+    switch takes effect straight away; there's no Save button to press.
+  - Cards are split into **Enabled** and **Disabled**, with a count, and there's a search box.
+  - Click a card to read Vencord's description and what it does on Serein.
+  - Plugins that only work on the Serein Mods build are marked.
+  - "Turn all on", "Turn all off" and the forum layout and sort options are still there.
+  - On plain Serein, Vencord Tweaks still shows the old checkbox list, because plain Serein
+    can't draw the cards.
+- **aaa.exe updates an older Vencord Tweaks.** If the installed copy is older than the one
+  built in, aaa.exe replaces it on startup and keeps your choices. This includes a copy you
+  imported yourself.
+
+### Fixed
+- A test that lists every interface tweak hadn't been updated for the mod tweaks, so it
+  failed. It's now complete. The Vencord Tweaks package check was also brought up to date.
+
+### Changed
+- **Clicking a streamer's name opens their profile again.** In the voice channel list, clicking
+  the name of someone who is screen sharing now opens their profile, with the message box. Only
+  the red **LIVE** pill opens their stream. (Earlier, the whole row opened the stream.)
+- **Dragging people between voice channels feels like Discord.**
+  - You can drop someone anywhere on a voice channel's block: its name, or the people listed
+    under it. The block lights up green while you hover it, or red if you can't join it.
+  - The person you're dragging follows the pointer as a small chip, and their row fades.
+  - The channel list scrolls when you drag near its top or bottom.
+  - Works for moving yourself, or other people if you have Move Members.
+- **Hidden channels are always shown.** Channels you can't open are listed with a lock, like
+  Vencord's ShowHiddenChannels. You still can't read them. The "Show hidden channels" setting is
+  gone because it's always on.
+- **Calls survive short network drops.** If the voice connection drops, Serein now keeps trying to
+  reconnect for about 12 seconds (six tries, waiting longer each time) instead of ending the call
+  after one failed try. It also allows four reconnects in a row instead of two.
+- **Better screen-share audio.** Shared system audio is now sent at 192 kb/s stereo (was 128) with
+  the highest-quality encoder settings, the same ones the microphone already used.
+- **aaa.exe is 9% smaller: 109.8 MB, down from 120.6 MB.** It's now built with Serein's official
+  release settings (full link-time optimisation). Nothing is removed and it runs at least as fast.
+  The catch is that this build takes about 51 minutes instead of about 15, because the last step
+  can only use one CPU core. About 39 MB of the file is built-in fonts, emoji and the noise-filter
+  model, which it needs.
+
+### Checked, no change needed
+- **Microphone audio already matches Discord.** It has the same input profiles (Voice Isolation,
+  Studio, Custom), echo cancellation, noise suppression and automatic gain on by default, your
+  channel's bitrate, and maximum encoder quality. The one difference that can't be closed is
+  Krisp, Discord's licensed noise filter; Serein uses DeepFilterNet/RNNoise instead.
+- **Stream video bitrates are already higher than Discord's** (up to 16 Mb/s for 1080p 60 fps), with
+  automatic back-off on slow connections, so the limits weren't raised.
+
+### Project
+- **Switched from the installed Serein to aaa.exe for daily use.** Copied the whole Serein data
+  folder (`%LOCALAPPDATA%\Serein`: settings, message cache, avatars, extensions, mod settings,
+  device file) into aaa's folder (`%LOCALAPPDATA%\aaa`). The sign-in isn't copied, because Windows
+  Credential Manager stores it under Serein's name, so aaa needs one sign-in. Vencord Tweaks
+  installs itself on that first sign-in. Serein and its data are left as they were, as a
+  fallback, and so is its start-with-Windows entry. aaa's old test folder was renamed
+  `aaa-before-port-<date>`.
+- The personal Serein build that was started was cancelled, since aaa.exe already has every change.
+- Everything now lives in the private GitHub repository `alttanr/aaa`.
+- Added a `.gitignore`, and stopped tracking build output, logs, backups and old working copies.
+  The files are still on disk; the early commits still contain them in their history.
+- Added this changelog and a plain-language README.
+- Tests: 664 interface tests and 168 voice-engine tests pass.
+
+---
+
+## 2026-12-07 (night): aaa.exe for other people
+
+### Added
+- **aaa.exe**: a single-file build meant for sharing. (Patches 0080, 0081.)
+  - It uses its own data folder, saved login, "only one copy running" lock and start-with-Windows
+    entry, so it never mixes with an installed Serein, and everyone starts fresh.
+  - Vencord Tweaks is built in: installed and switched on once per account at first sign-in.
+  - Nothing personal is built in.
+- **Phone video is the right way up.** Phone cameras and phone screen shares used to show
+  sideways; Serein now reads the rotation phones send with their video. (0079, upstream issue
+  #1389.)
+- **ShowHiddenChannels switch for Vencord Tweaks** (extension version 1.5.0). (0078.) Superseded
+  on 2026-12-08: hidden channels are now always shown.
+
+### Build tools
+- Faster build options: a "quick" build profile for trying changes (`Update-Serein.ps1 -Quick`), a
+  test script (`tools/verify-serein.cmd`), no debug-info file in normal builds, and a timing report
+  for each build.
+- The faster lld linker was tried and switched off: it wrote programs to the wrong file.
+
+### Checked upstream
+- Nothing new to take: every relevant upstream fix was already included.
+- Security advisories checked. serde_json is on the fixed 1.0.157. The curve25519-dalek and
+  wasmtime advisories don't affect this build.
+
+---
+
+## 2026-12-07 (evening): batch 3 (0060–0077)
+
+### Added
+- Obsidian I theme (#1357).
+- "Fold link previews" settings in Settings > Chat: hide link previews, linked media or uploads
+  until you click them (#1398).
+- Friends button for plugin interfaces (#1383).
+- **AV1 screen sharing** on Windows when the graphics card supports it, falling back to H.264
+  (#1340, merged by hand with the live-quality change).
+- **New shortcuts:**
+  - Ctrl+P pinned messages, Ctrl+Shift+I inbox, Ctrl+Shift+L member list;
+  - Shift+Esc mark server read, Ctrl+Shift+U upload a file;
+  - Ctrl+Shift+A back to your voice channel, Ctrl+Enter answer a call.
+
+  Discord's Ctrl+I and Ctrl+U stay italic and underline. All shortcuts can be changed in
+  Settings > Keybinds. (0071.)
+- **Channel topic** after the channel name (click it for all of it), and a **notification bell**
+  next to Pinned Messages. Reload only appears while disconnected. (0075.)
+- **Uploads like Discord**: "Modify File" to rename files and add alt text before sending, and a
+  full-window "Upload to #channel" overlay when dragging files in. (0076.)
+
+### Changed
+- Chat text and names are 16 px, like Discord (0073).
+- Camera video is fitted instead of cropped, and single cameras can go fullscreen (#1251).
+
+### Fixed
+- Right-click menu rows no longer jump under the pointer as you click (#1394, issue #1366).
+- Videos play silently instead of failing when no speaker is connected (0068, issue #1391).
+- Bold and markdown edge cases (#1345, #1252). Escape now removes staged attachments.
+- Composer opens correctly with the verification-bypass flag (#1349).
+
+### Not done
+- NVENC hardware encoding (#1190) was skipped by choice.
+- "Phone kicks PC out of voice" (issue #1230) was not changed. Discord only allows one voice
+  connection per account, so changing it would leave a silent ghost call.
+
+---
+
+## 2026-12-07 (afternoon): Discord look and feel (0044–0057)
+
+- **Account card** laid out like Discord's: status bubble, badges, About Me, "In voice" card,
+  Edit Profile, Switch Accounts. (0044.)
+- **Screen share remembers** quality, frame rate, cursor, audio and the last screen or window.
+  (0045.)
+- **Messages:**
+  - group for 7 minutes (0046);
+  - red "NEW" unread line (0047);
+  - Discord's hover toolbar (0048) and right-click menu with Add Reaction and Report Message
+    (0049);
+  - "+" reaction button after reactions (0053).
+- **Developer Mode** in Settings > General > Advanced, which hides "Copy ID" entries while off
+  (0050).
+- **Channel list:** Invite and settings icons on hover, "+" on categories (0051, 0057), Collapse
+  Category / Collapse All (0052).
+- **Member list** 264 px wide with "Online — 5" headers (0052).
+- **DM list:** "Find or start a conversation" bar, Friends row, and an X to close a DM (0054).
+- **Server menus:** Mute Server, Hide Muted Channels, Edit Per-server Profile, Create Channel and
+  Create Category (0055).
+- **Incoming call popup** in the middle of the window (0056).
+
+---
+
+## 2026-12-07 (morning): fixes and upstream updates (0031–0043)
+
+- Call bar buttons fit again; the Spotify player and account card were laid out like Discord's
+  (0031–0033).
+- Security: serde_json updated to 1.0.157 (RUSTSEC-2026-0649, -0650) (0034).
+- From upstream Serein:
+  - channel links in embeds (#1341);
+  - copy links from embeds (#1328);
+  - arrow keys in search (#1329);
+  - profile message focus (#1359);
+  - steady Ctrl+K list (#1372);
+  - unbind shortcuts (#1337);
+  - Account Standing (#1009).
+- Test fixes for all of the above (0042, 0043).
+
+---
+
+## 2026-12-06 to 2026-12-07: the first mods (0001–0030)
+
+- **Vencord-style mods** (0001):
+  - platform indicators, call timer, relationship notifier, better sessions;
+  - Spotify controls and share commands;
+  - Decor decorations, voice messages.
+- **Voice and screen-share fixes:**
+  - "Invalid Discord voice endpoint" (0002);
+  - choppy screen share (0003);
+  - change stream settings while live (0004) and Discord's stream menu (0005);
+  - call options menu (0006);
+  - mic no longer reopens every 5 s (0007);
+  - push-to-talk keeps working after Alt+Tab (0008);
+  - moving between channels no longer hangs (0009).
+- **Smoother stream watching** (0010).
+- **Lower memory use** (0011).
+- **Discord's colours and themes** (0012).
+- **Floating call preview** with pop-out window (0013).
+- **From upstream pull requests:**
+  - zoom into streams (#1247);
+  - GIFs play on hover (#1353);
+  - inline link videos (#1384);
+  - Stage channels (#1364);
+  - Ctrl+K filters (#1370);
+  - wider emoji picker (#1302);
+  - blurred spoilers (#1381);
+  - remove group members (#1371);
+  - hide server list (#1354).
+- **New features written for this project:**
+  - role icons (0018);
+  - Streamer Mode (0019);
+  - Active Now (0020);
+  - Inbox (0021);
+  - one-click voice join (0027);
+  - status emoji (0029).
+- Build fixes (0030).

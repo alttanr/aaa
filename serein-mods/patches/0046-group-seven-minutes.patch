@@ -1,0 +1,53 @@
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 99ffea3d..8dcc8e15 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -1566,7 +1566,7 @@ impl RowGrouping {
+ 					&& !message.extra_content.any()
+ 					&& !previous.extra_content.any()
+ 					&& boundary != Some(message.id)
+-					&& snowflake_seconds(message.id) - snowflake_seconds(previous.id) < 300
++					&& snowflake_seconds(message.id) - snowflake_seconds(previous.id) < GROUP_SECONDS
+ 			});
+ 		Self {
+ 			starts_day,
+@@ -1575,6 +1575,9 @@ impl RowGrouping {
+ 	}
+ }
+ 
++/// Serein Mods: Discord groups one person's messages sent within 7 minutes.
++const GROUP_SECONDS: i64 = 7 * 60;
++
+ pub(crate) fn mentions_viewer(message: &Message, state: &State) -> bool {
+ 	let viewer = state.user.as_ref().map(|user| user.id);
+ 	if viewer.is_some_and(|viewer| message.author.id == viewer) {
+@@ -5843,7 +5846,7 @@ impl TimelineView {
+ 							&& !previous.unsupported
+ 							&& !previous.extra_content.any()
+ 							&& timestamp(previous.id).date() == now.date()
+-							&& (now - timestamp(previous.id)).whole_seconds() < 300
++							&& (now - timestamp(previous.id)).whole_seconds() < GROUP_SECONDS
+ 					});
+ 				let top = ui.cursor().top() - content_top;
+ 				if top + height < viewport.min.y - 100.0 || top > viewport.max.y + 100.0 {
+@@ -8659,7 +8662,7 @@ mod tests {
+ 	}
+ 
+ 	#[test]
+-	fn grouping_respects_dates_replies_unread_and_five_minute_gaps() {
++	fn grouping_respects_dates_replies_unread_and_seven_minute_gaps() {
+ 		let mut first = text_message(1);
+ 		let mut next = text_message((60_000 << 22) | 1);
+ 		assert_eq!(timestamp(first.id).date().to_string(), "2015-01-01");
+@@ -8709,9 +8712,9 @@ mod tests {
+ 		assert!(!grouped(Some(&first), &next, None));
+ 		next.reply_to = None;
+ 		first.id = Id(995 << 22);
+-		next.id = Id(299_999 << 22);
++		next.id = Id(419_999 << 22);
+ 		assert!(grouped(Some(&first), &next, None));
+-		next.id = Id(300_001 << 22);
++		next.id = Id(420_001 << 22);
+ 		assert!(!grouped(Some(&first), &next, None));
+ 		first.id = Id(86_340_000 << 22);
+ 		next.id = Id(86_400_000 << 22);

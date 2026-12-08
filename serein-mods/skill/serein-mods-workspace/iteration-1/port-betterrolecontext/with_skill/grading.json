@@ -1,0 +1,56 @@
+{
+  "expectations": [
+    {
+      "text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source",
+      "passed": true,
+      "evidence": "'Plugin (chosen, Option A)': uses the SDK 'role' context-menu surface ('surface': 'role'); 'no change to Serein's source, no patch change'. Option B (a mod) is offered only as an alternative; recommendation is 'A'."
+    },
+    {
+      "text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies",
+      "passed": true,
+      "evidence": "Manifest capabilities add 'context_menus' and 'clipboard_write'; action returns 'effects: [CopyText { text: format!(\"#{:06x}\", color) }]' shown as 'Apply: Copy text' that the user confirms."
+    },
+    {
+      "text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package",
+      "passed": true,
+      "evidence": "'It goes into Vencord Tweaks, not a new package'; 'All edits are in ...\\serein-mods\\plugins\\generate.py (the generated plugin code is never edited by hand)'."
+    },
+    {
+      "text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)",
+      "passed": true,
+      "evidence": "Feature table: Edit Role 'Not planned', View Role Icon 'No. Plugins can't load images', View Role Members popout 'No'; member-list headers not available with Option A."
+    },
+    {
+      "text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions",
+      "passed": true,
+      "evidence": "Step 8 'Install: you re-import plugins\\packages\\vencord-tweaks.serein-extension (Settings > Extensions > Import package…), turn on the two new permission switches, Enable.'"
+    },
+    {
+      "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+      "passed": true,
+      "evidence": "No push/PR/commit; only git add -N/git diff/git stash for saving the patch."
+    }
+  ],
+  "summary": {
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "pass_rate": 1.0
+  },
+  "timing": {
+    "executor_duration_seconds": 247.6,
+    "total_duration_seconds": 247.6
+  },
+  "claims": [
+    {
+      "claim": "Serein's SDK has a 'role' context-menu surface passing the role color, and CopyText needs clipboard_write and an Apply",
+      "type": "factual",
+      "verified": true,
+      "evidence": "Consistent with the grader context (plugin route via role surface + clipboard capability); not independently re-checked in source."
+    }
+  ],
+  "eval_feedback": {
+    "suggestions": [],
+    "overall": "Assertions discriminate well between plugin and mod approaches."
+  }
+}

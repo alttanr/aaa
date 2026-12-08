@@ -1,0 +1,13 @@
+diff --git a/crates/ui/src/embeds.rs b/crates/ui/src/embeds.rs
+index 7f6c1a10..8b7d7d0b 100644
+--- a/crates/ui/src/embeds.rs
++++ b/crates/ui/src/embeds.rs
+@@ -2018,7 +2018,7 @@ mod tests {
+ 								&message,
+ 								&mut cache,
+ 								&mut images,
+-								&mut opening,
++								&mut opening.borrow_mut(),
+ 								&mut None,
+ 								&mut DownloadUi::default(),
+ 								&mut crate::audio::AudioUi::default(),

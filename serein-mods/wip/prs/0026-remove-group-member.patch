@@ -1,0 +1,642 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 571ee012..b323eca2 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -4395,7 +4395,9 @@ impl Desktop {
+ 					use model::Patch;
+ 					let channel = action.channel();
+ 					let patch = match action {
+-						Action::Leave(_) | Action::AddRecipient { .. } => None,
++						Action::Leave(_)
++						| Action::AddRecipient { .. }
++						| Action::RemoveRecipient { .. } => None,
+ 						Action::Edit { name, icon, .. } => Some(model::ChannelPatch {
+ 							user_limit: Patch::Absent,
+ 							bitrate: Patch::Absent,
+diff --git a/crates/client-core/src/group_actions.rs b/crates/client-core/src/group_actions.rs
+index 55e23909..cc4fa9a7 100644
+--- a/crates/client-core/src/group_actions.rs
++++ b/crates/client-core/src/group_actions.rs
+@@ -14,6 +14,11 @@ pub enum Action {
+ 		channel: Id,
+ 		user: Id,
+ 	},
++	/// Removes another member; the owner's own account leaves through `Leave`.
++	RemoveRecipient {
++		channel: Id,
++		user: Id,
++	},
+ 	Edit {
+ 		channel: Id,
+ 		name: Option<String>,
+@@ -26,14 +31,15 @@ impl Action {
+ 		match self {
+ 			Self::Leave(channel)
+ 			| Self::Edit { channel, .. }
+-			| Self::AddRecipient { channel, .. } => *channel,
++			| Self::AddRecipient { channel, .. }
++			| Self::RemoveRecipient { channel, .. } => *channel,
+ 		}
+ 	}
+ 	pub fn valid(&self) -> bool {
+ 		self.channel().0 != 0
+ 			&& match self {
+ 				Self::Leave(_) => true,
+-				Self::AddRecipient { user, .. } => user.0 != 0,
++				Self::AddRecipient { user, .. } | Self::RemoveRecipient { user, .. } => user.0 != 0,
+ 				Self::Edit { name, icon, .. } => {
+ 					(name.is_some() || !matches!(icon, Patch::Absent))
+ 						&& name.as_ref().is_none_or(|name| {
+@@ -72,6 +78,7 @@ enum PendingKind {
+ 	Leave,
+ 	Edit { renaming: bool },
+ 	AddRecipient(Id),
++	RemoveRecipient(Id),
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -163,6 +170,21 @@ impl State {
+ 		}
+ 		self.request_group_action(Action::AddRecipient { channel, user })
+ 	}
++	/// Removes `user` from this group. Only a current member other than the signed-in account
++	/// qualifies; whether the account may remove people is decided by Discord.
++	pub fn remove_group_recipient(&mut self, channel: Id, user: Id) -> Option<Command> {
++		let owner = self.user.as_ref()?.id;
++		if self.selected != Some(channel)
++			|| user == owner
++			|| !self.channel(channel).is_some_and(|group| {
++				group.guild.is_none()
++					&& group.kind == 3
++					&& group.recipients.iter().any(|member| member.id == user)
++			}) {
++			return None;
++		}
++		self.request_group_action(Action::RemoveRecipient { channel, user })
++	}
+ 	pub fn leave_group_reason(&self, channel: Id) -> Option<&'static str> {
+ 		if !self.is_group_dm(channel) {
+ 			return Some("Group is no longer available");
+@@ -225,6 +247,7 @@ impl State {
+ 					renaming: name.is_some(),
+ 				},
+ 				Action::AddRecipient { user, .. } => PendingKind::AddRecipient(*user),
++				Action::RemoveRecipient { user, .. } => PendingKind::RemoveRecipient(*user),
+ 			},
+ 			observed: false,
+ 		});
+@@ -250,11 +273,16 @@ impl State {
+ 			pending.observed = true;
+ 		}
+ 	}
+-	pub(crate) fn observe_group_recipient(&mut self, channel: Id, user: Id) {
++	/// Marks a pending add or remove of `user` as already reported by the gateway. Only an
++	/// event of the same kind counts: a late add must not cancel a confirmed removal.
++	pub(crate) fn observe_group_recipient(&mut self, channel: Id, user: Id, added: bool) {
+ 		if let Some(pending) = &mut self.group_actions.pending
+ 			&& pending.channel == channel
+-			&& matches!(pending.kind, PendingKind::AddRecipient(target) if target == user)
+-		{
++			&& match pending.kind {
++				PendingKind::AddRecipient(target) => added && target == user,
++				PendingKind::RemoveRecipient(target) => !added && target == user,
++				_ => false,
++			} {
+ 			pending.observed = true;
+ 		}
+ 	}
+@@ -320,6 +348,14 @@ impl State {
+ 				}
+ 				"Request completed; latest group members shown"
+ 			}
++			(Ok(_), PendingKind::RemoveRecipient(user)) => {
++				// Without the gateway's removal event, the confirmed write is applied here.
++				if !pending.observed && self.is_group_dm(channel) {
++					self.remove_dm_recipient(channel, user);
++					self.invalidate_navigation();
++				}
++				"Member removed"
++			}
+ 			(Ok(_), _) if pending.observed => "Request completed; latest group settings shown",
+ 			(Ok(Some(patch)), _) => {
+ 				if let Some(group) = self
+@@ -656,4 +692,63 @@ mod tests {
+ 		});
+ 		assert_eq!(state.group_action_completed(Id(10), request), None);
+ 	}
++
++	#[test]
++	fn removing_a_member_needs_a_current_member_and_applies_only_a_confirmed_write() {
++		let mut state = state();
++		let make_user = |id| model::User {
++			id: Id(id),
++			name: format!("Synthetic {id}"),
++			avatar: None,
++			webhook: false,
++			kind: Default::default(),
++			discriminator: 0,
++			username: None,
++			primary_guild: None,
++			cosmetics: None,
++		};
++		let owner = make_user(1);
++		let member = make_user(2);
++		let stranger = make_user(3);
++		state.user = Some(owner.clone());
++		state.channels[0].recipients = vec![owner.clone(), member.clone()];
++		// The signed-in account leaves through Leave, and only members of the open group qualify.
++		assert!(state.remove_group_recipient(Id(10), owner.id).is_none());
++		assert!(state.remove_group_recipient(Id(10), stranger.id).is_none());
++		state.selected = Some(Id(11));
++		assert!(state.remove_group_recipient(Id(10), member.id).is_none());
++		state.selected = Some(Id(10));
++		// A rejected write leaves the roster as it was.
++		let remove = state.remove_group_recipient(Id(10), member.id).unwrap();
++		finish(&mut state, remove, Err(Failure::Forbidden));
++		assert!(
++			state
++				.channel(Id(10))
++				.unwrap()
++				.recipients
++				.iter()
++				.any(|user| user.id == member.id)
++		);
++		// A confirmed write removes the member locally when the gateway has not yet said so,
++		// with the rest of their group state. A late add event for them is not that removal.
++		state.voice.dm_ringing.push((Id(10), vec![member.id]));
++		let remove = state.remove_group_recipient(Id(10), member.id).unwrap();
++		state.apply(Envelope {
++			generation: state.generation,
++			event: CoreEvent::RecipientAdded {
++				channel: Id(10),
++				user: member.clone(),
++			},
++		});
++		finish(&mut state, remove, Ok(None));
++		assert!(
++			!state
++				.channel(Id(10))
++				.unwrap()
++				.recipients
++				.iter()
++				.any(|user| user.id == member.id)
++		);
++		assert_eq!(state.voice.dm_ringing, [(Id(10), vec![])]);
++	}
+ }
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index e8853d2e..ed479a14 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -1705,6 +1705,36 @@ impl State {
+ 			.filter(|current| current == &next_id)
+ 	}
+ 
++	/// Drops another member from a DM group with their call, ringing and member-list rows,
++	/// as the gateway's removal does. A confirmed removal applies the same.
++	pub(crate) fn remove_dm_recipient(&mut self, channel: Id, user: Id) {
++		let Some(index) = self
++			.channel_index(channel)
++			.filter(|&index| self.channels[index].guild.is_none())
++		else {
++			return;
++		};
++		self.channels[index].recipients.retain(|u| u.id != user);
++		for (id, participants) in &mut self.voice.dm_participants {
++			if *id == channel {
++				participants.retain(|p| p.user != user);
++			}
++		}
++		for (id, ringing) in &mut self.voice.dm_ringing {
++			if *id == channel {
++				ringing.retain(|id| *id != user);
++			}
++		}
++		if let Some(call) = &mut self.voice.active
++			&& call.channel == channel
++		{
++			call.participants.retain(|p| p.user != user);
++			call.unwatch(user);
++		}
++		if self.selected == Some(channel) && self.members.is_some() {
++			let _ = self.request_members();
++		}
++	}
+ 	pub(crate) fn apply_dm_recipient_added(&mut self, channel: Id, user: User) -> bool {
+ 		let Some(index) = self
+ 			.channel_index(channel)
+@@ -3654,14 +3684,14 @@ impl State {
+ 				Ok(())
+ 			}
+ 			Event::RecipientAdded { channel, user } => {
+-				self.observe_group_recipient(channel, user.id);
++				self.observe_group_recipient(channel, user.id, true);
+ 				if !self.apply_dm_recipient_added(channel, user) {
+ 					return;
+ 				}
+ 				Ok(())
+ 			}
+ 			Event::RecipientRemoved { channel, user } => {
+-				self.observe_group_recipient(channel, user);
++				self.observe_group_recipient(channel, user, false);
+ 				if self.user.as_ref().is_some_and(|u| u.id == user) {
+ 					self.end_voice_channel(channel);
+ 					self.read_state.forget(channel);
+@@ -3677,32 +3707,7 @@ impl State {
+ 					}
+ 					return;
+ 				}
+-				if let Some(index) = self
+-					.channel_index(channel)
+-					.filter(|&index| self.channels[index].guild.is_none())
+-				{
+-					let c = &mut self.channels[index];
+-					c.recipients.retain(|u| u.id != user);
+-					for (id, participants) in &mut self.voice.dm_participants {
+-						if *id == channel {
+-							participants.retain(|p| p.user != user);
+-						}
+-					}
+-					for (id, ringing) in &mut self.voice.dm_ringing {
+-						if *id == channel {
+-							ringing.retain(|id| *id != user);
+-						}
+-					}
+-					if let Some(call) = &mut self.voice.active
+-						&& call.channel == channel
+-					{
+-						call.participants.retain(|p| p.user != user);
+-						call.unwatch(user);
+-					}
+-					if self.selected == Some(channel) && self.members.is_some() {
+-						let _ = self.request_members();
+-					}
+-				}
++				self.remove_dm_recipient(channel, user);
+ 				Ok(())
+ 			}
+ 			Event::MemberPresence { .. }
+diff --git a/crates/discord-api/src/group_actions.rs b/crates/discord-api/src/group_actions.rs
+index 7fb29d14..46ca7e16 100644
+--- a/crates/discord-api/src/group_actions.rs
++++ b/crates/discord-api/src/group_actions.rs
+@@ -38,11 +38,31 @@ impl DiscordApi {
+ 				})?;
+ 			return body.is_empty().then_some(None).ok_or(Failure::Ambiguous);
+ 		}
++		// Documented route (Remove Group DM Recipient); normal-account acceptance is unverified.
++		if let Action::RemoveRecipient { user, .. } = action {
++			let body = self
++				.request_with_content(
++					Method::DELETE,
++					&format!("/channels/{channel}/recipients/{user}"),
++					None,
++					1024,
++					Extras::default(),
++				)
++				.await
++				.map_err(|failure| {
++					if failure == Failure::Capacity {
++						Failure::Ambiguous
++					} else {
++						failure
++					}
++				})?;
++			return body.is_empty().then_some(None).ok_or(Failure::Ambiguous);
++		}
+ 		let leaving = matches!(action, Action::Leave(_));
+ 		let renaming = matches!(&action, Action::Edit { name: Some(_), .. });
+ 		let payload = match action {
+ 			Action::Leave(_) => None,
+-			Action::AddRecipient { .. } => unreachable!(),
++			Action::AddRecipient { .. } | Action::RemoveRecipient { .. } => unreachable!(),
+ 			Action::Edit { name, icon, .. } => {
+ 				let mut body = serde_json::json!({});
+ 				if let Some(name) = name {
+@@ -233,7 +253,33 @@ mod tests {
+ 				"{}",
+ 				false,
+ 			),
++			(
++				Action::RemoveRecipient {
++					channel: Id(10),
++					user: Id(22),
++				},
++				"DELETE",
++				None,
++				204,
++				"",
++				true,
++			),
++			(
++				Action::RemoveRecipient {
++					channel: Id(10),
++					user: Id(22),
++				},
++				"DELETE",
++				None,
++				403,
++				"{}",
++				false,
++			),
+ 		] {
++			let recipient_route = matches!(
++				action,
++				Action::AddRecipient { .. } | Action::RemoveRecipient { .. }
++			);
+ 			let server = async {
+ 				let (mut socket, _) = listener.accept().await.unwrap();
+ 				let mut bytes = Vec::new();
+@@ -266,6 +312,10 @@ mod tests {
+ 										&& value == "eyJsb2NhdGlvbiI6IkFkZCBGcmllbmRzIHRvIERNIn0="
+ 								})
+ 							}));
++						} else if recipient_route {
++							assert!(headers.starts_with(&format!(
++								"{method} /channels/10/recipients/22 HTTP/1.1\r\n"
++							)));
+ 						} else {
+ 							assert!(
+ 								headers.starts_with(&format!("{method} /channels/10 HTTP/1.1\r\n"))
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index a9edf210..a1dd5009 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -4218,6 +4218,7 @@ user-menu-contents-add-note = Přidat poznámku
+ user-menu-contents-block = Blok
+ # Context: contents
+ user-menu-contents-close-dm = Zavřít DM
++user-menu-contents-remove-from-group = Odebrat ze skupiny
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Upravit přezdívku přítele
+ # Context: contents
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 02e695e8..2cc029e9 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -4204,6 +4204,7 @@ user-menu-contents-add-note = Notiz hinzufügen
+ user-menu-contents-block = Block
+ # Context: contents
+ user-menu-contents-close-dm = DM schließen
++user-menu-contents-remove-from-group = Aus Gruppe entfernen
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Spitzname des Freundes bearbeiten
+ # Context: contents
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index dd5134c8..4a3345e2 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -4265,6 +4265,7 @@ user-menu-contents-add-note = Add Note
+ user-menu-contents-block = Block
+ # Context: contents
+ user-menu-contents-close-dm = Close DM
++user-menu-contents-remove-from-group = Remove From Group
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Edit Friend Nickname
+ # Context: contents
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index e50a36c8..972b1d48 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -4204,6 +4204,7 @@ user-menu-contents-add-note = Agregar nota
+ user-menu-contents-block = Bloquear
+ # Context: contents
+ user-menu-contents-close-dm = Cerrar DM
++user-menu-contents-remove-from-group = Eliminar del grupo
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Editar apodo de amigo
+ # Context: contents
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index c27f7ac5..ee0ff2c1 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -4204,6 +4204,7 @@ user-menu-contents-add-note = Ajouter une note
+ user-menu-contents-block = Bloc
+ # Context: contents
+ user-menu-contents-close-dm = Fermer DM
++user-menu-contents-remove-from-group = Retirer du groupe
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Modifier le pseudo d'un ami
+ # Context: contents
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 8263094f..d6c25d5d 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -4204,6 +4204,7 @@ user-menu-contents-add-note = Aggiungi nota
+ user-menu-contents-block = Bloccare
+ # Context: contents
+ user-menu-contents-close-dm = Chiudi DM
++user-menu-contents-remove-from-group = Rimuovi dal gruppo
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Modifica il soprannome dell'amico
+ # Context: contents
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 14d0fc18..15714a72 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -4089,6 +4089,7 @@ user-menu-contents-add-note = メモを追加
+ user-menu-contents-block = ブロック
+ # Context: contents
+ user-menu-contents-close-dm = DMを閉じる
++user-menu-contents-remove-from-group = グループから削除
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = フレンドのニックネームを編集する
+ # Context: contents
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index 3622b205..ce767ed3 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -4152,6 +4152,7 @@ user-menu-contents-add-note = 메모 추가
+ user-menu-contents-block = 차단
+ # Context: contents
+ user-menu-contents-close-dm = DM 닫기
++user-menu-contents-remove-from-group = 그룹에서 제거
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = 친구 별명 편집
+ # Context: contents
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index d8ee9ca8..38a71598 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -4097,6 +4097,7 @@ user-menu-contents-add-note = Dodaj notatkę
+ user-menu-contents-block = Zablokuj
+ # Context: contents
+ user-menu-contents-close-dm = Zamknij rozmowę
++user-menu-contents-remove-from-group = Usuń z grupy
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Edytuj pseudonim znajomego
+ # Context: contents
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index 248c2e14..79418a55 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -4204,6 +4204,7 @@ user-menu-contents-add-note = Adicionar nota
+ user-menu-contents-block = Bloquear
+ # Context: contents
+ user-menu-contents-close-dm = Fechar DM
++user-menu-contents-remove-from-group = Remover do grupo
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Editar apelido do amigo
+ # Context: contents
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 494b645d..36feb7ed 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -4236,6 +4236,7 @@ user-menu-contents-add-note = Добавить заметку
+ user-menu-contents-block = Заблокировать
+ # Context: contents
+ user-menu-contents-close-dm = Закрыть ЛС
++user-menu-contents-remove-from-group = Удалить из группы
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Изменить никнейм друга
+ # Context: contents
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 33f80a41..670b85b0 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -4198,6 +4198,7 @@ user-menu-contents-add-note = Not Ekle
+ user-menu-contents-block = Engellemek
+ # Context: contents
+ user-menu-contents-close-dm = DM'yi kapat
++user-menu-contents-remove-from-group = Gruptan Çıkar
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Arkadaşın Takma Adını Düzenle
+ # Context: contents
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index 5746b04e..a949a8bc 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -4263,6 +4263,7 @@ user-menu-contents-add-note = Thêm ghi chú
+ user-menu-contents-block = Chặn
+ # Context: contents
+ user-menu-contents-close-dm = Đóng tin nhắn trực tiếp
++user-menu-contents-remove-from-group = Xóa khỏi nhóm
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = Chỉnh sửa biệt danh bạn bè
+ # Context: contents
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index e7f968d5..b0bbc151 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -4227,6 +4227,7 @@ user-menu-contents-add-note = 添加备注
+ user-menu-contents-block = 屏蔽
+ # Context: contents
+ user-menu-contents-close-dm = 关闭私信
++user-menu-contents-remove-from-group = 从群组中移除
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = 编辑好友昵称
+ # Context: contents
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index 9e4b8abe..32b60e00 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -4227,6 +4227,7 @@ user-menu-contents-add-note = 新增備註
+ user-menu-contents-block = 封鎖
+ # Context: contents
+ user-menu-contents-close-dm = 關閉私訊
++user-menu-contents-remove-from-group = 從群組中移除
+ # Context: contents
+ user-menu-contents-edit-friend-nickname = 編輯朋友暱稱
+ # Context: contents
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 9011cdac..f47fd038 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -433,6 +433,9 @@ pub struct MessagingUi {
+ 	user_action: Option<user_menu::Action>,
+ 	/// A context menu role change is in flight; its failure becomes a toast.
+ 	menu_role_change: bool,
++	/// A context menu group member removal in flight, by group and request; its failure
++	/// becomes a toast.
++	menu_group_removal: Option<(Id, u64)>,
+ 	pending_mention: Option<Id>,
+ 	contact_editor: contact_editor::ContactEditor,
+ 	moderation: moderation::Moderation,
+@@ -7275,6 +7278,14 @@ impl MessagingUi {
+ 				state.close_server_admin();
+ 			}
+ 		}
++		if let Some((channel, request)) = self.menu_group_removal
++			&& let Some(success) = state.group_action_completed(channel, request)
++		{
++			self.menu_group_removal = None;
++			if !success && let Some(status) = state.group_action_status(channel) {
++				self.toasts.push(design::Level::Error, status);
++			}
++		}
+ 		if let Some(action) = self.user_action.take().or(self.timeline.user_action.take()) {
+ 			let role_change = matches!(action, user_menu::Action::SetRole { .. });
+ 			let command = match action {
+@@ -7314,6 +7325,13 @@ impl MessagingUi {
+ 			};
+ 			if let Some(command) = command {
+ 				self.menu_role_change |= role_change;
++				if let Command::GroupAction {
++					action: client_core::group_actions::Action::RemoveRecipient { channel, .. },
++					request,
++				} = &command
++				{
++					self.menu_group_removal = Some((*channel, *request));
++				}
+ 				commands.push(command);
+ 			}
+ 		}
+diff --git a/crates/ui/src/user_menu.rs b/crates/ui/src/user_menu.rs
+index f733226d..7de653fe 100644
+--- a/crates/ui/src/user_menu.rs
++++ b/crates/ui/src/user_menu.rs
+@@ -59,6 +59,11 @@ pub enum Action {
+ 		assigned: bool,
+ 	},
+ 	Shortcut(Intent),
++	/// Removes another member from the open group DM.
++	RemoveFromGroup {
++		channel: model::Id,
++		user: model::Id,
++	},
+ 	/// Opens the timeout, kick or ban confirmation for a server member.
+ 	Moderate {
+ 		guild: model::Id,
+@@ -84,6 +89,7 @@ pub(super) fn prepare(action: Action, state: &mut State) -> Option<Command> {
+ 		Action::AddFriend(user) => state.add_profile_friend(user.id),
+ 		Action::AcceptFriend(user) => state.resolve_friend_request(user, true),
+ 		Action::CloseDm(channel) => state.close_dm(channel),
++		Action::RemoveFromGroup { channel, user } => state.remove_group_recipient(channel, user),
+ 		Action::Block { user, blocked } => state.set_user_blocked(user, blocked),
+ 		Action::Ignore { user, ignored } => state.set_user_ignored(user, ignored),
+ 		Action::Mute { channel, muted } => state.set_dm_muted(channel, muted),
+@@ -457,6 +463,34 @@ pub(super) fn contents(
+ 		ui.close();
+ 	}
+ 	crate::profiles::report_button(ui, user);
++	// A member of the open group; Discord decides whether this account may remove them.
++	if let Some(group) = place
++		.channel(state)
++		.filter(|id| state.selected == Some(*id))
++		.and_then(|id| state.channel(id))
++		.filter(|group| {
++			group.guild.is_none()
++				&& group.kind == 3
++				&& group.recipients.iter().any(|member| member.id == user.id)
++		})
++		&& ui
++			.add_enabled(
++				enabled && !state.group_action_pending(),
++				egui::Button::new(
++					egui::RichText::new(crate::i18n::translate(
++						"user-menu-contents-remove-from-group",
++					))
++					.color(colors.danger),
++				),
++			)
++			.clicked()
++	{
++		*action = Some(Action::RemoveFromGroup {
++			channel: group.id,
++			user: user.id,
++		});
++		ui.close();
++	}
+ 	// The row's own server: a DM or friends row never moderates in the selected server.
+ 	if let Some(guild) = place
+ 		.channel(state)

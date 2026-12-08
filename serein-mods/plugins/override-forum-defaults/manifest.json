@@ -1,0 +1,31 @@
+{
+  "api_version": 1,
+  "id": "override-forum-defaults",
+  "name": "OverrideForumDefaults",
+  "version": "1.6.0",
+  "author": "Serein port of the Vencord plugin",
+  "license": "MIT OR Apache-2.0",
+  "source": "https://vencord.dev/plugins/OverrideForumDefaults",
+  "kind": "plugin",
+  "capabilities": [
+    "interface_tweaks",
+    "storage"
+  ],
+  "actions": [
+    {
+      "id": "activate",
+      "label": "Use my forum defaults",
+      "surface": "activation"
+    },
+    {
+      "id": "settings",
+      "label": "Settings",
+      "surface": "panel"
+    },
+    {
+      "id": "save",
+      "label": "Save",
+      "surface": "panel"
+    }
+  ]
+}

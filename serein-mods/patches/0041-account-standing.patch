@@ -1,0 +1,2030 @@
+diff --git a/apps/desktop/src/connection.rs b/apps/desktop/src/connection.rs
+index 732ea5a3..5ca16799 100644
+--- a/apps/desktop/src/connection.rs
++++ b/apps/desktop/src/connection.rs
+@@ -492,6 +492,7 @@ impl Connection {
+                 let mut gif_favorites:Option<AbortTask>=None;
+                 let mut emoji_frecency:Option<AbortTask>=None;
+                 let mut application_commands:Option<AbortTask>=None;
++                let mut safety_hub:Option<AbortTask>=None;
+                 let mut sticker_packs:Option<AbortTask>=None;
+                 let mut sticker_detail:Option<AbortTask>=None;
+                 let mut reaction_read:Option<AbortTask>=None;
+@@ -631,6 +632,19 @@ impl Connection {
+                                 })));
+                                 continue;
+                             }
++                            // Explicit read-only standing checks never overlap; the newest replaces.
++                            if matches!(command,Command::SafetyHub{..}) {
++                                drop(safety_hub.take());
++                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
++                                safety_hub=Some(AbortTask(tokio::spawn(async move {
++                                    let event=api.execute(command).await;
++                                    let failure=match &event {Event::SafetyHub{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
++                                    let error=emit(event).err().or(failure);
++                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished,api.stop_reason().unwrap_or(error));}
++                                    wake.request_repaint();
++                                })));
++                                continue;
++                            }
+                             if matches!(command,Command::StickerPacks|Command::Sticker(_)) {
+                                 let task=if matches!(command,Command::StickerPacks) {&mut sticker_packs} else {&mut sticker_detail};
+                                 drop(task.take());
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index b323eca2..bd8d58ad 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -55,6 +55,8 @@ mod registered_games;
+ mod rendering_demo;
+ #[cfg(target_os = "linux")]
+ mod round_corners;
++#[cfg(feature = "demo")]
++mod safety_hub_demo;
+ mod screen;
+ #[cfg(feature = "demo")]
+ mod server_settings_demo;
+@@ -4231,6 +4233,7 @@ impl Desktop {
+ 					request,
+ 					result: Ok(settings),
+ 				},
++				Command::SafetyHub { request } => safety_hub_demo::execute(request),
+ 				Command::ApplicationCommands {
+ 					channel,
+ 					guild,
+diff --git a/apps/desktop/src/safety_hub_demo.rs b/apps/desktop/src/safety_hub_demo.rs
+new file mode 100644
+index 00000000..bd3d8c6d
+--- /dev/null
++++ b/apps/desktop/src/safety_hub_demo.rs
+@@ -0,0 +1,25 @@
++//! Explicit offline Safety Hub fixture. Reads no saved session and contacts no service.
++use client_core::Event;
++use test_support::safety_hub::Fixture;
++
++/// The fixture selected by `SEREIN_DEMO_STANDING` or `--demo-standing=<name>`; default good.
++fn selected() -> Fixture {
++	std::env::var("SEREIN_DEMO_STANDING")
++		.ok()
++		.as_deref()
++		.and_then(Fixture::parse)
++		.or_else(|| {
++			std::env::args().find_map(|arg| {
++				arg.strip_prefix("--demo-standing=")
++					.and_then(Fixture::parse)
++			})
++		})
++		.unwrap_or(Fixture::Good)
++}
++
++pub fn execute(request: u64) -> Event {
++	Event::SafetyHub {
++		request,
++		result: Ok(selected().snapshot()),
++	}
++}
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index ed479a14..47957ed2 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -34,6 +34,7 @@ pub mod reactions;
+ pub mod read_state;
+ mod replies;
+ mod role_icons;
++pub mod safety_hub;
+ pub use replies::{HistoryNavigation, LinkResolution, ParkedReplies, Reply, ReplyDeletions};
+ pub mod channel_list;
+ pub mod group_actions;
+@@ -303,6 +304,10 @@ pub enum Command {
+ 		request: u64,
+ 		changes: Option<model::ServerProfileEdit>,
+ 	},
++	/// One explicit read-only account standing request; never polled.
++	SafetyHub {
++		request: u64,
++	},
+ 	Voice(voice::Command),
+ 	Stage(voice::StageCommand),
+ 	Members {
+@@ -657,6 +662,10 @@ pub enum Event {
+ 		request: u64,
+ 		result: Result<Box<UserProfile>, auth::Failure>,
+ 	},
++	SafetyHub {
++		request: u64,
++		result: Result<model::safety_hub::Snapshot, auth::Failure>,
++	},
+ 	Voice(voice::Event),
+ 	ChannelCreated(Channel),
+ 	ChannelRestored(Channel),
+@@ -891,6 +900,7 @@ pub struct State {
+ 	pub own_profile: profile::OwnProfile,
+ 	pub own_server_profile: profile::OwnServerProfile,
+ 	pub badge_editor: profile::BadgeEditor,
++	pub safety_hub: safety_hub::View,
+ 	pub invites: invites::Cache,
+ 	pub invite_join: invites::Join,
+ 	pub guild_creation: guild_creation::Creation,
+@@ -1146,6 +1156,7 @@ impl Default for State {
+ 			own_profile: Default::default(),
+ 			own_server_profile: Default::default(),
+ 			badge_editor: Default::default(),
++			safety_hub: Default::default(),
+ 			invites: Default::default(),
+ 			invite_join: Default::default(),
+ 			guild_creation: Default::default(),
+@@ -2403,6 +2414,10 @@ impl State {
+ 			);
+ 			return;
+ 		}
++		if let Command::SafetyHub { request } = command {
++			self.reject_safety_hub(request);
++			return;
++		}
+ 		if matches!(command, Command::GuildFolders(_)) {
+ 			self.apply_guild_folders(Err(auth::Failure::ProtocolAt(
+ 				"Server organization was not queued; try again",
+@@ -2941,6 +2956,7 @@ impl State {
+ 			self.invalidate_messaging_permissions(None);
+ 			self.interrupt_own_profile();
+ 			self.interrupt_own_server_profile();
++			self.interrupt_safety_hub();
+ 		}
+ 		if let Event::Typing(signal) = &envelope.event {
+ 			self.observe_typing_at(
+@@ -3431,6 +3447,10 @@ impl State {
+ 				self.apply_badge_settings(request, result);
+ 				Ok(())
+ 			}
++			Event::SafetyHub { request, result } => {
++				self.apply_safety_hub(request, result);
++				Ok(())
++			}
+ 
+ 			Event::GuildEmojis { guild, emojis } => {
+ 				if let Some(index) = self.guilds.iter().position(|g| g.id == guild) {
+@@ -4350,6 +4370,7 @@ impl State {
+ 				self.cancel_guild_creation();
+ 				self.read_state.cancel();
+ 				self.clear_profile();
++				self.disconnect_safety_hub();
+ 				// The voice socket is independent and a RESUME replays roster changes, so the call,
+ 				// roster and known DM calls all stay. Only a fresh READY invalidates the voice state.
+ 				self.voice.incoming = None;
+@@ -4388,6 +4409,7 @@ impl State {
+ 				self.read_state.cancel();
+ 				self.clear_profile();
+ 				self.profile_cache.clear();
++				self.disconnect_safety_hub();
+ 				self.disconnect_voice(
+ 					"Discord session or permissions changed; rejoin after refreshing",
+ 				);
+@@ -4595,6 +4617,7 @@ impl State {
+ 			self.interrupt_own_profile();
+ 			self.interrupt_own_server_profile();
+ 			self.interrupt_badge_settings();
++			self.interrupt_safety_hub();
+ 			self.local_game_activity = Default::default();
+ 			self.cancel_message_actions();
+ 			if self.folders_pending {
+@@ -4904,6 +4927,9 @@ impl Event {
+ 				Self::BadgeSettings { result, .. } => result
+ 					.as_ref()
+ 					.map_or(0, |s| (s.order.capacity() + s.hidden.capacity()) * 4),
++				Self::SafetyHub { result, .. } => result
++					.as_ref()
++					.map_or(0, model::safety_hub::Snapshot::bytes),
+ 				Self::Voice(event) => event.bytes(),
+ 				Self::Permissions(event) => event.bytes(),
+ 				Self::GuildEmojis { emojis, .. } => custom_emoji_bytes(emojis),
+diff --git a/crates/client-core/src/safety_hub.rs b/crates/client-core/src/safety_hub.rs
+new file mode 100644
+index 00000000..1703be7e
+--- /dev/null
++++ b/crates/client-core/src/safety_hub.rs
+@@ -0,0 +1,207 @@
++//! One explicitly requested, read-only account standing read. No polling and no persistence.
++use crate::{Command, State, auth};
++use model::safety_hub::Snapshot;
++
++#[derive(Default)]
++pub struct View {
++	pub snapshot: Option<Snapshot>,
++	pub loading: bool,
++	pub error: Option<&'static str>,
++	request: u64,
++	generation: u64,
++}
++
++impl State {
++	/// Starts at most one explicit Safety Hub read; opening the panel alone never requests it.
++	pub fn load_safety_hub(&mut self) -> Option<Command> {
++		if self.safety_hub.loading {
++			return None;
++		}
++		if !self.demo && (self.auth != auth::AuthState::Authenticated || !self.gateway_connected) {
++			self.safety_hub.error = Some("Reconnect to check account standing");
++			return None;
++		}
++		self.safety_hub.request = self.safety_hub.request.wrapping_add(1);
++		self.safety_hub.generation = self.generation;
++		self.safety_hub.loading = true;
++		self.safety_hub.error = None;
++		Some(Command::SafetyHub {
++			request: self.safety_hub.request,
++		})
++	}
++	fn pending(&self, request: u64) -> bool {
++		self.safety_hub.request == request
++			&& self.safety_hub.generation == self.generation
++			&& self.safety_hub.loading
++	}
++	pub(crate) fn reject_safety_hub(&mut self, request: u64) {
++		if self.pending(request) {
++			self.safety_hub.loading = false;
++			self.safety_hub.error = Some("Account standing request was not queued; try again");
++		}
++	}
++	pub(crate) fn apply_safety_hub(
++		&mut self,
++		request: u64,
++		result: Result<Snapshot, auth::Failure>,
++	) {
++		if !self.pending(request) {
++			return;
++		}
++		self.safety_hub.loading = false;
++		match result {
++			Ok(snapshot) if snapshot.valid() => {
++				self.safety_hub.snapshot = Some(snapshot);
++				self.safety_hub.error = None;
++			}
++			Ok(_) => {
++				// A malformed or oversized response is unavailable, never All Good.
++				self.safety_hub.snapshot = None;
++				self.safety_hub.error = Some("Safety Hub response was invalid or too large");
++			}
++			Err(failure) => {
++				self.safety_hub.snapshot = None;
++				self.safety_hub.error = Some(failure.label());
++				if failure.ends_session() && failure != auth::Failure::Capacity {
++					self.fail(failure);
++				}
++			}
++		}
++	}
++	/// A lost session clears the service answer and rejects any in-flight generation.
++	pub(crate) fn disconnect_safety_hub(&mut self) {
++		self.safety_hub = View {
++			request: self.safety_hub.request.wrapping_add(1),
++			error: Some("Reconnect to check account standing"),
++			..Default::default()
++		};
++	}
++	pub(crate) fn interrupt_safety_hub(&mut self) {
++		if self.safety_hub.loading || self.safety_hub.snapshot.is_some() {
++			self.safety_hub.error =
++				Some("Account standing was interrupted; reconnect and check again");
++		}
++		self.safety_hub = View {
++			request: self.safety_hub.request.wrapping_add(1),
++			error: self.safety_hub.error,
++			..Default::default()
++		};
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::{Envelope, Event, auth::Failure};
++	use model::safety_hub::{AccountStanding, Snapshot};
++
++	fn state() -> State {
++		State {
++			auth: auth::AuthState::Authenticated,
++			gateway_connected: true,
++			demo: false,
++			..Default::default()
++		}
++	}
++	fn apply(state: &mut State, event: Event) {
++		let generation = state.generation;
++		state.apply(Envelope { generation, event });
++	}
++
++	#[test]
++	fn loading_is_explicit_single_flight_and_rejects_stale_requests() {
++		let mut state = state();
++		assert!(state.safety_hub.snapshot.is_none());
++		let Some(Command::SafetyHub { request }) = state.load_safety_hub() else {
++			panic!("explicit request")
++		};
++		assert!(state.safety_hub.loading);
++		assert!(state.load_safety_hub().is_none(), "one in flight only");
++
++		state.apply_safety_hub(
++			request,
++			Ok(Snapshot {
++				standing: Some(AccountStanding::AllGood),
++				..Default::default()
++			}),
++		);
++		assert_eq!(
++			state.safety_hub.snapshot.as_ref().unwrap().standing,
++			Some(AccountStanding::AllGood)
++		);
++
++		let Some(Command::SafetyHub { request: stale }) = state.load_safety_hub() else {
++			panic!("second explicit request")
++		};
++		assert_ne!(stale, request);
++		state.apply_safety_hub(
++			request,
++			Ok(Snapshot {
++				standing: Some(AccountStanding::Suspended),
++				..Default::default()
++			}),
++		);
++		assert!(
++			state.safety_hub.loading,
++			"an older request cannot settle the new one"
++		);
++		assert_eq!(
++			state.safety_hub.snapshot.as_ref().unwrap().standing,
++			Some(AccountStanding::AllGood)
++		);
++	}
++
++	#[test]
++	fn failure_missing_standing_and_disconnect_are_unavailable_not_all_good() {
++		let mut state = state();
++		let Some(Command::SafetyHub { request }) = state.load_safety_hub() else {
++			panic!("explicit request")
++		};
++		apply(
++			&mut state,
++			Event::SafetyHub {
++				request,
++				result: Err(Failure::Network),
++			},
++		);
++		assert!(state.safety_hub.snapshot.is_none());
++		assert!(state.safety_hub.error.is_some());
++
++		let Some(Command::SafetyHub { request }) = state.load_safety_hub() else {
++			panic!("retry")
++		};
++		state.apply_safety_hub(request, Ok(Snapshot::default()));
++		assert!(state.safety_hub.snapshot.is_some());
++		assert_eq!(state.safety_hub.snapshot.as_ref().unwrap().standing, None);
++
++		apply(&mut state, Event::Disconnected);
++		assert!(state.safety_hub.snapshot.is_none());
++		assert!(!state.safety_hub.loading);
++
++		state.safety_hub.snapshot = Some(Snapshot {
++			standing: Some(AccountStanding::AllGood),
++			..Default::default()
++		});
++		state.logout();
++		assert!(state.safety_hub.snapshot.is_none());
++		assert!(!state.safety_hub.loading);
++	}
++
++	#[test]
++	fn a_generation_change_rejects_the_in_flight_answer() {
++		let mut state = state();
++		let Some(Command::SafetyHub { request }) = state.load_safety_hub() else {
++			panic!("explicit request")
++		};
++		let old_generation = state.generation;
++		state.generation = old_generation.wrapping_add(1);
++		state.apply_safety_hub(
++			request,
++			Ok(Snapshot {
++				standing: Some(AccountStanding::AllGood),
++				..Default::default()
++			}),
++		);
++		assert!(state.safety_hub.snapshot.is_none());
++	}
++}
+diff --git a/crates/discord-api/src/lib.rs b/crates/discord-api/src/lib.rs
+index 033992a4..c24679c8 100644
+--- a/crates/discord-api/src/lib.rs
++++ b/crates/discord-api/src/lib.rs
+@@ -25,6 +25,7 @@ mod restrictions;
+ #[cfg(debug_assertions)]
+ pub use profile_edit::debug_profile_board_request_check;
+ pub mod rpc;
++mod safety_hub;
+ mod server_actions;
+ mod server_admin;
+ mod server_audit_log;
+@@ -308,6 +309,9 @@ struct Extras<'a> {
+ 	prepare: Option<&'a mut (dyn FnMut() -> Result<serde_json::Value, Failure> + Send)>,
+ 	/// A rejected token returns `Expired` without ending the session; the Gateway decides.
+ 	advisory: bool,
++	/// Reads that must reach the service at most once, so a short rate-limit wait is reported
++	/// instead of resending.
++	single_attempt: bool,
+ }
+ 
+ enum RequestContent {
+@@ -681,6 +685,26 @@ impl DiscordApi {
+ 		)
+ 		.await
+ 	}
++	/// One read that reaches the service at most once. A rate-limit answer is reported instead
++	/// of resent, for actions the owner asked for exactly once.
++	async fn request_once(
++		&self,
++		method: Method,
++		path: &str,
++		max_bytes: usize,
++	) -> Result<Vec<u8>, Failure> {
++		self.request_with_content(
++			method,
++			path,
++			None,
++			max_bytes,
++			Extras {
++				single_attempt: true,
++				..Extras::default()
++			},
++		)
++		.await
++	}
+ 	async fn request_multipart_limited(
+ 		&self,
+ 		path: &str,
+@@ -715,6 +739,9 @@ impl DiscordApi {
+ 			Extras {
+ 				retry,
+ 				challenge,
++				context: None,
++				prepare: None,
++				single_attempt: false,
+ 				..Extras::default()
+ 			},
+ 		)
+@@ -739,6 +766,8 @@ impl DiscordApi {
+ 					retry,
+ 					challenge,
+ 					context: Some(context),
++					prepare: None,
++					single_attempt: false,
+ 					..Extras::default()
+ 				},
+ 			)
+@@ -763,6 +792,7 @@ impl DiscordApi {
+ 			context,
+ 			mut prepare,
+ 			advisory,
++			single_attempt,
+ 		} = extras;
+ 		// Only typed adapter methods construct paths. Never accept a URL or route from UI/content.
+ 		if !path.starts_with('/')
+@@ -792,8 +822,11 @@ impl DiscordApi {
+ 		};
+ 		// Four permits bound concurrent REST work. A slow profile body must not hold the
+ 		// cooldown mutex and delay a message write; only service rate admission is shared.
+-		let idempotent =
+-			method == Method::GET && body.is_none() && prepare.is_none() && !speculative;
++		let idempotent = method == Method::GET
++			&& body.is_none()
++			&& prepare.is_none()
++			&& !speculative
++			&& !single_attempt;
+ 		let mut body = body;
+ 		let mut rate_limits = 0u8;
+ 		loop {
+@@ -1990,6 +2023,10 @@ impl DiscordApi {
+ 				request,
+ 				result: self.save_badge_settings(settings).await,
+ 			},
++			Command::SafetyHub { request } => Event::SafetyHub {
++				request,
++				result: self.safety_hub().await,
++			},
+ 			Command::StreamPreview {
+ 				guild,
+ 				channel,
+diff --git a/crates/discord-api/src/safety_hub.rs b/crates/discord-api/src/safety_hub.rs
+new file mode 100644
+index 00000000..a56da66b
+--- /dev/null
++++ b/crates/discord-api/src/safety_hub.rs
+@@ -0,0 +1,133 @@
++//! One explicit read-only Safety Hub request for the signed-in account. The request carries
++//! only the normal session token; response bodies are never logged.
++use crate::{DiscordApi, Failure};
++use discord_protocol::safety_hub;
++use model::safety_hub::Snapshot;
++use wreq::Method;
++
++impl DiscordApi {
++	pub(super) async fn safety_hub(&self) -> Result<Snapshot, Failure> {
++		let bytes = self
++			.request_once(Method::GET, "/safety-hub/@me", safety_hub::MAX_WIRE)
++			.await?;
++		let snapshot = safety_hub::decode_hub(&bytes).map_err(|_| Failure::Protocol)?;
++		if snapshot.valid() {
++			Ok(snapshot)
++		} else {
++			Err(Failure::Capacity)
++		}
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::SessionSecret;
++	use std::{sync::Arc, time::Duration};
++	use tokio::{
++		io::{AsyncReadExt, AsyncWriteExt},
++		net::TcpListener,
++	};
++
++	#[tokio::test]
++	async fn safety_hub_http_is_a_normal_get_with_bounded_parse() {
++		tokio::time::timeout(Duration::from_secs(10), async {
++			let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++			let mut api = DiscordApi::new(Arc::new(
++				SessionSecret::from_owner_input("SYNTHETIC_SAFETY_TOKEN".into()).unwrap(),
++			))
++			.unwrap();
++			api.base = format!("http://{}", listener.local_addr().unwrap());
++			let body = serde_json::json!({
++				"account_standing": {"state": 200},
++				"classifications": [{
++					"id": "1411751868690075770",
++					"description": "Synthetic limit",
++					"flagged_content": [{"content": "must not be retained"}]
++				}]
++			})
++			.to_string();
++			let server = tokio::spawn(async move {
++				let (mut stream, _) = listener.accept().await.unwrap();
++				let mut bytes = Vec::new();
++				let header_end = loop {
++					let mut chunk = [0; 4096];
++					let n = stream.read(&mut chunk).await.unwrap();
++					assert!(n > 0);
++					bytes.extend_from_slice(&chunk[..n]);
++					assert!(bytes.len() <= 16384);
++					if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
++						break end + 4;
++					}
++				};
++				let headers = std::str::from_utf8(&bytes[..header_end]).unwrap();
++				assert!(headers.starts_with("GET /safety-hub/@me HTTP/1.1\r\n"));
++				assert!(headers.lines().any(|line| {
++					line.split_once(':')
++						.is_some_and(|(name, _)| name.eq_ignore_ascii_case("authorization"))
++				}));
++				stream
++					.write_all(
++						format!(
++							"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++							body.len()
++						)
++						.as_bytes(),
++					)
++					.await
++					.unwrap();
++			});
++			let snapshot = api.safety_hub().await.unwrap();
++			assert_eq!(
++				snapshot.standing,
++				Some(model::safety_hub::AccountStanding::Limited)
++			);
++			assert_eq!(snapshot.classifications.len(), 1);
++			assert!(!format!("{snapshot:?}").contains("must not be retained"));
++			server.await.unwrap();
++		})
++		.await
++		.unwrap();
++	}
++
++	#[tokio::test]
++	async fn a_short_rate_limit_is_reported_without_a_second_request() {
++		tokio::time::timeout(Duration::from_secs(10), async {
++			let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++			let mut api = DiscordApi::new(Arc::new(
++				SessionSecret::from_owner_input("SYNTHETIC_SAFETY_TOKEN".into()).unwrap(),
++			))
++			.unwrap();
++			api.base = format!("http://{}", listener.local_addr().unwrap());
++			let server = tokio::spawn(async move {
++				let (mut stream, _) = listener.accept().await.unwrap();
++				let mut bytes = Vec::new();
++				while !bytes.windows(4).any(|part| part == b"\r\n\r\n") {
++					let mut chunk = [0; 4096];
++					let n = stream.read(&mut chunk).await.unwrap();
++					assert!(n > 0, "the client stopped after one request");
++					bytes.extend_from_slice(&chunk[..n]);
++				}
++				let body = r#"{"retry_after":0.1,"global":false,"message":"slow down"}"#;
++				stream
++					.write_all(
++						format!(
++							"HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++							body.len()
++						)
++						.as_bytes(),
++					)
++					.await
++					.unwrap();
++				// A retry would arrive here; the test then fails on the second read above.
++				let mut extra = [0; 1];
++				assert_eq!(stream.read(&mut extra).await.unwrap(), 0);
++			});
++			// One click reaches the service once, even though the wait is short enough to resend.
++			assert_eq!(api.safety_hub().await, Err(Failure::RateLimited));
++			server.await.unwrap();
++		})
++		.await
++		.unwrap();
++	}
++}
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index a0e8df54..2e8161f2 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -31,6 +31,7 @@ pub mod ready;
+ pub mod relationships;
+ mod role_icons;
+ pub mod rpc;
++pub mod safety_hub;
+ pub mod search;
+ pub mod server_admin;
+ pub mod server_audit_log;
+diff --git a/crates/discord-protocol/src/safety_hub.rs b/crates/discord-protocol/src/safety_hub.rs
+new file mode 100644
+index 00000000..ba260bf2
+--- /dev/null
++++ b/crates/discord-protocol/src/safety_hub.rs
+@@ -0,0 +1,374 @@
++//! Read-only Safety Hub (`GET /safety-hub/@me`) decoding, as documented by Userdoccers and
++//! observed in the normal official client. Unofficial and unverified; see
++//! `docs/discord-compatibility.md`. Flagged message bodies and attachments are not parsed or
++//! retained, and `guild_classifications` are outside this account-scoped read.
++use crate::{DecodeError, collectibles::Lenient};
++use model::{
++	Id,
++	safety_hub::{
++		AccountStanding, Action, AppealEligibility, AppealStatus, Classification,
++		MAX_ACTION_DESCRIPTIONS, MAX_ACTIONS, MAX_APPEAL_ELIGIBILITY, MAX_CLASSIFICATIONS,
++		MAX_LINK, MAX_TEXT, Snapshot,
++	},
++};
++use serde::Deserialize;
++
++pub const MAX_WIRE: usize = 128 * 1024;
++/// Wire rows read before the retained window is chosen.
++const MAX_WIRE_CLASSIFICATIONS: usize = 64;
++const MAX_WIRE_ACTIONS: usize = 32;
++const MAX_WIRE_DESCRIPTIONS: usize = 16;
++const MAX_WIRE_ELIGIBILITY: usize = 16;
++
++#[derive(Deserialize)]
++struct HubDto {
++	#[serde(default)]
++	account_standing: Option<Lenient<StandingDto>>,
++	#[serde(default)]
++	classifications: Vec<Lenient<ClassificationDto>>,
++	#[serde(default)]
++	is_appeal_eligible: bool,
++	#[serde(default)]
++	is_dsa_eligible: bool,
++	#[serde(default)]
++	appeal_eligibility: Vec<Lenient<u32>>,
++}
++#[derive(Deserialize)]
++struct StandingDto {
++	state: u32,
++}
++#[derive(Deserialize)]
++struct ClassificationDto {
++	id: Id,
++	#[serde(default)]
++	classification_type: u32,
++	#[serde(default)]
++	description: Option<Lenient<String>>,
++	#[serde(default)]
++	explainer_link: Option<Lenient<String>>,
++	#[serde(default)]
++	actions: Vec<Lenient<ActionDto>>,
++	#[serde(default)]
++	max_expiration_time: Option<Lenient<Instant>>,
++	#[serde(default)]
++	appeal_status: Option<Lenient<AppealDto>>,
++	// `flagged_content` is intentionally absent: bodies and attachments never enter memory.
++}
++#[derive(Deserialize)]
++struct ActionDto {
++	id: Id,
++	#[serde(default)]
++	action_type: u32,
++	#[serde(default)]
++	descriptions: Vec<Lenient<String>>,
++}
++#[derive(Deserialize)]
++struct AppealDto {
++	status: u32,
++}
++/// ISO-8601 text or a Unix timestamp in seconds or milliseconds.
++#[derive(Deserialize)]
++#[serde(untagged)]
++enum Instant {
++	Text(String),
++	Number(f64),
++}
++impl Instant {
++	fn seconds(value: Lenient<Self>) -> Option<i64> {
++		match value {
++			Lenient::Value(Self::Text(text)) if text.len() <= 64 => {
++				time::OffsetDateTime::parse(&text, &time::format_description::well_known::Rfc3339)
++					.ok()
++					.map(|at| at.unix_timestamp())
++			}
++			Lenient::Value(Self::Number(value)) if value.is_finite() && value > 0.0 => {
++				Some(if value > 1e11 { value / 1000.0 } else { value } as i64)
++			}
++			_ => None,
++		}
++	}
++}
++
++fn values<T>(list: Vec<Lenient<T>>) -> impl Iterator<Item = T> {
++	list.into_iter().filter_map(|item| match item {
++		Lenient::Value(value) => Some(value),
++		Lenient::Invalid(_) => None,
++	})
++}
++fn text(value: Option<Lenient<String>>) -> String {
++	match value {
++		Some(Lenient::Value(value)) => value
++			.chars()
++			.filter(|c| !c.is_control())
++			.take(MAX_TEXT)
++			.collect(),
++		_ => String::new(),
++	}
++}
++fn link(value: Option<Lenient<String>>) -> Option<String> {
++	let Lenient::Value(value) = value? else {
++		return None;
++	};
++	if value.len() > MAX_LINK || value.chars().any(char::is_control) {
++		return None;
++	}
++	let url = url::Url::parse(&value).ok()?;
++	// The normalized form is what the panel shows and what `valid()` re-checks, so an
++	// encoded expansion drops the link instead of the whole classification.
++	let normalized = url.to_string();
++	(url.scheme() == "https"
++		&& url.host_str().is_some()
++		&& url.username().is_empty()
++		&& url.password().is_none()
++		&& normalized.len() <= MAX_LINK)
++		.then_some(normalized)
++}
++fn action(dto: ActionDto) -> Option<Action> {
++	let mut descriptions = Vec::with_capacity(MAX_ACTION_DESCRIPTIONS);
++	for value in values(dto.descriptions).take(MAX_WIRE_DESCRIPTIONS) {
++		descriptions.push(
++			value
++				.chars()
++				.filter(|c| !c.is_control())
++				.take(MAX_TEXT)
++				.collect::<String>(),
++		);
++		if descriptions.len() == MAX_ACTION_DESCRIPTIONS {
++			break;
++		}
++	}
++	let action = Action {
++		id: dto.id,
++		action_type: dto.action_type,
++		descriptions,
++	};
++	action.valid().then_some(action)
++}
++fn classification(dto: ClassificationDto) -> Option<Classification> {
++	let mut actions = Vec::with_capacity(MAX_ACTIONS);
++	for item in values(dto.actions).take(MAX_WIRE_ACTIONS) {
++		if let Some(action) = action(item) {
++			actions.push(action);
++			if actions.len() == MAX_ACTIONS {
++				break;
++			}
++		}
++	}
++	let value = Classification {
++		id: dto.id,
++		classification_type: dto.classification_type,
++		description: text(dto.description),
++		explainer_link: link(dto.explainer_link),
++		actions,
++		max_expiration_time: dto.max_expiration_time.and_then(Instant::seconds),
++		appeal_status: match dto.appeal_status {
++			Some(Lenient::Value(AppealDto { status })) => AppealStatus::parse(status),
++			_ => None,
++		},
++	};
++	value.valid().then_some(value)
++}
++
++/// Bounded decode. A malformed row is dropped; a malformed or unknown standing becomes
++/// unavailable rather than `AllGood`.
++pub fn decode_hub(bytes: &[u8]) -> Result<Snapshot, DecodeError> {
++	if bytes.len() > MAX_WIRE {
++		return Err(DecodeError);
++	}
++	let dto: HubDto = crate::decode(bytes)?;
++	let standing = match dto.account_standing {
++		Some(Lenient::Value(StandingDto { state })) => AccountStanding::parse(state),
++		_ => None,
++	};
++	let mut classifications = Vec::with_capacity(MAX_CLASSIFICATIONS);
++	for item in dto
++		.classifications
++		.into_iter()
++		.take(MAX_WIRE_CLASSIFICATIONS)
++	{
++		let Lenient::Value(value) = item else {
++			continue;
++		};
++		let Some(value) = classification(value) else {
++			continue;
++		};
++		classifications.push(value);
++		if classifications.len() == MAX_CLASSIFICATIONS {
++			break;
++		}
++	}
++	let mut appeal_eligibility = Vec::with_capacity(MAX_APPEAL_ELIGIBILITY);
++	for value in values(dto.appeal_eligibility).take(MAX_WIRE_ELIGIBILITY) {
++		let Some(value) = AppealEligibility::parse(value) else {
++			continue;
++		};
++		if appeal_eligibility.len() < MAX_APPEAL_ELIGIBILITY && !appeal_eligibility.contains(&value)
++		{
++			appeal_eligibility.push(value);
++		}
++	}
++	let snapshot = Snapshot {
++		standing,
++		classifications,
++		is_appeal_eligible: dto.is_appeal_eligible,
++		is_dsa_eligible: dto.is_dsa_eligible,
++		appeal_eligibility,
++	};
++	if snapshot.valid() {
++		Ok(snapshot)
++	} else {
++		Err(DecodeError)
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn standing_is_typed_and_unknown_or_missing_is_unavailable() {
++		for (state, expected) in [
++			(100, Some(AccountStanding::AllGood)),
++			(200, Some(AccountStanding::Limited)),
++			(300, Some(AccountStanding::VeryLimited)),
++			(400, Some(AccountStanding::AtRisk)),
++			(500, Some(AccountStanding::Suspended)),
++			(999, None),
++		] {
++			let bytes = format!(r#"{{"account_standing":{{"state":{state}}}}}"#).into_bytes();
++			assert_eq!(decode_hub(&bytes).unwrap().standing, expected);
++		}
++		assert_eq!(
++			decode_hub(br#"{"classifications":[]}"#).unwrap().standing,
++			None
++		);
++		assert_eq!(
++			decode_hub(br#"{"account_standing":{"state":"100"}}"#)
++				.unwrap()
++				.standing,
++			None
++		);
++	}
++
++	#[test]
++	fn sparse_fields_are_bounded_and_flagged_content_is_never_retained() {
++		let mut flagged = String::new();
++		for _ in 0..4096 {
++			flagged.push_str("private flagged message body ");
++		}
++		let body = serde_json::json!({
++			"account_standing": {"state": 500},
++			"is_appeal_eligible": true,
++			"is_dsa_eligible": false,
++			"appeal_eligibility": [1, 2, 2, 3, 4],
++			"username": "ignored",
++			"guild_classifications": [{"id": "999", "classification_type": 3030}],
++			"classifications": [{
++				"id": "123456789012345678",
++				"classification_type": 3030,
++				"description": "Synthetic violation",
++				"explainer_link": "https://support.discord.com/hc/articles/1",
++				"max_expiration_time": "2026-01-02T03:04:05+00:00",
++				"appeal_status": {"status": 1},
++				"flagged_content": [{
++					"type": "message",
++					"id": "42",
++					"content": flagged,
++					"attachments": [{"url": "https://cdn.discordapp.com/private.png"}]
++				}],
++				"actions": [{
++					"id": "98",
++					"action_type": 4,
++					"descriptions": ["Warning"]
++				}]
++			}]
++		})
++		.to_string();
++		let snapshot = decode_hub(body.as_bytes()).unwrap();
++		assert_eq!(snapshot.standing, Some(AccountStanding::Suspended));
++		assert!(snapshot.is_appeal_eligible);
++		assert_eq!(
++			snapshot.appeal_eligibility,
++			[
++				AppealEligibility::Dsa,
++				AppealEligibility::InApp,
++				AppealEligibility::AgeVerification
++			]
++		);
++		assert_eq!(snapshot.classifications.len(), 1);
++		let classification = &snapshot.classifications[0];
++		assert_eq!(classification.id, Id(123456789012345678));
++		assert_eq!(
++			classification.appeal_status,
++			Some(AppealStatus::ReviewPending)
++		);
++		assert!(classification.max_expiration_time.is_some());
++		assert_eq!(classification.actions[0].descriptions, ["Warning"]);
++		assert!(!format!("{snapshot:?}").contains("private flagged message body"));
++		assert!(snapshot.bytes() < model::safety_hub::MAX_BYTES);
++	}
++
++	#[test]
++	fn invalid_links_and_rows_are_dropped_without_rejecting_the_response() {
++		let body = serde_json::json!({
++			"account_standing": {"state": 200},
++			"classifications": [
++				{"id": "0", "description": "zero id"},
++				{"id": "7", "description": "http link", "explainer_link": "http://example.com/why"},
++				{"id": "8", "description": "userinfo", "explainer_link": "https://user:pass@example.com/why"},
++				{"id": "9", "description": "normal", "explainer_link": "https://example.com/why"},
++				{"id": "10", "description": "bad action", "actions": [{"id": "0"}]}
++			]
++		})
++		.to_string();
++		let snapshot = decode_hub(body.as_bytes()).unwrap();
++		let ids: Vec<_> = snapshot.classifications.iter().map(|c| c.id.0).collect();
++		assert_eq!(ids, [7, 8, 9, 10]);
++		assert!(snapshot.classifications[0].explainer_link.is_none());
++		assert!(snapshot.classifications[1].explainer_link.is_none());
++		assert_eq!(
++			snapshot.classifications[2].explainer_link.as_deref(),
++			Some("https://example.com/why")
++		);
++		assert!(snapshot.classifications[3].actions.is_empty());
++	}
++
++	/// A link whose percent-encoded form exceeds `MAX_LINK` must drop only the link, so the
++	/// classification stays available instead of being rejected by `valid()`.
++	#[test]
++	fn an_expanded_normalized_link_drops_the_link_and_keeps_the_row() {
++		// 400 `é` characters: 800 raw bytes pass the input cap, but the normalized form is
++		// 2400 bytes, which must not reject the row.
++		let expanded = "é".repeat(400);
++		let body = serde_json::json!({
++			"account_standing": {"state": 100},
++			"classifications": [{
++				"id": "11",
++				"description": "encoded",
++				"explainer_link": format!("https://example.com/{expanded}"),
++			}]
++		})
++		.to_string();
++		assert!(body.len() <= MAX_WIRE);
++		let snapshot = decode_hub(body.as_bytes()).unwrap();
++		assert_eq!(snapshot.classifications.len(), 1, "the row survives");
++		assert!(snapshot.classifications[0].explainer_link.is_none());
++		assert!(snapshot.valid());
++	}
++
++	#[test]
++	fn oversized_or_malformed_payloads_fail_closed() {
++		assert!(decode_hub(&vec![b' '; MAX_WIRE + 1]).is_err());
++		assert!(decode_hub(b"{").is_err());
++		let huge = serde_json::json!({
++			"account_standing": {"state": 100},
++			"classifications": (0..MAX_CLASSIFICATIONS + 10)
++				.map(|i| serde_json::json!({"id": (i + 1).to_string(), "description": "x".repeat(MAX_TEXT + 20)}))
++				.collect::<Vec<_>>()
++		})
++		.to_string();
++		let snapshot = decode_hub(huge.as_bytes()).unwrap();
++		assert!(snapshot.classifications.len() <= MAX_CLASSIFICATIONS);
++		assert!(snapshot.valid());
++	}
++}
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 7f1b7147..91188847 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -5,6 +5,7 @@ mod image_sharing;
+ pub mod polls;
+ pub mod public_upload;
+ pub mod registered_games;
++pub mod safety_hub;
+ pub use image_sharing::ImageShare;
+ pub mod archives;
+ mod channel_preferences;
+diff --git a/crates/model/src/safety_hub.rs b/crates/model/src/safety_hub.rs
+new file mode 100644
+index 00000000..52cb1f23
+--- /dev/null
++++ b/crates/model/src/safety_hub.rs
+@@ -0,0 +1,166 @@
++//! Read-only account standing from Discord's Safety Hub. Unofficial normal-client behavior;
++//! see `docs/discord-compatibility.md`. Never persisted and never inferred from flags, DMs or
++//! profile data. Flagged message bodies and attachments are deliberately not retained.
++use crate::Id;
++
++/// Retained classifications. Extra wire rows are dropped before they enter memory.
++pub const MAX_CLASSIFICATIONS: usize = 16;
++pub const MAX_ACTIONS: usize = 8;
++pub const MAX_ACTION_DESCRIPTIONS: usize = 4;
++pub const MAX_APPEAL_ELIGIBILITY: usize = 3;
++pub const MAX_TEXT: usize = 512;
++pub const MAX_LINK: usize = 2048;
++/// Memory retained beside one explicit Safety Hub read.
++pub const MAX_BYTES: usize = 32 * 1024;
++
++/// Documented `account_standing.state` values. Unknown or missing values stay unavailable.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AccountStanding {
++	AllGood,
++	Limited,
++	VeryLimited,
++	AtRisk,
++	Suspended,
++}
++impl AccountStanding {
++	/// Only the documented states are typed; never default an unknown value to `AllGood`.
++	pub fn parse(value: u32) -> Option<Self> {
++		Some(match value {
++			100 => Self::AllGood,
++			200 => Self::Limited,
++			300 => Self::VeryLimited,
++			400 => Self::AtRisk,
++			500 => Self::Suspended,
++			_ => return None,
++		})
++	}
++}
++
++/// Documented `appeal_eligibility` values; unknown values are dropped.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AppealEligibility {
++	Dsa,
++	InApp,
++	AgeVerification,
++}
++impl AppealEligibility {
++	pub fn parse(value: u32) -> Option<Self> {
++		Some(match value {
++			1 => Self::Dsa,
++			2 => Self::InApp,
++			3 => Self::AgeVerification,
++			_ => return None,
++		})
++	}
++}
++
++/// Documented classification appeal status; an unknown status is unavailable.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AppealStatus {
++	ReviewPending,
++	Upheld,
++	Invalidated,
++}
++impl AppealStatus {
++	pub fn parse(value: u32) -> Option<Self> {
++		Some(match value {
++			1 => Self::ReviewPending,
++			2 => Self::Upheld,
++			3 => Self::Invalidated,
++			_ => return None,
++		})
++	}
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Action {
++	pub id: Id,
++	/// Raw documented action type; unknown values display their descriptions or a generic label.
++	pub action_type: u32,
++	pub descriptions: Vec<String>,
++}
++impl Action {
++	pub fn valid(&self) -> bool {
++		self.id.0 != 0
++			&& self.descriptions.len() <= MAX_ACTION_DESCRIPTIONS
++			&& self.descriptions.capacity() <= MAX_ACTION_DESCRIPTIONS
++			&& self
++				.descriptions
++				.iter()
++				.all(|text| text.chars().count() <= MAX_TEXT)
++	}
++	fn heap_bytes(&self) -> usize {
++		self.descriptions
++			.iter()
++			.map(|text| text.capacity())
++			.sum::<usize>()
++			+ self.descriptions.capacity() * std::mem::size_of::<String>()
++	}
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Classification {
++	pub id: Id,
++	/// Raw documented classification type; shown generically when unknown.
++	pub classification_type: u32,
++	pub description: String,
++	pub explainer_link: Option<String>,
++	pub actions: Vec<Action>,
++	/// Unix seconds when the classification expires, when the service supplied a valid time.
++	pub max_expiration_time: Option<i64>,
++	pub appeal_status: Option<AppealStatus>,
++}
++impl Classification {
++	pub fn valid(&self) -> bool {
++		self.id.0 != 0
++			&& self.description.chars().count() <= MAX_TEXT
++			&& self
++				.explainer_link
++				.as_ref()
++				.is_none_or(|link| link.len() <= MAX_LINK)
++			&& self.actions.len() <= MAX_ACTIONS
++			&& self.actions.capacity() <= MAX_ACTIONS
++			&& self.actions.iter().all(Action::valid)
++	}
++	fn heap_bytes(&self) -> usize {
++		self.description.capacity()
++			+ self.explainer_link.as_ref().map_or(0, String::capacity)
++			+ self.actions.capacity() * std::mem::size_of::<Action>()
++			+ self.actions.iter().map(Action::heap_bytes).sum::<usize>()
++	}
++}
++
++/// The explicitly requested account Safety Hub. Unknown standing is `None`, never `AllGood`.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Snapshot {
++	pub standing: Option<AccountStanding>,
++	pub classifications: Vec<Classification>,
++	pub is_appeal_eligible: bool,
++	pub is_dsa_eligible: bool,
++	pub appeal_eligibility: Vec<AppealEligibility>,
++}
++impl Snapshot {
++	pub fn valid(&self) -> bool {
++		self.classifications.len() <= MAX_CLASSIFICATIONS
++			&& self.classifications.capacity() <= MAX_CLASSIFICATIONS
++			&& self.classifications.iter().all(Classification::valid)
++			&& self.appeal_eligibility.len() <= MAX_APPEAL_ELIGIBILITY
++			&& self.appeal_eligibility.capacity() <= MAX_APPEAL_ELIGIBILITY
++			&& self
++				.appeal_eligibility
++				.iter()
++				.enumerate()
++				.all(|(index, value)| !self.appeal_eligibility[..index].contains(value))
++			&& self.bytes() <= MAX_BYTES
++	}
++	pub fn bytes(&self) -> usize {
++		std::mem::size_of::<Self>()
++			+ self.classifications.capacity() * std::mem::size_of::<Classification>()
++			+ self
++				.classifications
++				.iter()
++				.map(Classification::heap_bytes)
++				.sum::<usize>()
++			+ self.appeal_eligibility.capacity() * std::mem::size_of::<AppealEligibility>()
++	}
++}
+diff --git a/crates/test-support/src/lib.rs b/crates/test-support/src/lib.rs
+index a0ed7fef..c6297107 100644
+--- a/crates/test-support/src/lib.rs
++++ b/crates/test-support/src/lib.rs
+@@ -3,6 +3,7 @@ use client_core::{Envelope, Event, State};
+ use model::*;
+ mod message_links;
+ pub use message_links::{load_message_link_page, message_links_demo_state};
++pub mod safety_hub;
+ /// Synthetic Tenor-shaped results. Previews under `/synthetic/` are painted locally; no request.
+ pub fn gif_page(query: Option<&str>) -> model::GifPage {
+ 	const TITLES: [&str; 12] = [
+diff --git a/crates/test-support/src/safety_hub.rs b/crates/test-support/src/safety_hub.rs
+new file mode 100644
+index 00000000..cc555d41
+--- /dev/null
++++ b/crates/test-support/src/safety_hub.rs
+@@ -0,0 +1,98 @@
++//! Handcrafted Safety Hub fixtures for the offline preview and focused UI/reducer tests.
++//! No network import; never evidence of live compatibility.
++use model::{
++	Id,
++	safety_hub::{
++		AccountStanding, Action, AppealEligibility, AppealStatus, Classification, Snapshot,
++	},
++};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Fixture {
++	Good,
++	Limited,
++	Unavailable,
++	Violation,
++}
++impl Fixture {
++	pub const ALL: [Self; 4] = [
++		Self::Good,
++		Self::Limited,
++		Self::Unavailable,
++		Self::Violation,
++	];
++
++	pub fn parse(value: &str) -> Option<Self> {
++		Some(match value.trim().to_ascii_lowercase().as_str() {
++			"good" | "all-good" | "all_good" => Self::Good,
++			"limited" => Self::Limited,
++			"unavailable" => Self::Unavailable,
++			"violation" | "with-violation" | "with_violation" => Self::Violation,
++			_ => return None,
++		})
++	}
++
++	pub fn snapshot(self) -> Snapshot {
++		match self {
++			Self::Good => Snapshot {
++				standing: Some(AccountStanding::AllGood),
++				..Default::default()
++			},
++			Self::Limited => Snapshot {
++				standing: Some(AccountStanding::Limited),
++				is_appeal_eligible: true,
++				appeal_eligibility: vec![AppealEligibility::InApp],
++				..Default::default()
++			},
++			// The service omitted, malformed or returned an unknown standing state.
++			Self::Unavailable => Snapshot {
++				standing: None,
++				..Default::default()
++			},
++			Self::Violation => Snapshot {
++				standing: Some(AccountStanding::AtRisk),
++				classifications: vec![Classification {
++					id: Id(1411751868690075770),
++					classification_type: 3030,
++					description: "Synthetic spam classification for the offline preview.".into(),
++					explainer_link: Some(
++						"https://support.discord.com/hc/articles/18210965981847".into(),
++					),
++					actions: vec![Action {
++						id: Id(1411751868690075771),
++						action_type: 4,
++						descriptions: vec!["Synthetic warning for the offline preview.".into()],
++					}],
++					max_expiration_time: Some(1_788_000_000),
++					appeal_status: Some(AppealStatus::ReviewPending),
++				}],
++				is_appeal_eligible: true,
++				is_dsa_eligible: false,
++				appeal_eligibility: vec![AppealEligibility::InApp],
++			},
++		}
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn every_fixture_is_bounded_and_unavailable_keeps_unknown_standing() {
++		for fixture in Fixture::ALL {
++			let snapshot = fixture.snapshot();
++			assert!(snapshot.valid(), "{fixture:?}");
++			assert!(snapshot.bytes() <= model::safety_hub::MAX_BYTES);
++		}
++		assert_eq!(Fixture::Unavailable.snapshot().standing, None);
++		assert_eq!(
++			Fixture::Violation.snapshot().classifications[0].actions[0]
++				.descriptions
++				.len(),
++			1
++		);
++		assert_eq!(Fixture::parse("with-violation"), Some(Fixture::Violation));
++		assert_eq!(Fixture::parse("unknown"), None);
++	}
++}
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 8f598518..dcbff994 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -3755,6 +3755,53 @@ settings-storage-page-removes-cached-messages-and-media-drafts-and-your-login-st
+ settings-storage-page-serein-does-not-collect-telemetry-or-upload-diagnostics-discord-retains = Serein does not collect telemetry or upload diagnostics. Discord retains service-side data according to its own policies.
+ # Context: storage_page
+ settings-storage-page-your-privacy = Your privacy
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++# Context: safety_hub
++settings-safety-hub-title = Account standing (read-only, unofficial)
++# Context: safety_hub
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++# Context: safety_hub
++settings-safety-hub-standing = Standing
++# Context: safety_hub
++settings-safety-hub-check = Check account standing
++# Context: safety_hub
++settings-safety-hub-loading = Checking…
++# Context: safety_hub
++settings-safety-hub-not-checked = Not checked
++# Context: safety_hub
++settings-safety-hub-unavailable = Unavailable
++# Context: safety_hub
++settings-safety-hub-all-good = All Good
++# Context: safety_hub
++settings-safety-hub-limited = Limited
++# Context: safety_hub
++settings-safety-hub-very-limited = Very limited
++# Context: safety_hub
++settings-safety-hub-at-risk = At risk
++# Context: safety_hub
++settings-safety-hub-suspended = Suspended
++# Context: safety_hub
++settings-safety-hub-classification = Violation recorded (type { $type })
++# Context: safety_hub
++settings-safety-hub-action = Action recorded (type { $type })
++# Context: safety_hub
++settings-safety-hub-expires = Expires { $time }
++# Context: safety_hub
++settings-safety-hub-appeal-pending = Appeal under review
++# Context: safety_hub
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++# Context: safety_hub
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++# Context: safety_hub
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++# Context: safety_hub
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++# Context: safety_hub
++settings-safety-hub-open-explanation = Open explanation
++# Context: safety_hub
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+ # Context: cosmetic_settings
+ settings-cosmetics = Profile cosmetics
+ # Context: cosmetic_settings
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index 9286055d..c4ba15ee 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -3650,6 +3650,56 @@ settings-storage-page-removes-cached-messages-and-media-drafts-and-your-login-st
+ settings-storage-page-serein-does-not-collect-telemetry-or-upload-diagnostics-discord-retains = Serein은 원격 측정 데이터를 수집하거나 진단 정보를 업로드하지 않습니다. Discord는 자체 정책에 따라 서비스 측 데이터를 보관합니다.
+ # Context: storage_page
+ settings-storage-page-your-privacy = 개인정보 보호
++# Context: storage_page
++settings-storage-page-saved-login = 저장된 로그인
++# Context: storage_page
++settings-storage-page-plaintext-login = 키링 없이 로그인을 일반 텍스트로 저장
++# Context: storage_page
++settings-storage-page-plaintext-login-description = OS 키링(GNOME 키링, KWallet, 키체인 또는 자격 증명 관리자)이 작동하지 않을 때만 사용됩니다. 토큰은 Serein 데이터 폴더의 비공개 파일에 암호화되지 않은 채 저장되며, 사용자 계정에 접근할 수 있는 사람은 누구나 읽을 수 있습니다. 이 기능을 끄면 해당 파일이 삭제됩니다.
++# Context: safety_hub
++settings-safety-hub-title = 계정 상태 (읽기 전용, 비공식)
++# Context: safety_hub
++settings-safety-hub-read-only-unofficial = 읽기 전용입니다. 확인을 선택하면 Serein이 이 로그인된 계정에 대해 Discord의 Safety Hub를 한 번 요청합니다. 이는 비공식이며 검증되지 않은 일반 세션 동작이므로 Discord가 변경하거나 제거할 수 있습니다. Serein은 플래그, DM 또는 프로필에서 상태를 추론하지 않습니다.
++# Context: safety_hub
++settings-safety-hub-standing = 상태
++# Context: safety_hub
++settings-safety-hub-check = 계정 상태 확인
++# Context: safety_hub
++settings-safety-hub-loading = 확인 중…
++# Context: safety_hub
++settings-safety-hub-not-checked = 확인하지 않음
++# Context: safety_hub
++settings-safety-hub-unavailable = 사용할 수 없음
++# Context: safety_hub
++settings-safety-hub-all-good = 정상
++# Context: safety_hub
++settings-safety-hub-limited = 제한됨
++# Context: safety_hub
++settings-safety-hub-very-limited = 매우 제한됨
++# Context: safety_hub
++settings-safety-hub-at-risk = 위험
++# Context: safety_hub
++settings-safety-hub-suspended = 정지됨
++# Context: safety_hub
++settings-safety-hub-classification = 위반 기록됨 (유형 { $type })
++# Context: safety_hub
++settings-safety-hub-action = 조치 기록됨 (유형 { $type })
++# Context: safety_hub
++settings-safety-hub-expires = { $time }에 만료
++# Context: safety_hub
++settings-safety-hub-appeal-pending = 이의 제기 검토 중
++# Context: safety_hub
++settings-safety-hub-appeal-upheld = 이의 제기 기각됨. 분류가 유지됩니다
++# Context: safety_hub
++settings-safety-hub-appeal-invalidated = 이의 제기 수락됨. 분류가 제거되었습니다
++# Context: safety_hub
++settings-safety-hub-appeal-eligible = Discord가 자체 클라이언트에서 이의 제기를 사용할 수 있다고 보고합니다.
++# Context: safety_hub
++settings-safety-hub-dsa-eligible = Discord가 DSA 이의 제기 자격이 있다고 보고합니다.
++# Context: safety_hub
++settings-safety-hub-open-explanation = 설명 열기
++# Context: safety_hub
++settings-safety-hub-official-info = Discord의 경고 시스템 및 계정 상태 (공식 지원 문서)
+ # Context: cosmetic_settings
+ settings-cosmetics = 프로필 꾸미기
+ # Context: cosmetic_settings
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 084c0e49..de1632a6 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -162,6 +162,7 @@ mod profile_edit;
+ mod reactions;
+ mod reading;
+ mod registered_games;
++mod safety_hub;
+ pub mod screen;
+ pub mod scroll;
+ mod search;
+diff --git a/crates/ui/src/markdown.rs b/crates/ui/src/markdown.rs
+index b8a1c6a3..bc7800ad 100644
+--- a/crates/ui/src/markdown.rs
++++ b/crates/ui/src/markdown.rs
+@@ -701,7 +701,7 @@ pub(super) fn confirm_external_link(
+ 	opening: &mut Option<String>,
+ 	confirm_links: bool,
+ ) {
+-	confirm_external_link_noting(ctx, opening, confirm_links, false);
++	confirm_external_link_inner(ctx, opening, confirm_links, false, true);
+ }
+ 
+ /// Like [`confirm_external_link`]; `truncated` always asks first and says that only the start
+@@ -711,6 +711,23 @@ pub(super) fn confirm_external_link_noting(
+ 	opening: &mut Option<String>,
+ 	confirm_links: bool,
+ 	truncated: bool,
++) {
++	confirm_external_link_inner(ctx, opening, confirm_links, truncated, true);
++}
++
++/// A destination the service supplied always asks first, even when its host is one of
++/// Discord's: the URL is unverified wire data, and a look-alike host must not skip the
++/// confirmation the compatibility document promises.
++pub(super) fn confirm_wire_link(ctx: &egui::Context, opening: &mut Option<String>) {
++	confirm_external_link_inner(ctx, opening, true, false, false);
++}
++
++fn confirm_external_link_inner(
++	ctx: &egui::Context,
++	opening: &mut Option<String>,
++	confirm_links: bool,
++	truncated: bool,
++	trusted: bool,
+ ) {
+ 	let Some(target) = opening.as_deref().and_then(external_url) else {
+ 		*opening = None;
+@@ -735,7 +752,7 @@ pub(super) fn confirm_external_link_noting(
+ 				})
+ 			})
+ 	});
+-	if !truncated && (!confirm_links || discord) {
++	if !truncated && trusted && (!confirm_links || discord) {
+ 		ctx.open_url(egui::OpenUrl::new_tab(target));
+ 		*opening = None;
+ 		return;
+diff --git a/crates/ui/src/safety_hub.rs b/crates/ui/src/safety_hub.rs
+new file mode 100644
+index 00000000..5d8e7cfd
+--- /dev/null
++++ b/crates/ui/src/safety_hub.rs
+@@ -0,0 +1,450 @@
++//! Clearly labelled read-only account standing in Data & Privacy. The service read happens only
++//! after an explicit click and is never inferred from flags, DMs or the profile.
++use crate::{MessagingUi, design, i18n};
++use client_core::{Command, State};
++use model::safety_hub::{AccountStanding, AppealEligibility, AppealStatus, Snapshot};
++
++/// Discord's official support article for the warning system and account standing. No public
++/// Safety Hub web URL is documented, so this is the official reference the app can offer.
++const OFFICIAL_STANDING_ARTICLE: &str = "https://support.discord.com/hc/articles/18210965981847";
++
++fn standing_key(standing: Option<AccountStanding>) -> &'static str {
++	match standing {
++		Some(AccountStanding::AllGood) => "settings-safety-hub-all-good",
++		Some(AccountStanding::Limited) => "settings-safety-hub-limited",
++		Some(AccountStanding::VeryLimited) => "settings-safety-hub-very-limited",
++		Some(AccountStanding::AtRisk) => "settings-safety-hub-at-risk",
++		Some(AccountStanding::Suspended) => "settings-safety-hub-suspended",
++		None => "settings-safety-hub-unavailable",
++	}
++}
++
++fn appeal_key(status: AppealStatus) -> &'static str {
++	match status {
++		AppealStatus::ReviewPending => "settings-safety-hub-appeal-pending",
++		AppealStatus::Upheld => "settings-safety-hub-appeal-upheld",
++		AppealStatus::Invalidated => "settings-safety-hub-appeal-invalidated",
++	}
++}
++
++fn standing_status(snapshot: Option<&Snapshot>, loading: bool, error: Option<&str>) -> String {
++	if loading {
++		return i18n::translate("settings-safety-hub-loading");
++	}
++	if let Some(error) = error {
++		return error.to_owned();
++	}
++	match snapshot {
++		Some(snapshot) => i18n::translate(standing_key(snapshot.standing)),
++		None => i18n::translate("settings-safety-hub-not-checked"),
++	}
++}
++
++impl MessagingUi {
++	pub(super) fn safety_hub_settings(
++		&mut self,
++		ui: &mut egui::Ui,
++		state: &mut State,
++		commands: &mut Vec<Command>,
++	) {
++		let snapshot = state.safety_hub.snapshot.clone();
++		let loading = state.safety_hub.loading;
++		let error = state.safety_hub.error;
++		let mut requested = false;
++		design::group(ui, &i18n::translate("settings-safety-hub-title"), |ui| {
++			design::hint(
++				ui,
++				&i18n::translate("settings-safety-hub-read-only-unofficial"),
++			);
++			let status = standing_status(snapshot.as_ref(), loading, error);
++			design::row(ui, "settings-safety-hub-standing", Some(&status), |ui| {
++				ui.add_enabled_ui(!loading, |ui| {
++					if design::button(ui, "settings-safety-hub-check", design::ButtonKind::Outline)
++						.clicked()
++					{
++						requested = true;
++					}
++				});
++			});
++			if let Some(snapshot) = &snapshot {
++				if !snapshot.classifications.is_empty() {
++					design::card_divider(ui);
++				}
++				for classification in &snapshot.classifications {
++					let title = if classification.description.is_empty() {
++						i18n::translate_args(
++							"settings-safety-hub-classification",
++							&[("type", &classification.classification_type.to_string())],
++						)
++					} else {
++						classification.description.clone()
++					};
++					ui.add(egui::Label::new(design::medium(ui, title, 14.0)).wrap());
++					for action in &classification.actions {
++						if action.descriptions.is_empty() {
++							design::hint(
++								ui,
++								&i18n::translate_args(
++									"settings-safety-hub-action",
++									&[("type", &action.action_type.to_string())],
++								),
++							);
++						} else {
++							// One action can carry several retained restrictions; show them all.
++							for description in &action.descriptions {
++								design::hint(ui, description);
++							}
++						}
++					}
++					if let Some(at) = classification.max_expiration_time
++						&& let Some(time) = crate::local_time::discord_timestamp(at, b'F')
++					{
++						design::hint(
++							ui,
++							&i18n::translate_args(
++								"settings-safety-hub-expires",
++								&[("time", &time)],
++							),
++						);
++					}
++					if let Some(status) = classification.appeal_status {
++						design::hint(ui, &i18n::translate(appeal_key(status)));
++					}
++					if let Some(link) = &classification.explainer_link
++						&& design::button(
++							ui,
++							"settings-safety-hub-open-explanation",
++							design::ButtonKind::Neutral,
++						)
++						.clicked()
++					{
++						self.settings.safety_hub_opening = Some(link.clone());
++					}
++					ui.add_space(4.0);
++				}
++				// Each hint follows the variant the decoder retained: only the in-app
++				// eligibility reports an appeal in the official client, and only DSA
++				// eligibility reports the DSA route. AgeVerification reports neither.
++				if snapshot.is_appeal_eligible
++					|| snapshot
++						.appeal_eligibility
++						.contains(&AppealEligibility::InApp)
++				{
++					design::hint(ui, &i18n::translate("settings-safety-hub-appeal-eligible"));
++				}
++				if snapshot.is_dsa_eligible
++					|| snapshot
++						.appeal_eligibility
++						.contains(&AppealEligibility::Dsa)
++				{
++					design::hint(ui, &i18n::translate("settings-safety-hub-dsa-eligible"));
++				}
++			}
++			design::card_divider(ui);
++			if design::button(
++				ui,
++				"settings-safety-hub-official-info",
++				design::ButtonKind::Neutral,
++			)
++			.clicked()
++			{
++				self.settings.safety_hub_opening = Some(OFFICIAL_STANDING_ARTICLE.into());
++			}
++		});
++		if requested && let Some(command) = state.load_safety_hub() {
++			commands.push(command);
++		}
++		crate::markdown::confirm_wire_link(ui.ctx(), &mut self.settings.safety_hub_opening);
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use model::safety_hub::Snapshot;
++
++	fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
++		match shape {
++			egui::Shape::Text(text) => {
++				(text.galley.job.text == label).then(|| text.visual_bounding_rect())
++			}
++			egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_rect(shape, label)),
++			_ => None,
++		}
++	}
++
++	fn collect_text(shape: &egui::Shape, labels: &mut Vec<String>) {
++		match shape {
++			egui::Shape::Text(text) => labels.push(text.galley.job.text.clone()),
++			egui::Shape::Vec(shapes) => {
++				for shape in shapes {
++					collect_text(shape, labels);
++				}
++			}
++			_ => {}
++		}
++	}
++
++	#[test]
++	fn only_known_standing_labels_are_reported_and_missing_is_unavailable() {
++		assert_eq!(
++			i18n::translate(standing_key(Some(AccountStanding::AllGood))),
++			"All Good"
++		);
++		assert_eq!(
++			i18n::translate(standing_key(Some(AccountStanding::Suspended))),
++			"Suspended"
++		);
++		assert_eq!(
++			standing_status(Some(&Snapshot::default()), false, None),
++			"Unavailable"
++		);
++		assert_eq!(
++			standing_status(
++				None,
++				false,
++				Some("Safety Hub response was invalid or too large")
++			),
++			"Safety Hub response was invalid or too large"
++		);
++	}
++
++	#[test]
++	fn explicit_check_emits_one_command_and_unavailable_is_not_all_good() {
++		let ctx = egui::Context::default();
++		let mut view = MessagingUi::default();
++		let mut state = State {
++			demo: true,
++			..Default::default()
++		};
++		let render = |view: &mut MessagingUi, state: &mut State, events| {
++			let mut labels = Vec::new();
++			let mut commands = Vec::new();
++			let output = ctx.run_ui(
++				egui::RawInput {
++					screen_rect: Some(egui::Rect::from_min_size(
++						egui::Pos2::ZERO,
++						egui::vec2(720.0, 1400.0),
++					)),
++					events,
++					focused: true,
++					..Default::default()
++				},
++				|ui| {
++					view.safety_hub_settings(ui, state, &mut commands);
++				},
++			);
++			for shape in &output.shapes {
++				collect_text(&shape.shape, &mut labels);
++			}
++			let check = output
++				.shapes
++				.iter()
++				.find_map(|shape| text_rect(&shape.shape, "Check account standing"))
++				.map(|rect| rect.center());
++			output.drop_without_applying_deltas();
++			(labels, commands, check)
++		};
++
++		let _ = render(&mut view, &mut state, vec![]);
++		let point = render(&mut view, &mut state, vec![])
++			.2
++			.expect("explicit check button");
++		let click = |point, pressed| {
++			vec![
++				egui::Event::PointerMoved(point),
++				egui::Event::PointerButton {
++					pos: point,
++					button: egui::PointerButton::Primary,
++					pressed,
++					modifiers: egui::Modifiers::NONE,
++				},
++			]
++		};
++		let mut commands = Vec::new();
++		for pressed in [true, false] {
++			commands.extend(render(&mut view, &mut state, click(point, pressed)).1);
++		}
++		assert_eq!(commands.len(), 1, "one explicit request only");
++		assert!(matches!(commands[0], Command::SafetyHub { .. }));
++		assert!(state.safety_hub.loading, "the request is in flight");
++		let more = render(&mut view, &mut state, click(point, true)).1;
++		assert!(more.is_empty(), "one in flight only");
++
++		state.safety_hub.loading = false;
++		state.safety_hub.snapshot = Some(test_support::safety_hub::Fixture::Unavailable.snapshot());
++		let labels = render(&mut view, &mut state, vec![]).0;
++		assert!(
++			labels.iter().any(|label| label == "Unavailable"),
++			"missing standing must be unavailable"
++		);
++		assert!(
++			!labels.iter().any(|label| label == "All Good"),
++			"missing standing must never become All Good"
++		);
++
++		state.safety_hub.snapshot = Some(test_support::safety_hub::Fixture::Violation.snapshot());
++		let labels = render(&mut view, &mut state, vec![]).0;
++		assert!(
++			labels
++				.iter()
++				.any(|label| { label == "Synthetic spam classification for the offline preview." })
++		);
++		assert!(
++			labels.iter().any(|label| label == "Open explanation"),
++			"HTTPS explainer links remain behind the existing confirmation"
++		);
++
++		state.safety_hub.snapshot = Some(Snapshot {
++			standing: None,
++			classifications: vec![model::safety_hub::Classification {
++				id: model::Id(77),
++				classification_type: 9999,
++				description: String::new(),
++				explainer_link: None,
++				actions: vec![model::safety_hub::Action {
++					id: model::Id(78),
++					action_type: 9999,
++					descriptions: Vec::new(),
++				}],
++				max_expiration_time: None,
++				appeal_status: None,
++			}],
++			..Default::default()
++		});
++		let labels = render(&mut view, &mut state, vec![]).0;
++		assert!(
++			labels
++				.iter()
++				.any(|label| label.contains("Violation recorded (type") && label.contains("9999"))
++		);
++		assert!(
++			labels
++				.iter()
++				.any(|label| label.contains("Action recorded (type") && label.contains("9999"))
++		);
++		assert!(labels.iter().any(|label| label == "Unavailable"));
++
++		// One action can retain several restrictions; every one of them stays readable.
++		state.safety_hub.snapshot = Some(Snapshot {
++			standing: None,
++			classifications: vec![model::safety_hub::Classification {
++				id: model::Id(79),
++				classification_type: 1,
++				description: "Synthetic multi-restriction".into(),
++				explainer_link: None,
++				actions: vec![model::safety_hub::Action {
++					id: model::Id(80),
++					action_type: 1,
++					descriptions: vec![
++						"Messaging disabled".into(),
++						"Voice disabled".into(),
++						"Joining servers disabled".into(),
++					],
++				}],
++				max_expiration_time: None,
++				appeal_status: None,
++			}],
++			..Default::default()
++		});
++		let labels = render(&mut view, &mut state, vec![]).0;
++		for description in [
++			"Messaging disabled",
++			"Voice disabled",
++			"Joining servers disabled",
++		] {
++			assert!(
++				labels.iter().any(|label| label == description),
++				"every retained description is shown: {description}"
++			);
++		}
++	}
++
++	/// Each appeal hint follows the variant the decoder retained: a DSA entry must show the
++	/// DSA route, and neither a DSA nor an age-verification entry may claim an in-app appeal.
++	#[test]
++	fn appeal_hints_follow_the_retained_variant() {
++		let ctx = egui::Context::default();
++		let mut view = MessagingUi::default();
++		let mut state = State {
++			demo: true,
++			..Default::default()
++		};
++		let render = |view: &mut MessagingUi, state: &mut State| {
++			let mut labels = Vec::new();
++			let mut commands = Vec::new();
++			let output = ctx.run_ui(
++				egui::RawInput {
++					screen_rect: Some(egui::Rect::from_min_size(
++						egui::Pos2::ZERO,
++						egui::vec2(720.0, 1400.0),
++					)),
++					focused: true,
++					..Default::default()
++				},
++				|ui| {
++					view.safety_hub_settings(ui, state, &mut commands);
++				},
++			);
++			for shape in &output.shapes {
++				collect_text(&shape.shape, &mut labels);
++			}
++			output.drop_without_applying_deltas();
++			labels
++		};
++		let mut hints = |snapshot| {
++			state.safety_hub.snapshot = Some(snapshot);
++			let labels = render(&mut view, &mut state);
++			(
++				labels
++					.iter()
++					.any(|label| label == "Discord reports DSA appeal eligibility."),
++				labels.iter().any(|label| {
++					label == "Discord reports that an appeal may be available in its own client."
++				}),
++			)
++		};
++
++		// Only a DSA entry: the DSA hint shows, the in-app appeal hint does not.
++		let (dsa, in_app) = hints(Snapshot {
++			appeal_eligibility: vec![AppealEligibility::Dsa],
++			..Default::default()
++		});
++		assert!(dsa && !in_app, "a DSA entry never claims an in-app appeal");
++
++		// Only an age-verification entry: neither hint shows.
++		let (dsa, in_app) = hints(Snapshot {
++			appeal_eligibility: vec![AppealEligibility::AgeVerification],
++			..Default::default()
++		});
++		assert!(!dsa && !in_app, "age verification reports neither route");
++
++		// An in-app entry keeps its own hint.
++		let (dsa, in_app) = hints(Snapshot {
++			appeal_eligibility: vec![AppealEligibility::InApp],
++			..Default::default()
++		});
++		assert!(!dsa && in_app);
++	}
++
++	/// A destination the service supplied asks before it opens, even when its host is one of
++	/// Discord's, so a look-alike host cannot skip the confirmation.
++	#[test]
++	fn a_wire_destination_confirms_even_on_a_discord_host() {
++		let ctx = egui::Context::default();
++		// Fonts exist only after a first run pass, which the confirmation dialog needs.
++		// Dropping the pass's texture deltas is intentional: no pixels are kept here.
++		let output = ctx.run_ui(egui::RawInput::default(), |_| {});
++		output.drop_without_applying_deltas();
++		let mut opening = Some("https://support.discord.com/hc/articles/1".into());
++		crate::markdown::confirm_wire_link(&ctx, &mut opening);
++		assert!(
++			opening.is_some(),
++			"a Discord-hosted wire link must not open without confirmation"
++		);
++		// The rendered-text path keeps its trusted-host shortcut for comparison.
++		let mut trusted = Some("https://support.discord.com/hc/articles/1".into());
++		crate::markdown::confirm_external_link(&ctx, &mut trusted, true);
++		assert!(trusted.is_none(), "trusted path opens directly as before");
++	}
++}
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index e741d7a6..9114b5da 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -14,6 +14,7 @@ pub(super) struct Settings {
+ 	pub(super) notifications: crate::notification_settings::Navigation,
+ 	pub(super) messaging_permissions: crate::messaging_permissions::Navigation,
+ 	pub(super) games: crate::registered_games::Page,
++	pub(super) safety_hub_opening: Option<String>,
+ }
+ 
+ #[derive(Clone, Copy, Default, PartialEq, Eq)]
+@@ -176,7 +177,9 @@ impl Page {
+ 			Self::LanguageTime => {
+ 				"language time clock 12 hour 24 hour am pm format locale translation"
+ 			}
+-			Self::Storage => "data privacy local storage clear cache drafts credentials",
++			Self::Storage => {
++				"data privacy local storage clear cache drafts credentials standing safety violations account"
++			}
+ 			Self::Updates => {
+ 				"updates auto update release channel production stable nightly download restart version check diagnostics issue bug system info debug"
+ 			}
+@@ -600,7 +603,7 @@ impl MessagingUi {
+ 										state.voice.active.is_some(),
+ 										false,
+ 									),
+-									Page::Storage => self.storage_page(ui, state),
++									Page::Storage => self.storage_page(ui, state, commands),
+ 									Page::Updates => self.update_settings(ui, state.demo),
+ 									Page::Keybinds => crate::keybinds::show(
+ 										ui,
+@@ -1605,7 +1608,12 @@ impl MessagingUi {
+ 		self.registered_games_settings(ui, state.demo);
+ 	}
+ 
+-	fn storage_page(&mut self, ui: &mut egui::Ui, state: &State) {
++	fn storage_page(
++		&mut self,
++		ui: &mut egui::Ui,
++		state: &mut State,
++		commands: &mut Vec<client_core::Command>,
++	) {
+ 		design::group(
+ 			ui,
+ 			&crate::i18n::translate("settings-storage-page-local-storage"),
+@@ -1643,6 +1651,7 @@ impl MessagingUi {
+ 			},
+ 		);
+ 		self.image_cache_settings(ui, state.demo);
++		self.safety_hub_settings(ui, state, commands);
+ 		design::group(
+ 			ui,
+ 			&crate::i18n::translate("settings-storage-page-your-privacy"),

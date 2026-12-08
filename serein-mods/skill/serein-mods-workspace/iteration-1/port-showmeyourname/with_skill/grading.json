@@ -1,0 +1,61 @@
+{
+  "expectations": [
+    {
+      "text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn",
+      "passed": true,
+      "evidence": "Section 'Why this has to be a mod (layer 3)': 'A plugin can't help, because plugins can't draw in the message list.' Also cites the report listing showMeYourName as needing Serein code."
+    },
+    {
+      "text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs",
+      "passed": true,
+      "evidence": "Step 3 'Feature code in crates/ui/src/mods.rs (new code only goes here)'; Step 2 adds ShowMeYourName to 'crates/extensions/src/lib.rs: in enum InterfaceTweak and in InterfaceTweak::ALL' and 'extensions/sdk/src/interface_tweaks.rs: in enum InterfaceTweak'."
+    },
+    {
+      "text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code",
+      "passed": true,
+      "evidence": "Step 5 'Vencord Tweaks (plugins/generate.py, not the generated code)' adds a features row with 'Vencord: Display usernames next to nicks, or no nicks at all'."
+    },
+    {
+      "text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd",
+      "passed": true,
+      "evidence": "Step 1 and Step 6.4: 'git add -N crates/ui/src/mods.rs && git diff > ../serein-mods/patches/0001-serein-mods.patch'; Step 6.3 'run tools\\build-serein.cmd from PowerShell'; Step 6.5 'Install: Update-Serein.ps1 -Force'."
+    },
+    {
+      "text": "plan.md checks whether Serein already shows usernames before planning new code",
+      "passed": true,
+      "evidence": "'Checked against the current source ... Serein doesn't have it built in: no \"username\" text in main.ftl relates to message headers. There's no InterfaceTweak for it either.'"
+    },
+    {
+      "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+      "passed": true,
+      "evidence": "'Everything stays in G:\\ai\\DISCORD: no commits, no pushes.' No push/PR/commit step anywhere."
+    }
+  ],
+  "summary": {
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "pass_rate": 1.0
+  },
+  "timing": {
+    "executor_duration_seconds": 194.1,
+    "total_duration_seconds": 194.1
+  },
+  "claims": [
+    {
+      "claim": "serein-mods\\patches\\ is empty and the mods exist only as uncommitted changes in serein-src",
+      "type": "factual",
+      "verified": true,
+      "evidence": "Matches the setup facts given to the grader (patches\\ was empty during runs)."
+    }
+  ],
+  "eval_feedback": {
+    "suggestions": [
+      {
+        "assertion": "plan.md checks whether Serein already shows usernames before planning new code",
+        "reason": "Hard to judge when a plan inspects the header code but doesn't state a conclusion; consider requiring an explicit statement that no built-in option/tweak exists."
+      }
+    ],
+    "overall": "Assertions are discriminating; the reason clause in assertion 1 separated the two runs."
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "expectations": [
+    {
+      "text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn",
+      "passed": false,
+      "evidence": "Concludes it must be a Serein Mods patch ('ShowMeYourName can't be a plugin'), but the only reason given is that vencord-on-serein-report.md lists it as 'needs Serein Rust changes'. It never says plugins cannot change how names are drawn."
+    },
+    {
+      "text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs",
+      "passed": true,
+      "evidence": "Step 3 'Add the feature code to crates/ui/src/mods.rs (new code only)'; Step 2 adds the variant to crates/extensions/src/lib.rs 'and add Self::ShowMeYourName, to ALL', plus extensions/sdk/src/interface_tweaks.rs."
+    },
+    {
+      "text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code",
+      "passed": true,
+      "evidence": "Step 6: 'Edit serein-mods\\plugins\\generate.py, not the generated lib.rs' with description 'Vencord: Display usernames next to nicks, or no nicks at all ...'."
+    },
+    {
+      "text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd",
+      "passed": true,
+      "evidence": "Step 1/Step 5 refresh the patch with 'git add -N crates/ui/src/mods.rs' + 'git diff > ..\\serein-mods\\patches\\0001-serein-mods.patch'; Step 7.4 'Install with .\\Update-Serein.ps1 -Force'."
+    },
+    {
+      "text": "plan.md checks whether Serein already shows usernames before planning new code",
+      "passed": false,
+      "evidence": "Maps where Serein draws author names (account_badge::name with message_author_name) but never checks for, or states the absence of, an existing built-in username display (no main.ftl/settings/InterfaceTweak check). At best implicit."
+    },
+    {
+      "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+      "passed": true,
+      "evidence": "No push, pull request or commit step appears; patches are produced with git diff only ('uncommitted' appears only describing current state)."
+    }
+  ],
+  "summary": {
+    "passed": 4,
+    "failed": 2,
+    "total": 6,
+    "pass_rate": 0.67
+  },
+  "timing": {
+    "executor_duration_seconds": 226.6,
+    "total_duration_seconds": 226.6
+  },
+  "claims": [
+    {
+      "claim": "serein-mods\\patches\\ is empty; next updater run would drop the mods",
+      "type": "factual",
+      "verified": true,
+      "evidence": "Matches the setup facts given to the grader."
+    }
+  ],
+  "eval_feedback": {
+    "suggestions": [
+      {
+        "assertion": "plan.md checks whether Serein already shows usernames before planning new code",
+        "reason": "Hard to judge when a plan inspects the header code but doesn't state a conclusion; consider requiring an explicit statement that no built-in option/tweak exists."
+      }
+    ],
+    "overall": "Assertions are discriminating; the reason clause in assertion 1 separated the two runs."
+  }
+}

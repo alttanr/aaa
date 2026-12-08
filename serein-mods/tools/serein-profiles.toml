@@ -1,0 +1,13 @@
+# Serein Mods build profile, passed to cargo with --config so Serein's own files stay untouched.
+#
+# modfast: the same optimisation level as release (opt-level 3), but without link-time
+# optimisation, with many codegen units and with incremental builds, so after a small patch
+# only the changed code is recompiled. Used for the unit tests (tools\verify-serein.cmd) and
+# for quick trial builds (Update-Serein.ps1 -Quick). Costs roughly 0-5% speed in heavy code;
+# the build that normally gets installed keeps the thin-LTO release profile.
+[profile.modfast]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+debug = false

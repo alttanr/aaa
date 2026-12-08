@@ -1,0 +1,58 @@
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 082b9c75..1acbda9c 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -7014,10 +7014,11 @@ impl MessagingUi {
+ 					commands.push(command);
+ 				}
+ 				self.conversation_shown = state.selected;
+-				let normal_style = (self.text_sizes.chat != 100).then(|| ui.style().clone());
++				// Serein Mods: at 100% chat text is Discord's 16 px (the app's body text is 15).
++				let normal_style = Some(ui.style().clone());
+ 				if normal_style.is_some() {
+ 					let mut body = egui::TextStyle::Body.resolve(ui.style());
+-					body.size *= f32::from(self.text_sizes.chat) / 100.0;
++					body.size *= f32::from(self.text_sizes.chat) / 100.0 * (16.0 / 15.0);
+ 					ui.style_mut()
+ 						.text_styles
+ 						.insert(egui::TextStyle::Body, body);
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 7c2e72d6..e76b7238 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -987,7 +987,7 @@ fn starter_row(
+ 								ui,
+ 								&message.author,
+ 								state.message_author_name(message),
+-								15.5,
++								16.0,
+ 								(
+ 									colors.text_strong,
+ 									state.message_author_colors(message),
+@@ -4389,7 +4389,7 @@ impl TimelineView {
+ 										ui,
+ 										width,
+ 										egui::FontId::new(
+-											15.5,
++											16.0,
+ 											crate::design::medium_family(ui.ctx()),
+ 										),
+ 										|ui| {
+@@ -4415,7 +4415,7 @@ impl TimelineView {
+ 														ui,
+ 														&message.author,
+ 														state.message_author_name(message),
+-														15.5,
++														16.0,
+ 														(
+ 															colors.text_strong,
+ 															author_colors,
+@@ -4556,7 +4556,7 @@ impl TimelineView {
+ 															ui,
+ 															&message.author,
+ 															state.message_author_name(message),
+-															15.5,
++															16.0,
+ 															(
+ 																colors.text_strong,
+ 																author_colors,

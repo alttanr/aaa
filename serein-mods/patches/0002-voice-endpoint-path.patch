@@ -1,0 +1,51 @@
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index bfdce652..e255c5ba 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -57,25 +57,40 @@ fn negotiation_timeout(
+ 	}
+ }
+ 
++/// Serein Mods (upstream issue #1365, fix from PR #1361): Discord now sends voice and stream
++/// endpoints with a routing path, e.g. `host:443/1491847521411006829`. Keep the path and still
++/// require a `wss` URL on a `.discord.media` host.
+ fn endpoint(raw: &str) -> Result<String, &'static str> {
+ 	let raw = raw.trim();
+-	let raw = raw.strip_prefix("wss://").unwrap_or(raw);
+-	let raw = raw.strip_suffix('/').unwrap_or(raw);
+ 	if raw.is_empty()
+ 		|| raw.len() > 256
+-		|| raw.contains('/')
++		|| raw
++			.bytes()
++			.any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+ 		|| raw.contains('@')
+ 		|| raw.contains('?')
+ 		|| raw.contains('#')
++		|| raw.contains('\\')
+ 	{
+ 		return Err("Invalid Discord voice endpoint");
+ 	}
+-	let url = url::Url::parse(&format!("wss://{raw}/?v=8"))
+-		.map_err(|_| "Invalid Discord voice endpoint")?;
++	let address = if raw.contains("://") {
++		raw.to_owned()
++	} else if raw.starts_with("//") {
++		format!("wss:{raw}")
++	} else {
++		format!("wss://{raw}")
++	};
++	let mut url = url::Url::parse(&address).map_err(|_| "Invalid Discord voice endpoint")?;
+ 	let host = url.host_str().ok_or("Missing Discord voice host")?;
+-	if !host.ends_with(".discord.media") || url.username() != "" || url.password().is_some() {
++	if url.scheme() != "wss"
++		|| !host.ends_with(".discord.media")
++		|| url.username() != ""
++		|| url.password().is_some()
++	{
+ 		return Err("Voice endpoint is outside Discord media");
+ 	}
++	url.set_query(Some("v=8"));
+ 	Ok(url.into())
+ }
+ fn public_ip(ip: IpAddr) -> bool {

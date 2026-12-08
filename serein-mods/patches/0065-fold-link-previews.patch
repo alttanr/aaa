@@ -1,0 +1,1163 @@
+diff --git a/apps/desktop/src/app_settings.rs b/apps/desktop/src/app_settings.rs
+index 5f956520..40a2390b 100644
+--- a/apps/desktop/src/app_settings.rs
++++ b/apps/desktop/src/app_settings.rs
+@@ -59,6 +59,7 @@ impl Settings {
+ 			hide_ignored_messages: ui.hide_ignored_messages,
+ 			hide_chat_server_tags: ui.hide_chat_server_tags,
+ 			spoiler_media_style: ui.spoiler_media_style,
++			link_media: ui.link_media,
+ 			preload_on_hover: ui.preload_on_hover,
+ 			auto_idle: ui.auto_idle,
+ 			hide_title_bar: ui.hide_title_bar,
+@@ -126,6 +127,7 @@ impl Settings {
+ 		ui.hide_ignored_messages = value.hide_ignored_messages;
+ 		ui.hide_chat_server_tags = value.hide_chat_server_tags;
+ 		ui.spoiler_media_style = value.spoiler_media_style;
++		ui.link_media = value.link_media;
+ 		ui.preload_on_hover = value.preload_on_hover;
+ 		ui.auto_idle = value.auto_idle;
+ 		ui.hide_title_bar = value.hide_title_bar;
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index 20820ad0..e6b5f860 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -108,6 +108,9 @@ pub struct AppPreferences {
+ 	pub hide_chat_server_tags: bool,
+ 	/// How concealed spoiler images and videos appear in chat; older preferences use blurred previews.
+ 	pub spoiler_media_style: model::SpoilerMediaStyle,
++	/// Link previews, linked media and uploaded media that draw by themselves; older
++	/// preferences show all of them.
++	pub link_media: model::LinkMediaPreferences,
+ 	/// Request a conversation's page while the pointer rests on it. Off unless the owner turns
+ 	/// it on: the official client makes no such requests. A saved value is kept as it is.
+ 	pub preload_on_hover: bool,
+@@ -201,6 +204,7 @@ impl Default for AppPreferences {
+ 			hide_ignored_messages: false,
+ 			hide_chat_server_tags: false,
+ 			spoiler_media_style: model::SpoilerMediaStyle::default(),
++			link_media: model::LinkMediaPreferences::default(),
+ 			preload_on_hover: false,
+ 			auto_idle: true,
+ 			hide_title_bar: false,
+@@ -2546,6 +2550,8 @@ mod tests {
+ 		// Preferences saved before the chat switch existed keep server tags in messages.
+ 		assert!(!legacy.hide_chat_server_tags);
+ 		assert_eq!(legacy.spoiler_media_style, model::SpoilerMediaStyle::Blur);
++		// Preferences saved before the media switches existed keep every preview drawn.
++		assert_eq!(legacy.link_media, model::LinkMediaPreferences::default());
+ 		assert!(!legacy.setup_done);
+ 		// Older preferences leave every plugin's entries where the plugin placed them.
+ 		assert!(legacy.grouped_plugins.is_empty() && !legacy.plugin_bar_left);
+@@ -2648,6 +2654,11 @@ mod tests {
+ 			hide_blocked_messages: true,
+ 			hide_ignored_messages: true,
+ 			spoiler_media_style: model::SpoilerMediaStyle::Button,
++			link_media: model::LinkMediaPreferences {
++				link_previews: false,
++				linked_media: true,
++				attachment_media: false,
++			},
+ 			voice_noise_suppression: true,
+ 			voice_processing: Some(model::voice_settings::VoiceProcessing::from_legacy(true)),
+ 			voice_muted: true,
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 91188847..02703672 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -36,7 +36,9 @@ pub mod server_integrations;
+ pub mod server_invites;
+ pub mod server_roles;
+ pub mod server_settings;
+-pub use reading_preferences::{ReadingPreferences, SpoilerMediaStyle, TextSizes};
++pub use reading_preferences::{
++	LinkMediaPreferences, ReadingPreferences, SpoilerMediaStyle, TextSizes,
++};
+ mod cache_preferences;
+ pub use cache_preferences::*;
+ pub mod badges;
+diff --git a/crates/model/src/reading_preferences.rs b/crates/model/src/reading_preferences.rs
+index 1664c98a..8b804ceb 100644
+--- a/crates/model/src/reading_preferences.rs
++++ b/crates/model/src/reading_preferences.rs
+@@ -18,6 +18,29 @@ pub enum SpoilerMediaStyle {
+ 	Button,
+ }
+ 
++/// Which chat media and link previews draw by themselves. A hidden kind folds into a row the
++/// reader opens one at a time; nothing it would show is downloaded before then.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++#[serde(default)]
++pub struct LinkMediaPreferences {
++	/// Cards describing a linked page: title, description and thumbnail.
++	pub link_previews: bool,
++	/// Images, GIFs and videos posted as links.
++	pub linked_media: bool,
++	/// Images and videos uploaded to Discord.
++	pub attachment_media: bool,
++}
++
++impl Default for LinkMediaPreferences {
++	fn default() -> Self {
++		Self {
++			link_previews: true,
++			linked_media: true,
++			attachment_media: true,
++		}
++	}
++}
++
+ impl Default for TextSizes {
+ 	fn default() -> Self {
+ 		Self {
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index 75e819b3..b262df4a 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -2340,6 +2340,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Skrýt odkazy na obráz
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Skrýt samostatné odkazy, když se zobrazí jejich obrázek nebo náhled GIF.
+ reading-chat-reading-settings-blur-spoiler-media = Rozmazat média se spoilerem
+ reading-chat-reading-settings-blur-spoiler-media-description = Zobrazit obrázky a videa označená jako spoiler jako rozmazané náhledy místo tlačítka pro odkrytí.
++reading-chat-reading-settings-show-link-previews = Zobrazovat náhledy odkazů
++reading-chat-reading-settings-show-link-previews-description = Zobrazovat karty pro odkazované stránky. Když je vypnuto, každý odkaz s náhledem má řádek a náhled se načte až po jeho otevření.
++reading-chat-reading-settings-show-linked-media = Zobrazovat média odeslaná jako odkaz
++reading-chat-reading-settings-show-linked-media-description = Zobrazovat obrázky, GIFy, videa a zvuk odeslané jako odkaz. Když je vypnuto, nic se nestahuje, dokud je neotevřete.
++reading-chat-reading-settings-show-attachment-media = Zobrazovat nahrané obrázky a videa
++reading-chat-reading-settings-show-attachment-media-description = Zobrazovat obrázky a videa nahraná na Discord. Když je vypnuto, zobrazí se jako soubory a nic se nestahuje, dokud je neotevřete.
++folded-media-show-preview = Zobrazit náhled
++folded-media-link-preview = Náhled odkazu
+ reading-chat-reading-settings-hide-blocked-messages = Skrýt zprávy blokovaných uživatelů
+ reading-chat-reading-settings-hide-blocked-messages-description = Zprávy blokovaných uživatelů se ve výchozím stavu sbalí do řádku „Blokované zprávy“. Po zapnutí se tyto řádky na tomto zařízení úplně odstraní. Zprávy na Discordu zůstanou a stav přečtení se nezmění.
+ reading-chat-reading-settings-hide-ignored-messages = Skrýt také zprávy ignorovaných uživatelů
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 2eb01a0d..a82cbc5e 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -2330,6 +2330,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Bild- und GIF-Links aus
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Blenden Sie eigenständige Links aus, wenn deren Bild- oder GIF-Vorschau angezeigt wird.
+ reading-chat-reading-settings-blur-spoiler-media = Spoiler-Medien weichzeichnen
+ reading-chat-reading-settings-blur-spoiler-media-description = Als Spoiler markierte Bilder und Videos als weichgezeichnete Vorschau statt einer Schaltfläche anzeigen.
++reading-chat-reading-settings-show-link-previews = Linkvorschauen anzeigen
++reading-chat-reading-settings-show-link-previews-description = Karten für verlinkte Seiten anzeigen. Wenn aus, erhält jeder Link mit Vorschau eine Zeile, deren Vorschau erst beim Öffnen geladen wird.
++reading-chat-reading-settings-show-linked-media = Als Link gepostete Medien anzeigen
++reading-chat-reading-settings-show-linked-media-description = Bilder, GIFs, Videos und Audiodateien anzeigen, die als Link gepostet wurden. Wenn aus, wird nichts heruntergeladen, bis Sie sie öffnen.
++reading-chat-reading-settings-show-attachment-media = Hochgeladene Bilder und Videos anzeigen
++reading-chat-reading-settings-show-attachment-media-description = Auf Discord hochgeladene Bilder und Videos anzeigen. Wenn aus, erscheinen sie als Dateikarten und nichts wird heruntergeladen, bis Sie sie öffnen.
++folded-media-show-preview = Vorschau anzeigen
++folded-media-link-preview = Linkvorschau
+ reading-chat-reading-settings-hide-blocked-messages = Nachrichten blockierter Benutzer ausblenden
+ reading-chat-reading-settings-hide-blocked-messages-description = Nachrichten blockierter Benutzer werden standardmäßig in einer Zeile „Blockierte Nachrichten“ zusammengefasst. Aktivieren Sie diese Option, um diese Zeilen auf diesem Gerät vollständig zu entfernen. Die Nachrichten bleiben auf Discord, und der Gelesen-Status ändert sich nicht.
+ reading-chat-reading-settings-hide-ignored-messages = Auch Nachrichten ignorierter Benutzer ausblenden
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index dcbff994..907c80d9 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -2385,6 +2385,14 @@ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-prev
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-blur-spoiler-media = Blur spoiler media
+ reading-chat-reading-settings-blur-spoiler-media-description = Show spoilered images and videos as blurred previews instead of a reveal button.
++reading-chat-reading-settings-show-link-previews = Show link previews
++reading-chat-reading-settings-show-link-previews-description = Show cards for linked pages. When off, each link with a preview gets a row that loads the preview only when you open it.
++reading-chat-reading-settings-show-linked-media = Show media posted as links
++reading-chat-reading-settings-show-linked-media-description = Show images, GIFs, videos and audio posted as links. When off, nothing is downloaded until you open it.
++reading-chat-reading-settings-show-attachment-media = Show uploaded images and videos
++reading-chat-reading-settings-show-attachment-media-description = Show images and videos uploaded to Discord. When off, they appear as file cards and nothing is downloaded until you open them.
++folded-media-show-preview = Show preview
++folded-media-link-preview = Link preview
+ reading-chat-reading-settings-hide-blocked-messages = Hide blocked users' messages
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-blocked-messages-description = Blocked users' messages fold into a "Blocked Messages" row by default. Turn this on to remove those rows entirely on this device. Messages stay on Discord, and unread/read state does not change.
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index 0628c005..d6624b44 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -2330,6 +2330,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Ocultar enlaces de imá
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Oculte enlaces independientes cuando se muestre su imagen o vista previa GIF.
+ reading-chat-reading-settings-blur-spoiler-media = Desenfocar archivos multimedia con spoiler
+ reading-chat-reading-settings-blur-spoiler-media-description = Mostrar imágenes y videos marcados como spoiler con vista previa desenfocada en lugar de un botón.
++reading-chat-reading-settings-show-link-previews = Mostrar vistas previas de enlaces
++reading-chat-reading-settings-show-link-previews-description = Mostrar tarjetas para las páginas enlazadas. Si está desactivado, cada enlace con vista previa muestra una fila que la carga solo al abrirla.
++reading-chat-reading-settings-show-linked-media = Mostrar multimedia publicada como enlace
++reading-chat-reading-settings-show-linked-media-description = Mostrar imágenes, GIF, videos y audio publicados como enlace. Si está desactivado, no se descarga nada hasta que lo abras.
++reading-chat-reading-settings-show-attachment-media = Mostrar imágenes y videos subidos
++reading-chat-reading-settings-show-attachment-media-description = Mostrar imágenes y videos subidos a Discord. Si está desactivado, aparecen como archivos y no se descarga nada hasta que los abras.
++folded-media-show-preview = Mostrar vista previa
++folded-media-link-preview = Vista previa del enlace
+ reading-chat-reading-settings-hide-blocked-messages = Ocultar mensajes de usuarios bloqueados
+ reading-chat-reading-settings-hide-blocked-messages-description = Los mensajes de usuarios bloqueados se agrupan por defecto en una fila «Mensajes bloqueados». Actívalo para quitar esas filas por completo en este dispositivo. Los mensajes siguen en Discord y el estado de leído/no leído no cambia.
+ reading-chat-reading-settings-hide-ignored-messages = Ocultar también los mensajes de usuarios ignorados
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index afbe0c1d..c1e91fe0 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -2330,6 +2330,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Masquer les liens image
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Masquez les liens autonomes lorsque leur image ou leur aperçu GIF est affiché.
+ reading-chat-reading-settings-blur-spoiler-media = Flouter les médias sous spoiler
+ reading-chat-reading-settings-blur-spoiler-media-description = Afficher les images et vidéos marquées comme spoiler en aperçu flouté au lieu d’un bouton.
++reading-chat-reading-settings-show-link-previews = Afficher les aperçus de liens
++reading-chat-reading-settings-show-link-previews-description = Afficher une carte pour les pages liées. Désactivé, chaque lien qui a un aperçu affiche une ligne, et l’aperçu ne se charge que si vous l’ouvrez.
++reading-chat-reading-settings-show-linked-media = Afficher les médias postés en lien
++reading-chat-reading-settings-show-linked-media-description = Afficher les images, GIF, vidéos et fichiers audio postés sous forme de lien. Désactivé, rien n’est téléchargé tant que vous ne les ouvrez pas.
++reading-chat-reading-settings-show-attachment-media = Afficher les images et vidéos envoyées
++reading-chat-reading-settings-show-attachment-media-description = Afficher les images et vidéos envoyées sur Discord. Désactivé, elles apparaissent comme des fichiers et rien n’est téléchargé tant que vous ne les ouvrez pas.
++folded-media-show-preview = Afficher l’aperçu
++folded-media-link-preview = Aperçu de lien
+ reading-chat-reading-settings-hide-blocked-messages = Masquer les messages des utilisateurs bloqués
+ reading-chat-reading-settings-hide-blocked-messages-description = Par défaut, les messages des utilisateurs bloqués sont regroupés dans une ligne « Messages bloqués ». Activez cette option pour supprimer entièrement ces lignes sur cet appareil. Les messages restent sur Discord et l'état lu/non lu ne change pas.
+ reading-chat-reading-settings-hide-ignored-messages = Masquer aussi les messages des utilisateurs ignorés
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 28e1adc7..a64079b7 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -2330,6 +2330,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Nascondi collegamenti a
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Nascondi i collegamenti autonomi quando viene mostrata l'immagine o l'anteprima GIF.
+ reading-chat-reading-settings-blur-spoiler-media = Sfoca i contenuti multimediali con spoiler
+ reading-chat-reading-settings-blur-spoiler-media-description = Mostra immagini e video contrassegnati come spoiler come anteprime sfocate invece di un pulsante.
++reading-chat-reading-settings-show-link-previews = Mostra anteprime dei link
++reading-chat-reading-settings-show-link-previews-description = Mostra schede per le pagine collegate. Se disattivato, ogni link con anteprima mostra una riga che la carica solo quando la apri.
++reading-chat-reading-settings-show-linked-media = Mostra contenuti multimediali pubblicati come link
++reading-chat-reading-settings-show-linked-media-description = Mostra immagini, GIF, video e audio pubblicati come link. Se disattivato, non viene scaricato nulla finché non li apri.
++reading-chat-reading-settings-show-attachment-media = Mostra immagini e video caricati
++reading-chat-reading-settings-show-attachment-media-description = Mostra immagini e video caricati su Discord. Se disattivato, appaiono come file e non viene scaricato nulla finché non li apri.
++folded-media-show-preview = Mostra anteprima
++folded-media-link-preview = Anteprima del link
+ reading-chat-reading-settings-hide-blocked-messages = Nascondi i messaggi degli utenti bloccati
+ reading-chat-reading-settings-hide-blocked-messages-description = Per impostazione predefinita, i messaggi degli utenti bloccati vengono raggruppati in una riga "Messaggi bloccati". Attiva questa opzione per rimuovere del tutto quelle righe su questo dispositivo. I messaggi restano su Discord e lo stato letto/non letto non cambia.
+ reading-chat-reading-settings-hide-ignored-messages = Nascondi anche i messaggi degli utenti ignorati
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 2c5e7ff9..d2685afb 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -5175,6 +5175,14 @@ invites-show-established = 開設日：{ $date }
+ keybinds-side-modifier-needs-global = このキーを使用するには、グローバルキーバインドを有効にしてください。
+ reading-chat-reading-settings-blur-spoiler-media = スポイラーメディアをぼかす
+ reading-chat-reading-settings-blur-spoiler-media-description = スポイラー付きの画像や動画をボタンではなくぼかしたプレビューとして表示します。
++reading-chat-reading-settings-show-link-previews = リンクのプレビューを表示
++reading-chat-reading-settings-show-link-previews-description = リンク先ページのカードを表示します。オフにすると、プレビューのある各リンクは1行で表示され、開いたときだけプレビューを読み込みます。
++reading-chat-reading-settings-show-linked-media = リンクで投稿されたメディアを表示
++reading-chat-reading-settings-show-linked-media-description = リンクで投稿された画像、GIF、動画、音声を表示します。オフにすると、開くまで何もダウンロードしません。
++reading-chat-reading-settings-show-attachment-media = アップロードされた画像と動画を表示
++reading-chat-reading-settings-show-attachment-media-description = Discordにアップロードされた画像と動画を表示します。オフにするとファイルとして表示され、開くまで何もダウンロードしません。
++folded-media-show-preview = プレビューを表示
++folded-media-link-preview = リンクのプレビュー
+ reading-chat-reading-settings-hide-blocked-messages = ブロックしたユーザーのメッセージを非表示にする
+ reading-chat-reading-settings-hide-blocked-messages-description = 通常、ブロックしたユーザーのメッセージは「ブロックしたメッセージ」の行に折りたたまれます。有効にすると、このデバイスではその行も表示されなくなります。Discord上のメッセージや既読・未読の状態は変わりません。
+ reading-chat-reading-settings-hide-ignored-messages = 無視したユーザーのメッセージも非表示にする
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index c4ba15ee..dbf23fe9 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -5343,6 +5343,14 @@ extensions-ui-tag-utility = 유틸리티
+ # Context: reading_chat
+ reading-chat-reading-settings-blur-spoiler-media = 스포일러 미디어 흐리게 표시
+ reading-chat-reading-settings-blur-spoiler-media-description = 스포일러로 표시된 이미지와 동영상을 버튼 대신 흐린 미리보기로 표시합니다.
++reading-chat-reading-settings-show-link-previews = 링크 미리보기 표시
++reading-chat-reading-settings-show-link-previews-description = 링크된 페이지의 카드를 표시합니다. 끄면 미리보기가 있는 각 링크가 한 줄로 표시되고 열 때만 미리보기를 불러옵니다.
++reading-chat-reading-settings-show-linked-media = 링크로 게시된 미디어 표시
++reading-chat-reading-settings-show-linked-media-description = 링크로 게시된 이미지, GIF, 동영상, 오디오를 표시합니다. 끄면 열기 전까지 아무것도 다운로드하지 않습니다.
++reading-chat-reading-settings-show-attachment-media = 업로드된 이미지와 동영상 표시
++reading-chat-reading-settings-show-attachment-media-description = Discord에 업로드된 이미지와 동영상을 표시합니다. 끄면 파일로 표시되며 열기 전까지 아무것도 다운로드하지 않습니다.
++folded-media-show-preview = 미리보기 표시
++folded-media-link-preview = 링크 미리보기
+ reading-chat-reading-settings-hide-blocked-messages = 차단한 사용자의 메시지 숨기기
+ # Context: reading_chat
+ reading-chat-reading-settings-hide-blocked-messages-description = 차단한 사용자의 메시지는 기본적으로 "차단한 메시지" 행으로 접힙니다. 이 옵션을 켜면 이 기기에서 해당 행을 완전히 없앱니다. 메시지는 Discord에 그대로 남으며 읽음 상태는 바뀌지 않습니다.
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 758b6d14..461442f9 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -5158,6 +5158,14 @@ invites-show-members-see-voice = Tylko członkowie serwera mogą zobaczyć uczes
+ invites-show-established = Utworzono { $date }
+ reading-chat-reading-settings-blur-spoiler-media = Rozmywaj multimedia ze spoilerem
+ reading-chat-reading-settings-blur-spoiler-media-description = Pokazuj obrazy i filmy oznaczone jako spoiler jako rozmyte podglądy zamiast przycisku odkrywania.
++reading-chat-reading-settings-show-link-previews = Pokazuj podglądy linków
++reading-chat-reading-settings-show-link-previews-description = Pokazuj karty dla stron z linków. Po wyłączeniu każdy link z podglądem ma wiersz, a podgląd wczytuje się dopiero po jego otwarciu.
++reading-chat-reading-settings-show-linked-media = Pokazuj multimedia wysłane jako link
++reading-chat-reading-settings-show-linked-media-description = Pokazuj obrazy, GIF-y, filmy i dźwięki wysłane jako link. Po wyłączeniu nic nie jest pobierane, dopóki ich nie otworzysz.
++reading-chat-reading-settings-show-attachment-media = Pokazuj przesłane obrazy i filmy
++reading-chat-reading-settings-show-attachment-media-description = Pokazuj obrazy i filmy przesłane na Discorda. Po wyłączeniu są widoczne jako pliki i nic nie jest pobierane, dopóki ich nie otworzysz.
++folded-media-show-preview = Pokaż podgląd
++folded-media-link-preview = Podgląd linku
+ reading-chat-reading-settings-hide-blocked-messages = Ukrywaj wiadomości zablokowanych użytkowników
+ reading-chat-reading-settings-hide-blocked-messages-description = Domyślnie wiadomości zablokowanych osób są zwinięte w wiersz „Zablokowane wiadomości”. Włącz, aby całkowicie usunąć te wiersze na tym urządzeniu. Wiadomości pozostaną na Discordzie i zachowają oznaczenia przeczytania.
+ reading-chat-reading-settings-hide-ignored-messages = Ukrywaj również wiadomości ignorowanych użytkowników
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index e7ed273a..518c6676 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -2330,6 +2330,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Ocultar links de imagen
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Oculte links independentes quando a visualização de sua imagem ou GIF for exibida.
+ reading-chat-reading-settings-blur-spoiler-media = Desfocar mídia com spoiler
+ reading-chat-reading-settings-blur-spoiler-media-description = Mostrar imagens e vídeos marcados como spoiler como prévias desfocadas em vez de um botão.
++reading-chat-reading-settings-show-link-previews = Mostrar prévias de links
++reading-chat-reading-settings-show-link-previews-description = Mostrar cartões para páginas vinculadas. Desativado, cada link com prévia mostra uma linha que só carrega a prévia quando você a abre.
++reading-chat-reading-settings-show-linked-media = Mostrar mídia postada como link
++reading-chat-reading-settings-show-linked-media-description = Mostrar imagens, GIFs, vídeos e áudios postados como link. Desativado, nada é baixado até você abrir.
++reading-chat-reading-settings-show-attachment-media = Mostrar imagens e vídeos enviados
++reading-chat-reading-settings-show-attachment-media-description = Mostrar imagens e vídeos enviados ao Discord. Desativado, eles aparecem como arquivos e nada é baixado até você abrir.
++folded-media-show-preview = Mostrar prévia
++folded-media-link-preview = Prévia do link
+ reading-chat-reading-settings-hide-blocked-messages = Ocultar mensagens de usuários bloqueados
+ reading-chat-reading-settings-hide-blocked-messages-description = Por padrão, mensagens de usuários bloqueados ficam recolhidas em uma linha "Mensagens bloqueadas". Ative esta opção para remover essas linhas por completo neste dispositivo. As mensagens continuam no Discord, e o estado de lido/não lido não muda.
+ reading-chat-reading-settings-hide-ignored-messages = Ocultar também mensagens de usuários ignorados
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 85c6b269..17cd4788 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -2358,6 +2358,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Скрывать ссы
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Скрывать отдельные ссылки, когда показано превью их изображения или GIF.
+ reading-chat-reading-settings-blur-spoiler-media = Размывать медиа со спойлером
+ reading-chat-reading-settings-blur-spoiler-media-description = Показывать изображения и видео со спойлером как размытый предпросмотр вместо кнопки показа.
++reading-chat-reading-settings-show-link-previews = Показывать превью ссылок
++reading-chat-reading-settings-show-link-previews-description = Показывать карточки для страниц по ссылкам. Если выключено, у каждой ссылки с превью будет строка, а превью загрузится, только когда вы его откроете.
++reading-chat-reading-settings-show-linked-media = Показывать медиа, отправленные ссылкой
++reading-chat-reading-settings-show-linked-media-description = Показывать изображения, GIF, видео и аудио, отправленные ссылкой. Если выключено, ничего не загружается, пока вы их не откроете.
++reading-chat-reading-settings-show-attachment-media = Показывать загруженные изображения и видео
++reading-chat-reading-settings-show-attachment-media-description = Показывать изображения и видео, загруженные в Discord. Если выключено, они отображаются как файлы и ничего не загружается, пока вы их не откроете.
++folded-media-show-preview = Показать превью
++folded-media-link-preview = Превью ссылки
+ reading-chat-reading-settings-hide-blocked-messages = Скрывать сообщения заблокированных пользователей
+ reading-chat-reading-settings-hide-blocked-messages-description = По умолчанию сообщения заблокированных пользователей свёрнуты в строку «Заблокированные сообщения». Включите, чтобы полностью убрать эти строки на этом устройстве. Сообщения остаются в Discord, статус прочтения не меняется.
+ reading-chat-reading-settings-hide-ignored-messages = Скрывать также сообщения игнорируемых пользователей
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index f6b111cf..8344e159 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -2331,6 +2331,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = Resim ve GIF bağlantı
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = Resimleri veya GIF önizlemesi gösterildiğinde bağımsız bağlantıları gizleyin.
+ reading-chat-reading-settings-blur-spoiler-media = Spoiler medyalarını bulanıklaştır
+ reading-chat-reading-settings-blur-spoiler-media-description = Spoiler olarak işaretlenen görsel ve videoları düğme yerine bulanık önizleme olarak gösterir.
++reading-chat-reading-settings-show-link-previews = Bağlantı önizlemelerini göster
++reading-chat-reading-settings-show-link-previews-description = Bağlantı verilen sayfalar için kart gösterir. Kapalıyken önizlemesi olan her bağlantı bir satır olarak görünür ve önizleme yalnızca açtığınızda yüklenir.
++reading-chat-reading-settings-show-linked-media = Bağlantı olarak paylaşılan medyayı göster
++reading-chat-reading-settings-show-linked-media-description = Bağlantı olarak paylaşılan görselleri, GIF'leri, videoları ve sesleri gösterir. Kapalıyken siz açana kadar hiçbir şey indirilmez.
++reading-chat-reading-settings-show-attachment-media = Yüklenen görselleri ve videoları göster
++reading-chat-reading-settings-show-attachment-media-description = Discord'a yüklenen görselleri ve videoları gösterir. Kapalıyken dosya olarak görünürler ve siz açana kadar hiçbir şey indirilmez.
++folded-media-show-preview = Önizlemeyi göster
++folded-media-link-preview = Bağlantı önizlemesi
+ reading-chat-reading-settings-hide-blocked-messages = Engellenen kullanıcıların mesajlarını gizle
+ reading-chat-reading-settings-hide-blocked-messages-description = Engellenen kullanıcıların mesajları varsayılan olarak "Engellenen mesajlar" satırında katlanır. Bu satırları bu cihazda tamamen kaldırmak için bunu açın. Mesajlar Discord'da kalır ve okundu/okunmadı durumu değişmez.
+ reading-chat-reading-settings-hide-ignored-messages = Yok sayılan kullanıcıların mesajlarını da gizle
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index ac3934a4..a5776110 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -2391,6 +2391,14 @@ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-prev
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-blur-spoiler-media = Làm mờ ảnh và video ẩn
+ reading-chat-reading-settings-blur-spoiler-media-description = Hiển thị ảnh và video đánh dấu spoiler dưới dạng bản xem trước bị làm mờ thay vì nút hiện.
++reading-chat-reading-settings-show-link-previews = Hiển thị bản xem trước liên kết
++reading-chat-reading-settings-show-link-previews-description = Hiển thị thẻ cho các trang được liên kết. Khi tắt, mỗi liên kết có bản xem trước hiện một dòng và chỉ tải bản xem trước khi bạn mở.
++reading-chat-reading-settings-show-linked-media = Hiển thị phương tiện gửi dưới dạng liên kết
++reading-chat-reading-settings-show-linked-media-description = Hiển thị ảnh, GIF, video và âm thanh gửi dưới dạng liên kết. Khi tắt, không tải gì cho đến khi bạn mở.
++reading-chat-reading-settings-show-attachment-media = Hiển thị ảnh và video đã tải lên
++reading-chat-reading-settings-show-attachment-media-description = Hiển thị ảnh và video đã tải lên Discord. Khi tắt, chúng hiện dưới dạng tệp và không tải gì cho đến khi bạn mở.
++folded-media-show-preview = Hiện bản xem trước
++folded-media-link-preview = Bản xem trước liên kết
+ reading-chat-reading-settings-hide-blocked-messages = Ẩn tin nhắn của người dùng bị chặn
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-hide-blocked-messages-description = Theo mặc định, tin nhắn của người dùng bị chặn được thu gọn thành một hàng "Tin nhắn bị chặn". Bật tùy chọn này để xóa hẳn các hàng đó trên thiết bị này. Tin nhắn vẫn ở trên Discord và trạng thái chưa đọc/đã đọc không thay đổi.
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index 34f6857b..0c7daa19 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -2352,6 +2352,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = 隐藏图片与 GIF 链
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = 已显示图片或 GIF 预览时，隐藏独立链接。
+ reading-chat-reading-settings-blur-spoiler-media = 模糊显示剧透媒体
+ reading-chat-reading-settings-blur-spoiler-media-description = 将标记为剧透的图片和视频显示为模糊预览，而不是隐藏在显示按钮后。
++reading-chat-reading-settings-show-link-previews = 显示链接预览
++reading-chat-reading-settings-show-link-previews-description = 为链接的页面显示卡片。关闭后，每个有预览的链接显示为一行，只有在你打开时才加载预览。
++reading-chat-reading-settings-show-linked-media = 显示以链接发布的媒体
++reading-chat-reading-settings-show-linked-media-description = 显示以链接发布的图片、GIF、视频和音频。关闭后，在你打开之前不会下载任何内容。
++reading-chat-reading-settings-show-attachment-media = 显示上传的图片和视频
++reading-chat-reading-settings-show-attachment-media-description = 显示上传到 Discord 的图片和视频。关闭后，它们显示为文件，在你打开之前不会下载任何内容。
++folded-media-show-preview = 显示预览
++folded-media-link-preview = 链接预览
+ reading-chat-reading-settings-hide-blocked-messages = 隐藏已屏蔽用户的消息
+ reading-chat-reading-settings-hide-blocked-messages-description = 默认情况下，已屏蔽用户的消息会折叠为一行“已屏蔽的消息”。开启后，此设备上将完全移除这些行。消息仍保留在 Discord 上，已读/未读状态也不会改变。
+ reading-chat-reading-settings-hide-ignored-messages = 同时隐藏已忽略用户的消息
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index 34ec529e..2973a3d2 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -2352,6 +2352,14 @@ reading-chat-reading-settings-hide-image-and-gif-links = 隱藏圖片與 GIF 連
+ reading-chat-reading-settings-hide-standalone-links-when-their-image-or-gif-preview-is = 已顯示圖片或 GIF 預覽時，隱藏獨立連結。
+ reading-chat-reading-settings-blur-spoiler-media = 模糊顯示劇透媒體
+ reading-chat-reading-settings-blur-spoiler-media-description = 將標記為劇透的圖片與影片顯示為模糊預覽，而不是隱藏在顯示按鈕後。
++reading-chat-reading-settings-show-link-previews = 顯示連結預覽
++reading-chat-reading-settings-show-link-previews-description = 為連結的頁面顯示卡片。關閉後，每個有預覽的連結會顯示為一行，只有在你開啟時才載入預覽。
++reading-chat-reading-settings-show-linked-media = 顯示以連結發佈的媒體
++reading-chat-reading-settings-show-linked-media-description = 顯示以連結發佈的圖片、GIF、影片與音訊。關閉後，在你開啟之前不會下載任何內容。
++reading-chat-reading-settings-show-attachment-media = 顯示上傳的圖片與影片
++reading-chat-reading-settings-show-attachment-media-description = 顯示上傳到 Discord 的圖片與影片。關閉後，它們會顯示為檔案，在你開啟之前不會下載任何內容。
++folded-media-show-preview = 顯示預覽
++folded-media-link-preview = 連結預覽
+ reading-chat-reading-settings-hide-blocked-messages = 隱藏已封鎖使用者的訊息
+ reading-chat-reading-settings-hide-blocked-messages-description = 已封鎖使用者的訊息預設會收合成一列「已封鎖的訊息」。開啟後，這台裝置會完全移除這些列。訊息仍保留在 Discord 上，已讀／未讀狀態也不會改變。
+ reading-chat-reading-settings-hide-ignored-messages = 也隱藏已忽略使用者的訊息
+diff --git a/crates/ui/src/attachments.rs b/crates/ui/src/attachments.rs
+index ac58d62b..8fd3f82e 100644
+--- a/crates/ui/src/attachments.rs
++++ b/crates/ui/src/attachments.rs
+@@ -543,8 +543,20 @@ pub(crate) fn show_subset(
+ 	card_surface: design::MessageCardSurface,
+ 	mut spoiler_reveals: Option<&mut Vec<Id>>,
+ ) {
+-	for group in attachments.chunk_by(|a, b| a.is_image() == b.is_image()) {
+-		if group[0].is_image() {
++	// A folded image or video draws as its file card until the reader opens it.
++	let ctx = ui.ctx().clone();
++	let folded = |a: &Attachment| {
++		(a.is_image() || a.is_video())
++			&& crate::folded_media::folded(
++				&ctx,
++				crate::folded_media::Kind::Attachment,
++				message.id,
++				|| crate::folded_media::Item::Attachment(a.id),
++			)
++	};
++	let inline_image = |a: &Attachment| a.is_image() && !folded(a);
++	for group in attachments.chunk_by(|a, b| inline_image(a) == inline_image(b)) {
++		if inline_image(&group[0]) {
+ 			let (columns, size) = image_layout(group.len(), ui.available_width());
+ 			ui.scope(|ui| {
+ 				ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+@@ -656,7 +668,23 @@ pub(crate) fn show_subset(
+ 		} else {
+ 			for attachment in group {
+ 				ui.push_id(("attachment", attachment.id), |ui| {
+-					if attachment.is_video() {
++					if folded(attachment) {
++						// An unrevealed spoiler keeps its name and download hidden; opening hands
++						// it to the usual spoiler reveal.
++						let concealed = spoiler_reveals.as_deref().is_some_and(|revealed| {
++							crate::embeds::attachment_spoiler(attachment)
++								&& !revealed.contains(&attachment.id)
++						});
++						if !concealed {
++							file_card(ui, attachment, download, demo, surface, card_surface);
++						}
++						let open = crate::folded_media::open_button(
++							ui,
++							message.id,
++							crate::folded_media::Item::Attachment(attachment.id),
++						);
++						surface.keep(&open);
++					} else if attachment.is_video() {
+ 						let concealed = spoiler_reveals.as_deref().is_some_and(|revealed| {
+ 							crate::embeds::attachment_spoiler(attachment)
+ 								&& !revealed.contains(&attachment.id)
+diff --git a/crates/ui/src/embeds.rs b/crates/ui/src/embeds.rs
+index 8b7d7d0b..5589fb4d 100644
+--- a/crates/ui/src/embeds.rs
++++ b/crates/ui/src/embeds.rs
+@@ -363,6 +363,109 @@ fn gallery_len(embeds: &[Embed]) -> usize {
+ 		.count()
+ }
+ 
++/// Each drawn embed group, with its position: one card or one gallery.
++fn groups(embeds: &[Embed]) -> impl Iterator<Item = (usize, &[Embed])> + '_ {
++	let mut index = 0;
++	std::iter::from_fn(move || {
++		(index < embeds.len()).then(|| {
++			let start = index;
++			index += gallery_len(&embeds[start..]);
++			(start, &embeds[start..index])
++		})
++	})
++}
++
++/// Media posted as a link: the image, GIF, video or audio the card draws is the content itself,
++/// including a SoundCloud track Serein streams. Other embeds, including hosted players such as
++/// YouTube that draw a thumbnail, preview a linked page.
++fn linked_media(embed: &Embed) -> bool {
++	inline_image(embed).is_some()
++		|| audio_link(embed).is_some()
++		|| soundcloud_track(embed).is_some()
++		|| (embed.kind == "video"
++			&& (video_attachment(embed).is_some() || clip_media(embed).is_some()))
++}
++
++fn fold_kind(embed: &Embed) -> crate::folded_media::Kind {
++	if linked_media(embed) {
++		crate::folded_media::Kind::LinkedMedia
++	} else {
++		crate::folded_media::Kind::LinkPreview
++	}
++}
++
++/// Whether linked media of `message` is folded, so the links naming it stay in its text.
++pub(crate) fn linked_media_folded(ctx: &egui::Context, message: &Message) -> bool {
++	!message.embeds_suppressed
++		&& groups(&message.embeds).any(|(index, group)| {
++			linked_media(&group[0])
++				&& crate::folded_media::folded(
++					ctx,
++					crate::folded_media::Kind::LinkedMedia,
++					message.id,
++					|| crate::folded_media::Item::embeds(index, group),
++				)
++		})
++}
++
++/// A folded embed: what it names and where it leads, with the button that draws it. The link
++/// opens through the same confirmation as any other; nothing of the embed is downloaded.
++fn folded_row(
++	ui: &mut egui::Ui,
++	message: &Message,
++	(index, group): (usize, &[Embed]),
++	opening: &mut Option<String>,
++) {
++	let embed = &group[0];
++	let target = embed
++		.url
++		.as_deref()
++		.or_else(|| inline_image(embed).and_then(|media| media.url.as_deref()));
++	let host = target.and_then(crate::folded_media::host);
++	let host = host.as_deref();
++	let named = |name: &str| !name.trim().is_empty();
++	// The last path segment, never part of the host: `https://example.org` names no file.
++	let file = target
++		.and_then(|url| url.split_once("://"))
++		.and_then(|(_, rest)| rest.split(['?', '#']).next())
++		.and_then(|rest| rest.split_once('/'))
++		.and_then(|(_, path)| path.rsplit('/').next())
++		.filter(|name| named(name));
++	let label = embed
++		.title
++		.as_deref()
++		.filter(|title| named(title))
++		.or_else(|| {
++			[&embed.provider, &embed.author]
++				.into_iter()
++				.flatten()
++				.map(|author| author.name.as_str())
++				.find(|name| named(name))
++		})
++		.or(file.filter(|_| linked_media(embed)))
++		.or(host)
++		.map_or_else(
++			|| crate::i18n::translate("folded-media-link-preview"),
++			|label| label.chars().take(256).collect(),
++		);
++	ui.horizontal_wrapped(|ui| {
++		link(ui, &label, target, opening, false);
++		if let Some(host) = host.filter(|host| *host != label) {
++			ui.label(
++				RichText::new(host)
++					.small()
++					.color(crate::design::palette(ui).muted),
++			);
++		}
++		crate::folded_media::open_button(
++			ui,
++			message.id,
++			crate::folded_media::Item::embeds(index, group),
++		);
++	});
++	ui.add_space(6.0);
++}
++
+ fn gallery_rect(count: usize, index: usize, width: f32) -> egui::Rect {
+ 	let gap = 4.0_f32.min(width / 4.0);
+ 	if count >= 5 && width >= 300.0 {
+@@ -906,6 +1009,15 @@ pub fn show(
+ 			index += count;
+ 			continue;
+ 		}
++		if crate::folded_media::folded(ui.ctx(), fold_kind(embed), message.id, || {
++			crate::folded_media::Item::embeds(index, group)
++		}) {
++			ui.push_id(("embed", index), |ui| {
++				folded_row(ui, message, (index, group), opening);
++			});
++			index += count;
++			continue;
++		}
+ 		let source_url = source_fallback(
+ 			message,
+ 			embed,
+@@ -1827,6 +1939,37 @@ mod tests {
+ 		assert!(edges[0] >= 300, "{}", edges[0]);
+ 	}
+ 
++	/// Everything Serein plays or draws from the linked file itself follows the linked-media
++	/// switch; a hosted player that draws a page thumbnail stays a link preview.
++	#[test]
++	fn linked_media_covers_every_played_or_drawn_file() {
++		let media = |url: &str| {
++			Some(model::EmbedMedia {
++				url: Some(url.into()),
++				..Default::default()
++			})
++		};
++		let soundcloud = model::Embed {
++			kind: "rich".into(),
++			video: media(
++				"https://w.soundcloud.com/player/?url=https%3A%2F%2Fapi.soundcloud.com%2Ftracks%2F1",
++			),
++			..Default::default()
++		};
++		let bare_video = model::Embed {
++			kind: "video".into(),
++			video: media("https://example.org/clip.mp4"),
++			..Default::default()
++		};
++		let hosted_player = model::Embed {
++			kind: "video".into(),
++			thumbnail: media("https://example.org/thumbnail.jpg"),
++			..bare_video.clone()
++		};
++		assert!(linked_media(&soundcloud) && linked_media(&bare_video));
++		assert!(!linked_media(&hosted_player));
++	}
++
+ 	#[test]
+ 	fn a_soundcloud_card_streams_only_the_hosted_players_own_track() {
+ 		let card = |video: String| {
+diff --git a/crates/ui/src/folded_media.rs b/crates/ui/src/folded_media.rs
+new file mode 100644
+index 00000000..30a370de
+--- /dev/null
++++ b/crates/ui/src/folded_media.rs
+@@ -0,0 +1,155 @@
++//! Chat media and link previews that the reader's preferences fold away. A folded item draws
++//! as a row naming it, and nothing it would show is downloaded until the reader opens it.
++use model::{Id, LinkMediaPreferences};
++use std::collections::VecDeque;
++
++const PREFERENCES: &str = "link-media-preferences";
++const OPENED: &str = "link-media-opened";
++/// Items opened this session, oldest forgotten first, so folding resumes for old messages.
++const MAX_OPENED: usize = 512;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Kind {
++	LinkPreview,
++	LinkedMedia,
++	Attachment,
++}
++
++/// One foldable item of a message: an embed group by its position and content, so an edited or
++/// reordered embed folds again and identical cards open apart, or an attachment, whose content
++/// never changes under its id.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Item {
++	Embed(u64),
++	Attachment(Id),
++}
++
++impl Item {
++	pub(crate) fn embeds(position: usize, group: &[model::Embed]) -> Self {
++		use std::hash::{Hash, Hasher};
++		let mut hasher = std::collections::hash_map::DefaultHasher::new();
++		(position, group).hash(&mut hasher);
++		Self::Embed(hasher.finish())
++	}
++}
++
++#[derive(Clone, Default)]
++struct Opened(VecDeque<(Id, Item)>);
++
++/// Publishes this frame's preferences for [`folded`] to read; unpublished means all shown.
++pub(crate) fn publish(ctx: &egui::Context, preferences: LinkMediaPreferences) {
++	ctx.data_mut(|data| data.insert_temp(egui::Id::unique(PREFERENCES), preferences));
++}
++
++/// Whether `item` of `message` draws as a folded row instead of its media or card.
++/// `item` is only built when `kind` is hidden.
++pub(crate) fn folded(
++	ctx: &egui::Context,
++	kind: Kind,
++	message: Id,
++	item: impl FnOnce() -> Item,
++) -> bool {
++	let preferences = ctx
++		.data(|data| data.get_temp::<LinkMediaPreferences>(egui::Id::unique(PREFERENCES)))
++		.unwrap_or_default();
++	let shown = match kind {
++		Kind::LinkPreview => preferences.link_previews,
++		Kind::LinkedMedia => preferences.linked_media,
++		Kind::Attachment => preferences.attachment_media,
++	};
++	!shown
++		&& !ctx.data_mut(|data| {
++			data.get_temp_mut_or_default::<Opened>(egui::Id::unique(OPENED))
++				.0
++				.contains(&(message, item()))
++		})
++}
++
++fn open(ctx: &egui::Context, message: Id, item: Item) {
++	ctx.data_mut(|data| {
++		let opened = &mut data
++			.get_temp_mut_or_default::<Opened>(egui::Id::unique(OPENED))
++			.0;
++		if !opened.contains(&(message, item)) {
++			if opened.len() == MAX_OPENED {
++				opened.pop_front();
++			}
++			opened.push_back((message, item));
++		}
++	});
++}
++
++/// The folded row's button; opening draws the item from the next frame on.
++pub(crate) fn open_button(ui: &mut egui::Ui, message: Id, item: Item) -> egui::Response {
++	let button = ui.button(crate::i18n::translate("folded-media-show-preview"));
++	if button.clicked() {
++		open(ui.ctx(), message, item);
++		ui.ctx().request_repaint();
++	}
++	button
++}
++
++/// The host of an `http(s)` address, for a folded row to name where it leads.
++pub(crate) fn host(address: &str) -> Option<String> {
++	let parsed = url::Url::parse(address).ok()?;
++	matches!(parsed.scheme(), "http" | "https")
++		.then(|| parsed.host_str().map(str::to_owned))
++		.flatten()
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn opening_is_per_item_and_bounded_and_only_folds_hidden_kinds() {
++		let ctx = egui::Context::default();
++		let message = Id(1);
++		let first = Item::Embed(0);
++		assert!(
++			!folded(&ctx, Kind::LinkPreview, message, || first),
++			"unpublished shows all"
++		);
++		publish(
++			&ctx,
++			LinkMediaPreferences {
++				link_previews: false,
++				linked_media: true,
++				attachment_media: false,
++			},
++		);
++		assert!(folded(&ctx, Kind::LinkPreview, message, || first));
++		assert!(!folded(&ctx, Kind::LinkedMedia, message, || first));
++		open(&ctx, message, first);
++		assert!(!folded(&ctx, Kind::LinkPreview, message, || first));
++		assert!(folded(&ctx, Kind::LinkPreview, message, || Item::Embed(1)));
++		assert!(folded(&ctx, Kind::LinkPreview, Id(2), || first));
++		for id in 2..=MAX_OPENED as u64 + 1 {
++			open(&ctx, Id(id), Item::Attachment(Id(id)));
++		}
++		assert!(
++			folded(&ctx, Kind::LinkPreview, message, || first),
++			"the oldest opening is forgotten past the bound"
++		);
++		assert!(!folded(
++			&ctx,
++			Kind::Attachment,
++			Id(MAX_OPENED as u64 + 1),
++			|| Item::Attachment(Id(MAX_OPENED as u64 + 1))
++		));
++	}
++
++	#[test]
++	fn host_names_only_the_server() {
++		// A deceptive user part must not pass for the destination.
++		assert_eq!(
++			host("https://example.org@evil.test:8443/a?b#c").as_deref(),
++			Some("evil.test")
++		);
++		assert_eq!(
++			host("https://[2001:db8::1]:443/image.png").as_deref(),
++			Some("[2001:db8::1]")
++		);
++		assert_eq!(host("ftp://example.org/x"), None);
++	}
++}
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 31d8dc5a..604bc491 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -54,6 +54,7 @@ mod extension_admin_actions;
+ mod extension_app;
+ mod extension_server_actions;
+ mod extensions_ui;
++mod folded_media;
+ mod interface_tweaks;
+ mod interface_ui;
+ mod new_message;
+@@ -454,6 +455,8 @@ pub struct MessagingUi {
+ 	pub hide_chat_server_tags: bool,
+ 	/// How concealed spoiler images and videos appear in chat before the reader reveals them.
+ 	pub spoiler_media_style: model::SpoilerMediaStyle,
++	/// Which link previews and media draw by themselves; hidden ones fold until opened.
++	pub link_media: model::LinkMediaPreferences,
+ 	pub show_hidden_channels: bool,
+ 	pub text_sizes: model::TextSizes,
+ 	/// Folds the home list's message requests away; the device preference restores it.
+@@ -1727,6 +1730,7 @@ impl MessagingUi {
+ 			hide_ignored_messages: self.hide_ignored_messages,
+ 			hide_chat_server_tags: self.hide_chat_server_tags,
+ 			spoiler_media_style: self.spoiler_media_style,
++			link_media: self.link_media,
+ 			startup_enabled: self.startup_enabled,
+ 			startup_minimized: self.startup_minimized,
+ 			startup_available: self.startup_available,
+@@ -5832,6 +5836,7 @@ impl MessagingUi {
+ 	fn show_frame(&mut self, ui: &mut egui::Ui, state: &mut State) -> Vec<Command> {
+ 		self.clear_inactive_composer_undo(ui.ctx(), state.generation, state.selected);
+ 		interface_tweaks::publish(ui.ctx(), &self.interface_tweaks);
++		folded_media::publish(ui.ctx(), self.link_media);
+ 		rtl::scope(
+ 			ui.ctx(),
+ 			state.generation,
+@@ -5990,6 +5995,8 @@ impl MessagingUi {
+ 		self.extensions.begin_theme_editor_frame();
+ 		if self.settings.open {
+ 			self.show_settings(&ctx, state, &mut commands);
++			// Messages drawn after settings this frame must not load what a switch just hid.
++			folded_media::publish(&ctx, self.link_media);
+ 			if self.extensions.previewing_theme() {
+ 				self.settings.open = false;
+ 			}
+@@ -6888,6 +6895,7 @@ impl MessagingUi {
+ 				self.timeline.hide_server_tags =
+ 					self.hide_chat_server_tags || self.cosmetics.hide_clan_tags;
+ 				self.timeline.spoiler_media_style = self.spoiler_media_style;
++				self.timeline.link_media = self.link_media;
+ 				self.timeline.compact_messages = self.reading_preferences.compact_messages;
+ 				self.timeline.double_click_reaction = self
+ 					.reading_preferences
+diff --git a/crates/ui/src/reading.rs b/crates/ui/src/reading.rs
+index c9fde158..56cfae0b 100644
+--- a/crates/ui/src/reading.rs
++++ b/crates/ui/src/reading.rs
+@@ -182,6 +182,27 @@ impl MessagingUi {
+ 					model::SpoilerMediaStyle::Button
+ 				};
+ 			}
++			// Hidden kinds fold into rows that download nothing until opened one at a time.
++			for (key, description, value) in [
++				(
++					"reading-chat-reading-settings-show-link-previews",
++					"reading-chat-reading-settings-show-link-previews-description",
++					&mut self.link_media.link_previews,
++				),
++				(
++					"reading-chat-reading-settings-show-linked-media",
++					"reading-chat-reading-settings-show-linked-media-description",
++					&mut self.link_media.linked_media,
++				),
++				(
++					"reading-chat-reading-settings-show-attachment-media",
++					"reading-chat-reading-settings-show-attachment-media-description",
++					&mut self.link_media.attachment_media,
++				),
++			] {
++				design::card_divider(ui);
++				design::switch(ui, key, Some(description), value);
++			}
+ 			design::card_divider(ui);
+ 			design::switch(
+ 				ui,
+@@ -299,6 +320,7 @@ impl MessagingUi {
+ 			self.hide_ignored_messages = false;
+ 			self.hide_chat_server_tags = false;
+ 			self.spoiler_media_style = model::SpoilerMediaStyle::default();
++			self.link_media = model::LinkMediaPreferences::default();
+ 			value.compact_messages = defaults.compact_messages;
+ 			value.double_click_reaction_enabled = defaults.double_click_reaction_enabled;
+ 			value.double_click_reaction = defaults.double_click_reaction;
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index a6c9f383..c6666d42 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -77,6 +77,8 @@ pub struct TimelineView {
+ 	applied_compact_messages: bool,
+ 	pub(super) spoiler_media_style: model::SpoilerMediaStyle,
+ 	applied_spoiler_media_style: model::SpoilerMediaStyle,
++	pub(super) link_media: model::LinkMediaPreferences,
++	applied_link_media: model::LinkMediaPreferences,
+ 	pub(super) gif_favorite: Option<model::Gif>,
+ 	pub(super) invite_requests: Vec<String>,
+ 	pub(super) invite_action: Option<crate::invites::Action>,
+@@ -3055,6 +3057,8 @@ impl TimelineView {
+ 				hide_server_tags: self.hide_server_tags,
+ 				spoiler_media_style: self.spoiler_media_style,
+ 				applied_spoiler_media_style: self.spoiler_media_style,
++				link_media: self.link_media,
++				applied_link_media: self.link_media,
+ 				instant_scrolling: self.instant_scrolling,
+ 				suppressed_deleted_highlight: std::mem::take(
+ 					&mut self.suppressed_deleted_highlight,
+@@ -3167,7 +3171,8 @@ impl TimelineView {
+ 			|| self.hide_ignored_messages != self.applied_hide_ignored_messages
+ 			|| self.compact_messages != self.applied_compact_messages
+ 			|| self.hide_server_tags != self.applied_hide_server_tags
+-			|| self.spoiler_media_style != self.applied_spoiler_media_style;
++			|| self.spoiler_media_style != self.applied_spoiler_media_style
++			|| self.link_media != self.applied_link_media;
+ 		let dimensions_changed = width_changed || content_dimensions_changed;
+ 		self.applied_hide_media_links = self.hide_media_links;
+ 		self.applied_hide_blocked_messages = self.hide_blocked_messages;
+@@ -3175,6 +3180,7 @@ impl TimelineView {
+ 		self.applied_compact_messages = self.compact_messages;
+ 		self.applied_hide_server_tags = self.hide_server_tags;
+ 		self.applied_spoiler_media_style = self.spoiler_media_style;
++		self.applied_link_media = self.link_media;
+ 		// The extension tweak and the device preference are alternatives for the same filter; a
+ 		// plugin can only turn blocked rows off, and only the preference widens it to ignored
+ 		// authors.
+@@ -4724,6 +4730,10 @@ impl TimelineView {
+ 												&& !(self.hide_media_links
+ 													&& crate::embeds::standalone_media_links(
+ 														message,
++													)
++													&& !crate::embeds::linked_media_folded(
++														ui.ctx(),
++														message,
+ 													)) {
+ 												let jumbo = formatted.jumbo();
+ 												text_line = ui
+@@ -12003,6 +12013,28 @@ mod tests {
+ 				.all(|key| !key.starts_with("media:")),
+ 			"Hidden attachments must not request media in button mode; the visible author avatar is independent"
+ 		);
++		// Folded uploads still keep an unrevealed spoiler's name and download hidden, also in
++		// blur mode, where each spoiler is concealed on its own.
++		view.spoiler_media_style = model::SpoilerMediaStyle::Blur;
++		crate::folded_media::publish(
++			&ctx,
++			model::LinkMediaPreferences {
++				attachment_media: false,
++				..Default::default()
++			},
++		);
++		render(&mut view, &mut state, &mut images);
++		let folded = render(&mut view, &mut state, &mut images);
++		assert!(!folded.contains("SPOILER_hidden.png") && !folded.contains("Download"));
++		assert!(folded.contains("Show preview"), "{folded}");
++		assert!(
++			images
++				.take_requests()
++				.iter()
++				.all(|key| !key.starts_with("media:"))
++		);
++		crate::folded_media::publish(&ctx, model::LinkMediaPreferences::default());
++		view.spoiler_media_style = model::SpoilerMediaStyle::Button;
+ 		// Switching channels in Button mode must keep Button mode on the very first frame.
+ 		let previous_channel = state.selected;
+ 		state.selected = Some(Id(999));
+@@ -12567,6 +12599,210 @@ mod tests {
+ 			);
+ 		}
+ 	}
++
++	/// Hidden previews fold into rows that request nothing, keep the link text readable, and
++	/// open one at a time.
++	#[test]
++	fn folded_media_requests_nothing_until_its_own_row_opens() {
++		let channel = Id(2);
++		let mut message = test_support::message(30, channel);
++		message.content = "https://example.org/cat.png https://example.org/article".into();
++		let external = |name: &str| model::EmbedMedia {
++			url: Some(format!("https://example.org/{name}")),
++			proxy_url: Some(format!(
++				"https://media.discordapp.net/external/0123456789abcdef0123/https/example.org/{name}"
++			)),
++			width: 320,
++			height: 120,
++			..Default::default()
++		};
++		message.embeds = vec![
++			model::Embed {
++				kind: "image".into(),
++				url: Some("https://example.org/cat.png".into()),
++				thumbnail: Some(external("cat.png")),
++				..Default::default()
++			},
++			model::Embed {
++				kind: "article".into(),
++				title: Some("Synthetic article".into()),
++				description: Some("Article description".into()),
++				url: Some("https://example.org/article".into()),
++				thumbnail: Some(external("article.png")),
++				..Default::default()
++			},
++		];
++		message.attachments = vec![model::Attachment {
++			duration_ms: None,
++			waveform: Vec::new(),
++			id: Id(7),
++			filename: "upload.png".into(),
++			description: None,
++			content_type: Some("image/png".into()),
++			size: 100,
++			spoiler: false,
++			media: model::EmbedMedia {
++				url: Some("https://cdn.discordapp.com/attachments/2/7/upload.png".into()),
++				width: 320,
++				height: 120,
++				..Default::default()
++			},
++		}];
++		// Only collects image request keys; there is no network worker in this test.
++		let mut state = State {
++			selected: Some(channel),
++			..Default::default()
++		};
++		state
++			.timeline
++			.insert(message.clone(), false, false)
++			.unwrap();
++		let mut view = TimelineView {
++			channel: state.selected,
++			hide_media_links: true,
++			..Default::default()
++		};
++		let mut images = crate::avatars::Avatars::default();
++		let ctx = egui::Context::default();
++		let hidden = model::LinkMediaPreferences {
++			link_previews: false,
++			linked_media: false,
++			attachment_media: false,
++		};
++		let mut render = |state: &mut State, events: Vec<egui::Event>| {
++			let output = ctx.run_ui(
++				egui::RawInput {
++					screen_rect: Some(egui::Rect::from_min_size(
++						egui::Pos2::ZERO,
++						egui::vec2(900.0, 900.0),
++					)),
++					events,
++					..Default::default()
++				},
++				|ui| {
++					crate::folded_media::publish(ui.ctx(), hidden);
++					view.show(
++						ui,
++						state,
++						&mut None,
++						&mut None,
++						(&mut images, &mut crate::profiles::ProfileSession::default()),
++						None,
++					)
++				},
++			);
++			fn walk(shape: &egui::Shape, labels: &mut Vec<(String, egui::Rect)>) {
++				match shape {
++					egui::Shape::Text(text) => labels.push((
++						text.galley.job.text.clone(),
++						text.galley.rect.translate(text.pos.to_vec2()),
++					)),
++					egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, labels)),
++					_ => {}
++				}
++			}
++			let mut labels = Vec::new();
++			output
++				.shapes
++				.iter()
++				.for_each(|shape| walk(&shape.shape, &mut labels));
++			output.drop_without_applying_deltas();
++			(labels, images.take_requests())
++		};
++		let click = |pos: egui::Pos2| {
++			vec![
++				egui::Event::PointerMoved(pos),
++				egui::Event::PointerButton {
++					pos,
++					button: egui::PointerButton::Primary,
++					pressed: true,
++					modifiers: Default::default(),
++				},
++				egui::Event::PointerButton {
++					pos,
++					button: egui::PointerButton::Primary,
++					pressed: false,
++					modifiers: Default::default(),
++				},
++			]
++		};
++		let (_, mut requests) = render(&mut state, Vec::new());
++		let (labels, second) = render(&mut state, Vec::new());
++		requests.extend(second);
++		let text = |labels: &[(String, egui::Rect)], wanted: &str| {
++			labels.iter().any(|(text, _)| text.contains(wanted))
++		};
++		let buttons: Vec<egui::Rect> = labels
++			.iter()
++			.filter(|(text, _)| text == "Show preview")
++			.map(|(_, rect)| *rect)
++			.collect();
++		assert_eq!(buttons.len(), 3, "{labels:?}");
++		assert!(text(&labels, "Synthetic article") && text(&labels, "upload.png"));
++		assert!(!text(&labels, "Article description"));
++		// A folded image link keeps its address readable even where media links are hidden.
++		assert!(text(&labels, "https://example.org/cat.png"), "{labels:?}");
++		assert!(
++			requests.iter().all(|key| !key.starts_with("media:")),
++			"folded items must not request media: {requests:?}"
++		);
++		// Attachments draw before embeds, so the first row is the upload.
++		let open = buttons[0].center();
++		let (_, mut requests) = render(&mut state, click(open));
++		let (_, next) = render(&mut state, Vec::new());
++		requests.extend(next);
++		let (labels, last) = render(&mut state, Vec::new());
++		requests.extend(last);
++		assert_eq!(
++			labels
++				.iter()
++				.filter(|(text, _)| text == "Show preview")
++				.count(),
++			2
++		);
++		let media: Vec<_> = requests
++			.iter()
++			.filter(|key| key.starts_with("media:"))
++			.collect();
++		assert!(
++			!media.is_empty() && media.iter().all(|key| key.contains("/attachments/2/7/")),
++			"only the opened upload loads: {requests:?}"
++		);
++		// An opening belongs to the embed the reader saw: a replaced link folds again.
++		let buttons: Vec<egui::Rect> = labels
++			.iter()
++			.filter(|(text, _)| text == "Show preview")
++			.map(|(_, rect)| *rect)
++			.collect();
++		render(&mut state, click(buttons[0].center()));
++		let (labels, _) = render(&mut state, Vec::new());
++		assert_eq!(
++			labels
++				.iter()
++				.filter(|(text, _)| text == "Show preview")
++				.count(),
++			1
++		);
++		message.embeds[0].url = Some("https://example.org/dog.png".into());
++		message.embeds[0].thumbnail = Some(external("dog.png"));
++		state.timeline.insert(message, true, false).unwrap();
++		state.revision += 1;
++		let (_, mut requests) = render(&mut state, Vec::new());
++		let (labels, last) = render(&mut state, Vec::new());
++		requests.extend(last);
++		assert_eq!(
++			labels
++				.iter()
++				.filter(|(text, _)| text == "Show preview")
++				.count(),
++			2,
++			"{labels:?}"
++		);
++		assert!(
++			requests.iter().all(|key| !key.contains("dog.png")),
++			"a replaced embed must not inherit the opening: {requests:?}"
++		);
++	}
+ }
+ 
+ /// Offline check that the gesture uses its saved preset instead of recommendations.

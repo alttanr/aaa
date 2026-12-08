@@ -1,0 +1,131 @@
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 7a7dfdfc..3703a2a2 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -1359,6 +1359,7 @@ impl MessagingUi {
+ 				.map(Tile::Stream),
+ 		);
+ 		tiles.extend(entries.iter().map(Tile::Participant));
++		self.filter_stage_tiles(state, channel, &mut tiles);
+ 		tiles
+ 	}
+ 
+@@ -3867,20 +3868,7 @@ impl MessagingUi {
+ 				);
+ 				egui::Popup::menu(&more)
+ 					.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+-					.show(|ui| {
+-						let label = crate::i18n::translate_if_key(if deafened {
+-							"Undeafen"
+-						} else {
+-							"Deafen"
+-						});
+-						if ui
+-							.add_enabled(voice_toggles, egui::Button::new(label))
+-							.clicked()
+-						{
+-							deafen_clicked = true;
+-							ui.close();
+-						}
+-					});
++					.show(|ui| self.call_options_menu(ui, state));
+ 			});
+ 		}
+ 		// While a watched share is enlarged, the red action stops watching, as in Discord.
+@@ -7526,3 +7514,96 @@ mod tests {
+ 		);
+ 	}
+ }
++
++// ---- Serein Mods: Discord's "More call options" menu ------------------------------------------
++
++/// View toggles from the More call options menu; they last until Serein closes.
++static SHOW_OWN_CAMERA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
++static SHOW_NON_VIDEO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
++
++impl MessagingUi {
++	/// Hides your own camera tile and/or participants without video, as the menu asks.
++	/// Never hides every tile.
++	fn filter_stage_tiles(&self, state: &State, channel: Id, tiles: &mut Vec<Tile<'_>>) {
++		use std::sync::atomic::Ordering::Relaxed;
++		let (show_own, show_non_video) = (SHOW_OWN_CAMERA.load(Relaxed), SHOW_NON_VIDEO.load(Relaxed));
++		if show_own && show_non_video {
++			return;
++		}
++		let own = state.user.as_ref().map(|user| user.id);
++		let keep: Vec<bool> = tiles
++			.iter()
++			.map(|tile| match tile {
++				Tile::Participant(entry) => {
++					let video = self.tile_has_video(state, channel, tile);
++					if Some(entry.participant.user) == own && video {
++						show_own
++					} else {
++						video || show_non_video
++					}
++				}
++				_ => true,
++			})
++			.collect();
++		if keep.iter().any(|keep| *keep) {
++			let mut index = 0;
++			tiles.retain(|_| {
++				index += 1;
++				keep[index - 1]
++			});
++		}
++	}
++
++	/// Invite to Voice, Grid View, Show My Own Camera, Show Non-Video Participants and
++	/// Voice & Video Settings.
++	fn call_options_menu(&mut self, ui: &mut egui::Ui, state: &State) {
++		use std::sync::atomic::Ordering::Relaxed;
++		ui.set_min_width(240.0);
++		let call = state.voice.active.as_ref().map(|call| (call.guild, call.channel));
++		let invite = call
++			.and_then(|(guild, channel)| guild.map(|guild| (guild, channel)))
++			.filter(|(guild, channel)| state.can_create_server_invite(*guild, *channel));
++		let can_invite =
++			invite.is_some() && !state.server_invite_pending() && !state.server_action_pending();
++		if ui
++			.add_enabled(can_invite, egui::Button::new("Invite to Voice"))
++			.on_disabled_hover_text("You can invite people to server voice channels you may create invites for.")
++			.clicked()
++		{
++			self.channel_menu.invite_requested = invite;
++			ui.close();
++		}
++		ui.separator();
++		if let Some((_, channel)) = call {
++			let entries = stage_participants(state, channel);
++			let video_focus = self
++				.stage_tiles(state, channel, &entries)
++				.iter()
++				.find(|tile| self.tile_has_video(state, channel, tile))
++				.map(Tile::focus);
++			let mut grid = self.voice_focus.is_none();
++			let toggle = ui
++				.add_enabled(
++					video_focus.is_some() || !grid,
++					egui::Checkbox::new(&mut grid, "Grid View"),
++				)
++				.on_disabled_hover_text("Focus view needs someone's video or stream on the stage.");
++			if toggle.changed() {
++				self.voice_focus = if grid { None } else { video_focus };
++			}
++		}
++		let mut own = SHOW_OWN_CAMERA.load(Relaxed);
++		if ui.checkbox(&mut own, "Show My Own Camera").changed() {
++			SHOW_OWN_CAMERA.store(own, Relaxed);
++		}
++		let mut non_video = SHOW_NON_VIDEO.load(Relaxed);
++		if ui.checkbox(&mut non_video, "Show Non-Video Participants").changed() {
++			SHOW_NON_VIDEO.store(non_video, Relaxed);
++		}
++		ui.separator();
++		if ui.button("Voice & Video Settings").clicked() {
++			self.open_voice_settings();
++			ui.close();
++		}
++	}
++}

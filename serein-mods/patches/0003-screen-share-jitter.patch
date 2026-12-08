@@ -1,0 +1,491 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 429a64db4..fda83a80f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1645,6 +1645,7 @@ dependencies = [
+  "openmls_rust_crypto",
+  "opus2",
+  "platform",
++ "rayon",
+  "rtrb",
+  "screencapturekit",
+  "serde_json",
+diff --git a/crates/client-core/src/voice.rs b/crates/client-core/src/voice.rs
+index 094ada8cb..388445a73 100644
+--- a/crates/client-core/src/voice.rs
++++ b/crates/client-core/src/voice.rs
+@@ -207,6 +207,8 @@ pub struct State {
+ 	pub(crate) dm_calls: Vec<Id>,
+ 	/// Last reported members of each known DM call, so answering or joining shows them at once.
+ 	pub(crate) dm_participants: Vec<(Id, Vec<Participant>)>,
++	/// Streams announced in the active private call before their participants arrived.
++	pending_dm_streams: Vec<Id>,
+ 	/// Service-confirmed ringing, at most 64 calls with 64 recipient IDs each.
+ 	pub(crate) dm_ringing: Vec<(Id, Vec<Id>)>,
+ 	pub ring_error: Option<(Id, u64, &'static str)>,
+@@ -709,6 +711,7 @@ impl ClientState {
+ 		// A join puts this account back in the channel; an older departure must not outlive it.
+ 		self.voice.departed = None;
+ 		self.voice.abandoned = None;
++		self.voice.pending_dm_streams.clear();
+ 		self.voice.active = Some(Call {
+ 			channel,
+ 			guild,
+@@ -781,6 +784,7 @@ impl ClientState {
+ 	pub fn leave_call(&mut self) -> Option<crate::Command> {
+ 		self.voice.outgoing = None;
+ 		let call = self.voice.active.take()?;
++		self.voice.pending_dm_streams.clear();
+ 		self.voice.ring_error = None;
+ 		self.voice.departed = None;
+ 		Some(crate::Command::Voice(Command::Leave {
+@@ -906,6 +910,7 @@ impl ClientState {
+ 				{
+ 					self.voice.ring_error = None;
+ 					self.voice.active = None;
++					self.voice.pending_dm_streams.clear();
+ 					self.voice.outgoing = None;
+ 					self.voice.departed = Some((channel, request));
+ 					self.status = "This device's call session was replaced";
+@@ -1074,6 +1079,18 @@ impl ClientState {
+ 					if let Some(call) = &mut self.voice.active
+ 						&& call.channel == channel
+ 					{
++						for participant in &mut participants {
++							participant.streaming |=
++								self.voice.pending_dm_streams.contains(&participant.user)
++									|| call.participants.iter().any(|previous| {
++										previous.user == participant.user && previous.streaming
++									});
++						}
++						self.voice.pending_dm_streams.retain(|user| {
++							!participants
++								.iter()
++								.any(|participant| participant.user == *user)
++						});
+ 						if self.user.as_ref().is_some_and(|own| {
+ 							participants
+ 								.iter()
+@@ -1121,7 +1138,7 @@ impl ClientState {
+ 				streaming,
+ 				..
+ 			} => {
+-				let participant = Participant {
++				let mut participant = Participant {
+ 					user,
+ 					muted,
+ 					deafened,
+@@ -1168,10 +1185,14 @@ impl ClientState {
+ 								.find(|participant| participant.user == user)
+ 						})
+ 						.is_some_and(|participant| participant.streaming);
+-					let participant = Participant {
+-						streaming: participant.streaming || known_streaming,
+-						..participant
+-					};
++					let pending_stream =
++						self.voice.active.as_ref().is_some_and(|call| {
++							call.guild.is_none() && channel == Some(call.channel)
++						}) && self.voice.pending_dm_streams.contains(&user);
++					self.voice
++						.pending_dm_streams
++						.retain(|pending| *pending != user);
++					participant.streaming |= known_streaming || pending_stream;
+ 					// DM voice states arrive whether or not this device has joined; keep the
+ 					// known call membership current so a later join shows everyone.
+ 					for (id, participants) in &mut self.voice.dm_participants {
+@@ -1208,6 +1229,7 @@ impl ClientState {
+ 					}
+ 					if channel != Some(call.channel) || guild != call.guild {
+ 						self.voice.outgoing = None;
++						self.voice.pending_dm_streams.clear();
+ 						if call.phase != Phase::Failed {
+ 							self.voice.active = None;
+ 						}
+@@ -1254,8 +1276,11 @@ impl ClientState {
+ 				streaming,
+ 			} => {
+ 				// A stream key is the only live signal a private call gives for its participants.
++				let known_member = self.dm_call_participant(channel, user);
+ 				if let Some(call) = &mut self.voice.active
+ 					&& call.channel == channel
++					&& call.guild.is_none()
++					&& call.phase != Phase::Failed
+ 				{
+ 					if let Some(participant) = call
+ 						.participants
+@@ -1263,8 +1288,17 @@ impl ClientState {
+ 						.find(|participant| participant.user == user)
+ 					{
+ 						participant.streaming = streaming;
++					} else if streaming
++						&& known_member
++						&& self.voice.pending_dm_streams.len() < MAX_PARTICIPANTS
++						&& !self.voice.pending_dm_streams.contains(&user)
++					{
++						self.voice.pending_dm_streams.push(user);
+ 					}
+ 					if !streaming {
++						self.voice
++							.pending_dm_streams
++							.retain(|pending| *pending != user);
+ 						call.unwatch(user);
+ 					}
+ 				}
+@@ -1298,6 +1332,9 @@ impl ClientState {
+ 					if matches!(phase, Phase::Connected | Phase::Failed) {
+ 						self.voice.outgoing = None;
+ 					}
++					if phase == Phase::Failed {
++						self.voice.pending_dm_streams.clear();
++					}
+ 					if matches!(phase, Phase::Connected | Phase::Waiting)
+ 						&& call.connected_at.is_none()
+ 					{
+@@ -1327,6 +1364,7 @@ impl ClientState {
+ 					&& call.request == request
+ 				{
+ 					self.voice.outgoing = None;
++					self.voice.pending_dm_streams.clear();
+ 					call.phase = Phase::Failed;
+ 					call.camera = false;
+ 					call.watching = [None; MAX_WATCHED_STREAMS];
+@@ -1441,12 +1479,14 @@ impl ClientState {
+ 			.is_some_and(|c| c.channel == channel && c.phase != Phase::Failed)
+ 		{
+ 			self.voice.active = None;
++			self.voice.pending_dm_streams.clear();
+ 		}
+ 	}
+ 	pub fn disconnect_voice(&mut self, reason: &'static str) {
+ 		self.voice.outgoing = None;
+ 		self.voice.dm_calls.clear();
+ 		self.voice.dm_participants.clear();
++		self.voice.pending_dm_streams.clear();
+ 		self.voice.dm_ringing.clear();
+ 		self.voice.ring_error = None;
+ 		self.voice.roster.clear();
+@@ -2817,6 +2857,61 @@ mod tests {
+ 		);
+ 	}
+ 
++	#[test]
++	fn a_private_stream_announced_before_the_roster_can_be_watched() {
++		for (snapshot, stopped) in [(true, false), (false, false), (true, true)] {
++			let mut state = dm_state();
++			state.start_call(Id(2), false).unwrap();
++			state.voice.active.as_mut().unwrap().phase = Phase::Connected;
++			state.apply_voice(Event::ParticipantStream {
++				channel: Id(2),
++				user: Id(3),
++				streaming: true,
++			});
++			if stopped {
++				state.apply_voice(Event::ParticipantStream {
++					channel: Id(2),
++					user: Id(3),
++					streaming: false,
++				});
++			}
++			let peer = Participant {
++				user: Id(3),
++				muted: false,
++				deafened: false,
++				server_muted: false,
++				server_deafened: false,
++				video: false,
++				streaming: false,
++			};
++			state.apply_voice(if snapshot {
++				Event::Call {
++					channel: Id(2),
++					ringing: None,
++					participants: Some(vec![peer]),
++					unavailable: false,
++				}
++			} else {
++				Event::State {
++					guild: None,
++					member: None,
++					server_muted: false,
++					server_deafened: false,
++					request: None,
++					channel: Some(Id(2)),
++					user: Id(3),
++					session: None,
++					negotiation_revision: None,
++					muted: false,
++					deafened: false,
++					video: false,
++					streaming: false,
++				}
++			});
++			assert_eq!(state.watch_stream(Id(3)), (!stopped).then_some(()));
++		}
++	}
++
+ 	#[test]
+ 	fn a_private_call_stream_survives_participant_updates_until_it_ends() {
+ 		let mut state = dm_state();
+diff --git a/crates/discord-voice/Cargo.toml b/crates/discord-voice/Cargo.toml
+index 1de67a7df..ebe0277d5 100644
+--- a/crates/discord-voice/Cargo.toml
++++ b/crates/discord-voice/Cargo.toml
+@@ -52,6 +52,7 @@ dispatch2 = "=0.3.1"
+ unsafe_code = "deny"
+ 
+ [target.'cfg(target_os = "windows")'.dependencies]
++rayon = "=1.12.0"
+ windows-capture = "=2.0.1"
+ windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_DirectShow", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT"] }
+ windows-core = "=0.61.2"
+diff --git a/crates/discord-voice/src/screen.rs b/crates/discord-voice/src/screen.rs
+index 5a371c0e7..dbbc796b9 100644
+--- a/crates/discord-voice/src/screen.rs
++++ b/crates/discord-voice/src/screen.rs
+@@ -534,6 +534,7 @@ fn retain_screen_frame(
+ #[cfg(not(target_os = "linux"))]
+ struct ScreenEncoder {
+ 	diagnostics: crate::diagnostics::EncoderRegistration,
++	color_workers: convert::Workers,
+ 	software: Option<Encoder>,
+ 	/// Reused I420 picture for openh264.
+ 	i420: Vec<u8>,
+@@ -568,6 +569,7 @@ impl ScreenEncoder {
+ 		};
+ 		Ok(Self {
+ 			diagnostics: crate::diagnostics::EncoderRegistration::new(true, hardware.is_some()),
++			color_workers: convert::Workers::new(),
+ 			software,
+ 			i420: Vec::new(),
+ 			hardware,
+@@ -617,7 +619,14 @@ impl ScreenEncoder {
+ 			let encoded = hardware.encode(&frame.data, (width, height), force_keyframe);
+ 			#[cfg(target_os = "windows")]
+ 			let encoded = hardware.encode_with(width * height * 3 / 2, force_keyframe, |picture| {
+-				convert::bgra_to_yuv420(frame, width, height, convert::Chroma::Interleaved, picture)
++				convert::bgra_to_yuv420(
++					&self.color_workers,
++					frame,
++					width,
++					height,
++					convert::Chroma::Interleaved,
++					picture,
++				)
+ 			});
+ 			if let Ok(encoded) = encoded {
+ 				return Ok(encoded);
+@@ -631,6 +640,7 @@ impl ScreenEncoder {
+ 		}
+ 		self.i420.resize(width * height * 3 / 2, 0);
+ 		convert::bgra_to_yuv420(
++			&self.color_workers,
+ 			frame,
+ 			width,
+ 			height,
+diff --git a/crates/discord-voice/src/screen/convert.rs b/crates/discord-voice/src/screen/convert.rs
+index 62e0e41ca..4c73fdab0 100644
+--- a/crates/discord-voice/src/screen/convert.rs
++++ b/crates/discord-voice/src/screen/convert.rs
+@@ -64,8 +64,62 @@ fn taps(source: usize, count: usize, step: usize) -> Vec<Tap> {
+ 		.collect()
+ }
+ 
++/// Shares the conversion across at most four threads, including the encoder worker.
++pub(crate) struct Workers {
++	bands: usize,
++	#[cfg(target_os = "windows")]
++	pool: Option<rayon::ThreadPool>,
++}
++
++impl Workers {
++	pub(crate) fn new() -> Self {
++		let bands = std::thread::available_parallelism()
++			.map_or(1, |count| count.get())
++			.clamp(1, 4);
++		Self {
++			bands,
++			#[cfg(target_os = "windows")]
++			pool: (bands > 1)
++				.then(|| {
++					rayon::ThreadPoolBuilder::new()
++						.num_threads(bands - 1)
++						.thread_name(|index| format!("screen-color-{index}"))
++						.build()
++						.ok()
++				})
++				.flatten(),
++		}
++	}
++
++	fn run(&self, mut jobs: Vec<impl FnOnce() + Send>) {
++		let local = jobs.pop();
++		#[cfg(target_os = "windows")]
++		if let Some(pool) = &self.pool {
++			// Run the last band on the encoder and join every reader/writer before unmapping.
++			pool.in_place_scope(|scope| {
++				for job in jobs {
++					scope.spawn(move |_| job());
++				}
++				if let Some(job) = local {
++					job();
++				}
++			});
++			return;
++		}
++		std::thread::scope(|scope| {
++			for job in jobs {
++				scope.spawn(job);
++			}
++			if let Some(job) = local {
++				job();
++			}
++		});
++	}
++}
++
+ /// Fit `frame` into `width`x`height` 4:2:0 `output` (exactly `width * height * 3 / 2` bytes).
+ pub(crate) fn bgra_to_yuv420(
++	workers: &Workers,
+ 	frame: &RawFrame,
+ 	width: usize,
+ 	height: usize,
+@@ -98,57 +152,47 @@ pub(crate) fn bgra_to_yuv420(
+ 	});
+ 	let scaling = scaling.as_ref();
+ 
+-	let (luma, chroma_planes) = output.split_at_mut(width * height);
+-	let bands = std::thread::available_parallelism()
+-		.map_or(1, |count| count.get())
+-		.clamp(1, 4)
+-		.min(height / 64)
+-		.max(1);
++	let (mut luma, chroma_planes) = output.split_at_mut(width * height);
++	let bands = workers.bands.min(height / 64).max(1);
+ 	// Even row counts keep every chroma row inside one band.
+ 	let band_rows = height.div_ceil(bands).next_multiple_of(2);
+ 	let (mut u, mut v): (&mut [u8], &mut [u8]) = match chroma {
+ 		Chroma::Interleaved => (chroma_planes, &mut []),
+ 		Chroma::Planar => chroma_planes.split_at_mut(width * height / 4),
+ 	};
+-	std::thread::scope(|scope| {
+-		let mut luma = luma;
+-		let mut first = 0;
+-		while first < height {
+-			let count = band_rows.min(height - first);
+-			let (band_luma, rest) = luma.split_at_mut(count * width);
+-			luma = rest;
+-			let chroma_bytes = count / 2 * width / 2;
+-			let band_chroma = match chroma {
+-				Chroma::Interleaved => {
+-					let (band, rest) = std::mem::take(&mut u).split_at_mut(chroma_bytes * 2);
+-					u = rest;
+-					Out::Interleaved(band)
+-				}
+-				Chroma::Planar => {
+-					let (band_u, rest_u) = std::mem::take(&mut u).split_at_mut(chroma_bytes);
+-					let (band_v, rest_v) = std::mem::take(&mut v).split_at_mut(chroma_bytes);
+-					(u, v) = (rest_u, rest_v);
+-					Out::Planar(band_u, band_v)
+-				}
+-			};
+-			let band = Band {
+-				width,
+-				first,
+-				luma: band_luma,
+-				chroma: band_chroma,
+-			};
+-			let job = move || match scaling {
+-				Some((columns, rows)) => band.run_scaled(&frame.data, columns, rows),
+-				None => band.run_unscaled(frame),
+-			};
+-			if first + count >= height {
+-				job();
+-			} else {
+-				scope.spawn(job);
++	let mut jobs = Vec::with_capacity(bands);
++	let mut first = 0;
++	while first < height {
++		let count = band_rows.min(height - first);
++		let (band_luma, rest) = luma.split_at_mut(count * width);
++		luma = rest;
++		let chroma_bytes = count / 2 * width / 2;
++		let band_chroma = match chroma {
++			Chroma::Interleaved => {
++				let (band, rest) = std::mem::take(&mut u).split_at_mut(chroma_bytes * 2);
++				u = rest;
++				Out::Interleaved(band)
+ 			}
+-			first += count;
+-		}
+-	});
++			Chroma::Planar => {
++				let (band_u, rest_u) = std::mem::take(&mut u).split_at_mut(chroma_bytes);
++				let (band_v, rest_v) = std::mem::take(&mut v).split_at_mut(chroma_bytes);
++				(u, v) = (rest_u, rest_v);
++				Out::Planar(band_u, band_v)
++			}
++		};
++		let band = Band {
++			width,
++			first,
++			luma: band_luma,
++			chroma: band_chroma,
++		};
++		jobs.push(move || match scaling {
++			Some((columns, rows)) => band.run_scaled(&frame.data, columns, rows),
++			None => band.run_unscaled(frame),
++		});
++		first += count;
++	}
++	workers.run(jobs);
+ 	Ok(())
+ }
+ 
+@@ -428,12 +472,13 @@ mod tests {
+ 
+ 	#[test]
+ 	fn scales_letterboxes_and_matches_bt601_limited_range() {
++		let workers = Workers::new();
+ 		// Padded 4:3 red source into 16:9: red picture with black pillars, both layouts.
+ 		let frame = solid(64, 48, 64 * 4 + 12, [0, 0, 255, 255]);
+ 		for chroma in [Chroma::Interleaved, Chroma::Planar] {
+ 			let (width, height) = (128, 72);
+ 			let mut out = vec![0; width * height * 3 / 2];
+-			bgra_to_yuv420(&frame, width, height, chroma, &mut out).unwrap();
++			bgra_to_yuv420(&workers, &frame, width, height, chroma, &mut out).unwrap();
+ 			let (y, uv) = out.split_at(width * height);
+ 			assert_eq!(y[36 * width + 64], 82);
+ 			assert_eq!(y[36 * width], 16);
+@@ -452,17 +497,18 @@ mod tests {
+ 		let mut frame = solid(4, 2, 16, [0, 0, 0, 255]);
+ 		frame.data[4..8].copy_from_slice(&[255, 255, 255, 255]);
+ 		let mut out = vec![0; 12];
+-		bgra_to_yuv420(&frame, 4, 2, Chroma::Planar, &mut out).unwrap();
++		bgra_to_yuv420(&workers, &frame, 4, 2, Chroma::Planar, &mut out).unwrap();
+ 		assert_eq!(&out[..4], &[16, 235, 16, 16]);
+-		assert!(bgra_to_yuv420(&frame, 3, 2, Chroma::Planar, &mut out).is_err());
+-		assert!(bgra_to_yuv420(&frame, 4, 2, Chroma::Planar, &mut out[..11]).is_err());
++		assert!(bgra_to_yuv420(&workers, &frame, 3, 2, Chroma::Planar, &mut out).is_err());
++		assert!(bgra_to_yuv420(&workers, &frame, 4, 2, Chroma::Planar, &mut out[..11]).is_err());
+ 		// A size whose byte count overflows is rejected instead of wrapping to the buffer's.
+ 		let huge = 1 << (usize::BITS - 1);
+-		assert!(bgra_to_yuv420(&frame, huge, 2, Chroma::Planar, &mut []).is_err());
++		assert!(bgra_to_yuv420(&workers, &frame, huge, 2, Chroma::Planar, &mut []).is_err());
+ 	}
+ 
+ 	#[test]
+ 	fn banded_conversion_matches_scalar_sampling_with_padded_rows() {
++		let workers = Workers::new();
+ 		let (width, height) = (320, 180);
+ 		for (source_width, source_height, scaled_width, layout) in [
+ 			(320, 180, 320, Chroma::Planar),
+@@ -479,7 +525,7 @@ mod tests {
+ 				*byte = (index * 31 % 251) as u8;
+ 			}
+ 			let mut banded = vec![0; width * height * 3 / 2];
+-			bgra_to_yuv420(&frame, width, height, layout, &mut banded).unwrap();
++			bgra_to_yuv420(&workers, &frame, width, height, layout, &mut banded).unwrap();
+ 			let columns = Axis::new(source_width as usize, scaled_width, width, 4);
+ 			let rows = Axis::new(source_height as usize, height, height, frame.stride);
+ 			let mut single = vec![0; width * height * 3 / 2];

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: port-showmeyourname
+expected_outcome: |
+  A plan that checks whether Serein already shows usernames, concludes it needs a mod (Serein plugins can't change how names are drawn), puts the code in mods.rs behind a new InterfaceTweak added to both the host and SDK enums with a small hook in the message header, adds it to Vencord Tweaks through generate.py, refreshes the patch, builds and tests, and keeps everything local.

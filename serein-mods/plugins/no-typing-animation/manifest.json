@@ -1,0 +1,25 @@
+{
+  "api_version": 1,
+  "id": "no-typing-animation",
+  "name": "NoTypingAnimation",
+  "version": "1.6.0",
+  "author": "Serein port of the Vencord plugin",
+  "license": "MIT OR Apache-2.0",
+  "source": "https://vencord.dev/plugins/NoTypingAnimation",
+  "kind": "plugin",
+  "capabilities": [
+    "interface_tweaks"
+  ],
+  "actions": [
+    {
+      "id": "activate",
+      "label": "Still typing dots",
+      "surface": "activation"
+    },
+    {
+      "id": "about",
+      "label": "About",
+      "surface": "panel"
+    }
+  ]
+}

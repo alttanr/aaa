@@ -1,0 +1,246 @@
+diff --git a/crates/model/src/keybinds.rs b/crates/model/src/keybinds.rs
+index ec06f5b5..c7c22557 100644
+--- a/crates/model/src/keybinds.rs
++++ b/crates/model/src/keybinds.rs
+@@ -92,6 +92,13 @@ pub enum KeybindAction {
+ 	NextServer,
+ 	ToggleServerList,
+ 	MarkChannelRead,
++	TogglePins,
++	ToggleInbox,
++	ToggleMemberList,
++	MarkServerRead,
++	UploadFile,
++	ReturnToVoiceChannel,
++	AnswerCall,
+ 	OpenEmojiPicker,
+ 	OpenGifPicker,
+ 	OpenStickerPicker,
+@@ -113,7 +120,7 @@ pub enum KeybindAction {
+ }
+ 
+ impl KeybindAction {
+-	pub const ALL: [Self; 32] = [
++	pub const ALL: [Self; 39] = [
+ 		Self::ShowShortcuts,
+ 		Self::SwitchConversation,
+ 		Self::SearchConversation,
+@@ -128,6 +135,13 @@ impl KeybindAction {
+ 		Self::NextServer,
+ 		Self::ToggleServerList,
+ 		Self::MarkChannelRead,
++		Self::TogglePins,
++		Self::ToggleInbox,
++		Self::ToggleMemberList,
++		Self::MarkServerRead,
++		Self::UploadFile,
++		Self::ReturnToVoiceChannel,
++		Self::AnswerCall,
+ 		Self::OpenEmojiPicker,
+ 		Self::OpenGifPicker,
+ 		Self::OpenStickerPicker,
+@@ -164,6 +178,13 @@ impl KeybindAction {
+ 			Self::NextServer => "Next Server",
+ 			Self::ToggleServerList => "Toggle Server List",
+ 			Self::MarkChannelRead => "Mark Channel as Read",
++			Self::TogglePins => "Toggle Pinned Messages",
++			Self::ToggleInbox => "Toggle Inbox",
++			Self::ToggleMemberList => "Toggle Member List",
++			Self::MarkServerRead => "Mark Server as Read",
++			Self::UploadFile => "Upload a File",
++			Self::ReturnToVoiceChannel => "Return to Connected Voice Channel",
++			Self::AnswerCall => "Answer Incoming Call",
+ 			Self::OpenEmojiPicker => "Open Emoji Picker",
+ 			Self::OpenGifPicker => "Open GIF Picker",
+ 			Self::OpenStickerPicker => "Open Sticker Picker",
+@@ -221,6 +242,13 @@ pub struct Keybinds {
+ 	#[serde(default = "unset_chord")]
+ 	pub toggle_server_list: KeyChord,
+ 	pub mark_channel_read: KeyChord,
++	pub toggle_pins: KeyChord,
++	pub toggle_inbox: KeyChord,
++	pub toggle_member_list: KeyChord,
++	pub mark_server_read: KeyChord,
++	pub upload_file: KeyChord,
++	pub return_to_voice_channel: KeyChord,
++	pub answer_call: KeyChord,
+ 	/// Unassigned by default: Discord's Ctrl+E is Serein's Inline Code.
+ 	pub open_emoji_picker: KeyChord,
+ 	pub open_gif_picker: KeyChord,
+@@ -334,6 +362,15 @@ impl Default for Keybinds {
+ 				},
+ 			),
+ 			mark_channel_read: KeyChord::new("PageDown", SHIFT),
++			// Serein Mods: Discord's shortcuts. Its Ctrl+I and Ctrl+U are italic and underline here,
++			// so Inbox and Member List use Ctrl+Shift+I and Ctrl+Shift+L.
++			toggle_pins: KeyChord::new("P", PRIMARY),
++			toggle_inbox: KeyChord::new("I", PRIMARY | SHIFT),
++			toggle_member_list: KeyChord::new("L", PRIMARY | SHIFT),
++			mark_server_read: KeyChord::new("Escape", SHIFT),
++			upload_file: KeyChord::new("U", PRIMARY | SHIFT),
++			return_to_voice_channel: KeyChord::new("A", PRIMARY | SHIFT),
++			answer_call: KeyChord::new("Enter", PRIMARY),
+ 			open_emoji_picker: KeyChord::new("", 0),
+ 			open_gif_picker: KeyChord::new("G", PRIMARY),
+ 			open_sticker_picker: KeyChord::new("S", PRIMARY),
+@@ -407,6 +444,13 @@ impl Keybinds {
+ 			KeybindAction::NextServer => &self.next_server,
+ 			KeybindAction::ToggleServerList => &self.toggle_server_list,
+ 			KeybindAction::MarkChannelRead => &self.mark_channel_read,
++			KeybindAction::TogglePins => &self.toggle_pins,
++			KeybindAction::ToggleInbox => &self.toggle_inbox,
++			KeybindAction::ToggleMemberList => &self.toggle_member_list,
++			KeybindAction::MarkServerRead => &self.mark_server_read,
++			KeybindAction::UploadFile => &self.upload_file,
++			KeybindAction::ReturnToVoiceChannel => &self.return_to_voice_channel,
++			KeybindAction::AnswerCall => &self.answer_call,
+ 			KeybindAction::OpenEmojiPicker => &self.open_emoji_picker,
+ 			KeybindAction::OpenGifPicker => &self.open_gif_picker,
+ 			KeybindAction::OpenStickerPicker => &self.open_sticker_picker,
+@@ -444,6 +488,13 @@ impl Keybinds {
+ 			KeybindAction::NextServer => &mut self.next_server,
+ 			KeybindAction::ToggleServerList => &mut self.toggle_server_list,
+ 			KeybindAction::MarkChannelRead => &mut self.mark_channel_read,
++			KeybindAction::TogglePins => &mut self.toggle_pins,
++			KeybindAction::ToggleInbox => &mut self.toggle_inbox,
++			KeybindAction::ToggleMemberList => &mut self.toggle_member_list,
++			KeybindAction::MarkServerRead => &mut self.mark_server_read,
++			KeybindAction::UploadFile => &mut self.upload_file,
++			KeybindAction::ReturnToVoiceChannel => &mut self.return_to_voice_channel,
++			KeybindAction::AnswerCall => &mut self.answer_call,
+ 			KeybindAction::OpenEmojiPicker => &mut self.open_emoji_picker,
+ 			KeybindAction::OpenGifPicker => &mut self.open_gif_picker,
+ 			KeybindAction::OpenStickerPicker => &mut self.open_sticker_picker,
+diff --git a/crates/ui/src/inbox.rs b/crates/ui/src/inbox.rs
+index 789c22b5..d3ba9404 100644
+--- a/crates/ui/src/inbox.rs
++++ b/crates/ui/src/inbox.rs
+@@ -217,6 +217,14 @@ impl Inbox {
+ 		});
+ 	}
+ 
++	/// Serein Mods: the Inbox shortcut, as the header button does.
++	pub(crate) fn toggle(&mut self, state: &State) {
++		self.open = !self.open;
++		if self.open {
++			self.request_page(state, false);
++		}
++	}
++
+ 	/// Header hook: the Inbox toggle. Opening it refreshes recent mentions.
+ 	pub(crate) fn header_button(&mut self, ui: &mut egui::Ui, state: &State) {
+ 		let response = icons::toggle(ui, icons::Icon::Inbox, 32.0, self.open, "Inbox");
+diff --git a/crates/ui/src/keybinds.rs b/crates/ui/src/keybinds.rs
+index 3315737d..055f076f 100644
+--- a/crates/ui/src/keybinds.rs
++++ b/crates/ui/src/keybinds.rs
+@@ -24,9 +24,15 @@ const NAVIGATION: &[KeybindAction] = &[
+ 	KeybindAction::PreviousServer,
+ 	KeybindAction::NextServer,
+ 	KeybindAction::ToggleServerList,
++	KeybindAction::ReturnToVoiceChannel,
+ ];
+ const CHAT: &[KeybindAction] = &[
+ 	KeybindAction::MarkChannelRead,
++	KeybindAction::MarkServerRead,
++	KeybindAction::TogglePins,
++	KeybindAction::ToggleInbox,
++	KeybindAction::ToggleMemberList,
++	KeybindAction::UploadFile,
+ 	KeybindAction::OpenEmojiPicker,
+ 	KeybindAction::OpenGifPicker,
+ 	KeybindAction::OpenStickerPicker,
+@@ -46,6 +52,7 @@ const FORMATTING: &[KeybindAction] = &[
+ 	KeybindAction::Spoiler,
+ ];
+ const VOICE: &[KeybindAction] = &[
++	KeybindAction::AnswerCall,
+ 	KeybindAction::ToggleMute,
+ 	KeybindAction::ToggleDeafen,
+ 	KeybindAction::PushToTalk,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index dd3357e5..082b9c75 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -2145,7 +2145,7 @@ impl MessagingUi {
+ 		commands: &mut Vec<Command>,
+ 	) {
+ 		use model::KeybindAction as Action;
+-		const ACTIONS: [Action; 13] = [
++		const ACTIONS: [Action; 20] = [
+ 			Action::NavigateBack,
+ 			Action::NavigateForward,
+ 			Action::PreviousChannel,
+@@ -2159,6 +2159,13 @@ impl MessagingUi {
+ 			Action::OpenEmojiPicker,
+ 			Action::OpenGifPicker,
+ 			Action::OpenStickerPicker,
++			Action::TogglePins,
++			Action::ToggleInbox,
++			Action::ToggleMemberList,
++			Action::MarkServerRead,
++			Action::UploadFile,
++			Action::ReturnToVoiceChannel,
++			Action::AnswerCall,
+ 		];
+ 		// Exact modifiers, so Alt+Shift+Down is not taken as Alt+Down. A default that an older
+ 		// profile already gave to another action stays with that action.
+@@ -2248,6 +2255,58 @@ impl MessagingUi {
+ 				self.emoji_picker.open_stickers(None);
+ 				None
+ 			}
++			// Serein Mods: Discord's shortcuts for pins, inbox, members, server read, upload,
++			// the connected voice channel and answering a call.
++			Action::TogglePins => {
++				let pins_open = self.search.open && self.search.pins();
++				if (state.can_search() || pins_open)
++					&& self.search.toggle(true)
++					&& let Some(command) = state.request_pins()
++				{
++					commands.push(command);
++				}
++				None
++			}
++			Action::ToggleInbox => {
++				self.inbox.toggle(state);
++				None
++			}
++			Action::ToggleMemberList => {
++				if ctx.content_rect().width() >= 720.0 {
++					let shown = self.members_preference(state);
++					*shown = !*shown;
++				} else {
++					self.members_narrow_open = !self.members_narrow_open;
++				}
++				None
++			}
++			Action::MarkServerRead => {
++				if let Some(guild) = self.guild {
++					self.server_menu.mark_read_requested = Some(guild);
++				}
++				None
++			}
++			Action::UploadFile if composer_open => {
++				self.attach_requested = true;
++				None
++			}
++			Action::ReturnToVoiceChannel => {
++				if let Some(call) = state.voice.active.as_ref().map(|call| (call.guild, call.channel))
++					&& self.server_settings.navigate_away(state)
++				{
++					self.guild = call.0;
++					commands.extend(state.select(call.1));
++				}
++				None
++			}
++			Action::AnswerCall => {
++				if let Some(channel) = state.voice.incoming
++					&& self.call_unavailable(state, channel).is_none()
++				{
++					self.request_call(state, channel, false, commands);
++				}
++				None
++			}
+ 			_ => None,
+ 		};
+ 		if let Some(channel) = channel {

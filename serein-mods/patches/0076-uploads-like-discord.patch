@@ -1,0 +1,384 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index f8ebc84c..5d22b10f 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -7811,6 +7811,12 @@ impl eframe::App for Desktop {
+ 			for (key, spoiler) in std::mem::take(&mut self.messaging.attachment_spoiler_requests) {
+ 				self.uploads.set_spoiler(key, spoiler);
+ 			}
++			// Serein Mods: "Modify file" names and alt text.
++			for (key, (name, description)) in
++				std::mem::take(&mut self.messaging.attachment_detail_requests)
++			{
++				self.uploads.set_details(key, &name, &description);
++			}
+ 			if let Some(index) = self.messaging.remove_attachment_index.take() {
+ 				self.uploads
+ 					.remove_from_tray(index, &mut self.messaging, self.state.demo);
+diff --git a/apps/desktop/src/uploads.rs b/apps/desktop/src/uploads.rs
+index 010e756a..01612f13 100644
+--- a/apps/desktop/src/uploads.rs
++++ b/apps/desktop/src/uploads.rs
+@@ -564,6 +564,14 @@ impl Uploads {
+ 			.map(|chosen| chosen.source.spoiler())
+ 			.collect()
+ 	}
++	/// Serein Mods: a staged file's new name and alt text, from "Modify file".
++	pub fn set_details(&mut self, key: u64, name: &str, description: &str) {
++		if !self.busy()
++			&& let Some(chosen) = self.selected.iter_mut().find(|chosen| chosen.key == key)
++		{
++			chosen.source.set_details(name, description);
++		}
++	}
+ 	pub fn set_spoiler(&mut self, key: u64, spoiler: bool) {
+ 		if !self.busy()
+ 			&& let Some(chosen) = self.selected.iter_mut().find(|chosen| chosen.key == key)
+diff --git a/crates/discord-api/src/upload.rs b/crates/discord-api/src/upload.rs
+index f2ed4a00..4d1373cd 100644
+--- a/crates/discord-api/src/upload.rs
++++ b/crates/discord-api/src/upload.rs
+@@ -105,6 +105,8 @@ pub struct Source {
+ 	filename: String,
+ 	/// An explicit draft override. Legacy filenames retain their default behavior.
+ 	spoiler: Option<bool>,
++	/// Serein Mods: alt text, sent as the attachment's description.
++	description: Option<String>,
+ 	size: u64,
+ 	modified: SystemTime,
+ }
+@@ -138,6 +140,7 @@ impl Source {
+ 		Ok(Self {
+ 			bytes: None,
+ 			spoiler: None,
++			description: None,
+ 			filename: filename.into(),
+ 			path,
+ 			size: metadata.len(),
+@@ -154,6 +157,7 @@ impl Source {
+ 		Ok(Self {
+ 			path: PathBuf::new(),
+ 			spoiler: None,
++			description: None,
+ 			filename: "pasted-image.png".into(),
+ 			size: bytes.len() as u64,
+ 			modified: SystemTime::UNIX_EPOCH,
+@@ -168,6 +172,7 @@ impl Source {
+ 		Ok(Self {
+ 			path: PathBuf::new(),
+ 			spoiler: None,
++			description: None,
+ 			filename: "message.txt".into(),
+ 			size: text.len() as u64,
+ 			modified: SystemTime::UNIX_EPOCH,
+@@ -191,6 +196,7 @@ impl Source {
+ 		Ok(Self {
+ 			path: PathBuf::new(),
+ 			spoiler: None,
++			description: None,
+ 			filename,
+ 			size: bytes.len() as u64,
+ 			modified: SystemTime::UNIX_EPOCH,
+@@ -207,6 +213,34 @@ impl Source {
+ 	pub fn set_spoiler(&mut self, spoiler: bool) {
+ 		self.spoiler = Some(spoiler);
+ 	}
++	/// Serein Mods: Discord's "Modify file": a new name (only if it is a valid one) and alt
++	/// text. The spoiler choice is kept even when the new name drops a `SPOILER_` prefix.
++	pub fn set_details(&mut self, name: &str, description: &str) {
++		let name = name.trim();
++		if !name.is_empty()
++			&& !matches!(name, "." | "..")
++			&& name.len() <= 256
++			&& !name
++				.chars()
++				.any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
++		{
++			if self.spoiler.is_none() {
++				self.spoiler = Some(self.spoiler());
++			}
++			self.filename = name.to_owned();
++		}
++		let description: String = description
++			.trim()
++			.chars()
++			.map(|c| if c.is_control() { ' ' } else { c })
++			.take(1024)
++			.collect();
++		self.description = (!description.is_empty()).then_some(description);
++	}
++	/// Serein Mods: the alt text set with [`Self::set_details`].
++	pub fn description(&self) -> Option<&str> {
++		self.description.as_deref()
++	}
+ 	/// Replaces the name with `stem` (ASCII letters and digits) while keeping a short
+ 	/// alphanumeric extension and the spoiler state, so the original name is never sent.
+ 	pub fn anonymise(&mut self, stem: &str) {
+@@ -813,6 +847,9 @@ impl DiscordApi {
+ 		if source.spoiler == Some(true) {
+ 			attachment["is_spoiler"] = serde_json::Value::Bool(true);
+ 		}
++		if let Some(description) = &source.description {
++			attachment["description"] = serde_json::Value::String(description.clone());
++		}
+ 		Ok(attachment)
+ 	}
+ 
+diff --git a/crates/ui/src/attachments.rs b/crates/ui/src/attachments.rs
+index 8fd3f82e..9d72f6f2 100644
+--- a/crates/ui/src/attachments.rs
++++ b/crates/ui/src/attachments.rs
+@@ -177,6 +177,8 @@ pub enum PendingAction {
+ 	/// Drop the file from the message.
+ 	Remove,
+ 	ToggleSpoiler,
++	/// Serein Mods: Discord's "Modify file" (name and alt text).
++	Edit,
+ }
+ 
+ pub(crate) fn spoiler_toggle(ui: &mut egui::Ui, size: f32, spoiler: bool) -> egui::Response {
+@@ -307,8 +309,8 @@ pub fn pending_card(
+ 		.selectable(false),
+ 	);
+ 	let pill = Rect::from_min_size(
+-		egui::pos2(card.right() - 60.0, card.top() - PENDING_OVERHANG),
+-		egui::vec2(68.0, 36.0),
++		egui::pos2(card.right() - 92.0, card.top() - PENDING_OVERHANG),
++		egui::vec2(100.0, 36.0),
+ 	);
+ 	ui.painter().rect(
+ 		pill,
+@@ -327,6 +329,9 @@ pub fn pending_card(
+ 				if spoiler_toggle(ui, 32.0, spoiler).clicked() {
+ 					action = PendingAction::ToggleSpoiler;
+ 				}
++				if icons::button(ui, Icon::Pencil, 32.0, "Modify File").clicked() {
++					action = PendingAction::Edit;
++				}
+ 				if icons::button(
+ 					ui,
+ 					Icon::Trash,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index e41b4c23..c8f05ba6 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -585,6 +585,12 @@ pub struct MessagingUi {
+ 	/// Spoiler state in selection order, projected from the native upload sources.
+ 	pub attachment_spoilers: Vec<bool>,
+ 	pub attachment_spoiler_requests: std::collections::BTreeMap<u64, bool>,
++	/// Serein Mods: "Modify file" choices (name, alt text) per staged file key, for the host.
++	pub attachment_detail_requests: std::collections::BTreeMap<u64, (String, String)>,
++	/// Serein Mods: alt text chosen per staged file key, to prefill "Modify file".
++	attachment_alt_text: std::collections::BTreeMap<u64, String>,
++	/// Serein Mods: the open "Modify file" dialog: file index, name and alt text drafts.
++	attachment_editing: Option<(usize, String, String)>,
+ 	attachment_view_file: Option<(String, u64, Option<u64>)>,
+ 	pub attachment_view_image: Option<(usize, Option<std::sync::Arc<egui::ColorImage>>)>,
+ 	/// Conversation the open viewer belongs to, so switching leaves it behind.
+@@ -1219,6 +1225,74 @@ impl MessagingUi {
+ 			self.attachment_spoiler_requests.insert(*key, *spoiler);
+ 		}
+ 	}
++	/// Serein Mods: Discord's "Modify file" dialog for a staged attachment.
++	fn attachment_details_dialog(&mut self, ctx: &egui::Context) {
++		let files = self.selected_files().len();
++		if self.upload_busy
++			|| self
++				.attachment_editing
++				.as_ref()
++				.is_some_and(|(index, _, _)| *index >= files)
++		{
++			self.attachment_editing = None;
++		}
++		let Some((_, name, alt)) = self.attachment_editing.as_mut() else {
++			return;
++		};
++		let mut save = false;
++		let mut cancel = false;
++		let response = crate::dialog::Dialog::new("attachment-details", "Modify File")
++			.width(420.0)
++			.show(ctx, |d| {
++				d.content(|ui| {
++					ui.label(RichText::new("Filename").size(12.0));
++					ui.add(
++						egui::TextEdit::singleline(name)
++							.char_limit(256)
++							.desired_width(f32::INFINITY),
++					);
++					ui.add_space(8.0);
++					ui.label(RichText::new("Description (alt text)").size(12.0));
++					ui.add(
++						egui::TextEdit::multiline(alt)
++							.char_limit(1024)
++							.desired_rows(3)
++							.desired_width(f32::INFINITY)
++							.hint_text("Add a description"),
++					);
++				});
++				d.footer(|ui| {
++					save = crate::dialog::action(ui, "Save", crate::dialog::Action::Primary)
++						.clicked();
++					cancel = crate::dialog::action(
++						ui,
++						"screen-show-cancel",
++						crate::dialog::Action::Neutral,
++					)
++					.clicked();
++				});
++			});
++		if save && let Some((index, name, alt)) = self.attachment_editing.take() {
++			let name = name.trim().to_owned();
++			if let Some(key) = self.attachment_keys.get(index).copied() {
++				self.attachment_detail_requests
++					.insert(key, (name.clone(), alt.clone()));
++				self.attachment_alt_text.insert(key, alt);
++			}
++			if !name.is_empty() && name.len() <= 256 {
++				if let Some(file) = self.attachment_files.get_mut(index) {
++					file.0 = name.clone();
++				}
++				if index == 0
++					&& let Some(first) = self.attachment.as_mut()
++				{
++					first.0 = name;
++				}
++			}
++		} else if cancel || response.close {
++			self.attachment_editing = None;
++		}
++	}
+ 	/// Textures for `attachment_previews`, uploaded once per pixel buffer and reused per frame.
+ 	fn attachment_textures(&mut self, ctx: &egui::Context) -> Vec<Option<egui::TextureHandle>> {
+ 		let count = self.selected_files().len();
+@@ -4346,33 +4420,67 @@ impl MessagingUi {
+ 		let mut cancel_edit = false;
+ 		if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
+ 			let available = state.can_attach(channel) && !self.attach_busy && !editing_here;
+-			egui::Frame::new()
+-				.fill(colors.accent.gamma_multiply(0.12))
+-				.stroke(egui::Stroke::new(1.5, colors.accent))
+-				.corner_radius(12)
+-				.inner_margin(20)
+-				.show(ui, |ui| {
+-					ui.set_min_width((ui.available_width() - 2.0).max(0.0));
+-					ui.label(design::semibold(
+-						ui,
+-						crate::i18n::translate_if_key(if available {
+-							"lib-ime-updates-text-drop-files-to-attach"
+-						} else {
+-							"lib-ime-updates-text-attachments-unavailable-right-now"
+-						}),
+-						18.0,
+-					));
+-					ui.add_space(6.0);
+-					ui.label(
+-						egui::RichText::new(crate::i18n::translate_if_key(if available {
+-							"lib-ime-updates-text-up-to-10-files-500-mb-max-account-limit-applies"
+-						} else {
+-							"lib-ime-updates-text-return-to-an-available-conversation-after-the-current-operation-finishes"
+-						}))
+-						.color(colors.muted),
+-					);
++			// Serein Mods: Discord's full-window drop overlay instead of a box in the composer.
++			let screen = ctx.content_rect();
++			let painter = ctx.layer_painter(egui::LayerId::new(
++				egui::Order::Foreground,
++				egui::Id::unique("serein-mods-drop-overlay"),
++			));
++			painter.rect_filled(screen, 0, egui::Color32::from_black_alpha(170));
++			let card = egui::Rect::from_center_size(screen.center(), egui::vec2(400.0, 190.0));
++			painter.rect_filled(card, 16, colors.accent);
++			painter.rect_stroke(
++				card.shrink(10.0),
++				10,
++				egui::Stroke::new(2.0, egui::Color32::from_white_alpha(140)),
++				egui::StrokeKind::Inside,
++			);
++			let title = if available {
++				let (sign, name) = state.channel(channel).map_or(('#', String::new()), |c| {
++					(
++						if c.guild.is_some() { '#' } else { '@' },
++						state.conversation_name(c).to_owned(),
++					)
+ 				});
+-			ui.add_space(8.0);
++				format!("Upload to {sign}{name}")
++			} else {
++				crate::i18n::translate_if_key(
++					"lib-ime-updates-text-attachments-unavailable-right-now",
++				)
++			};
++			let detail = crate::i18n::translate_if_key(if available {
++				"lib-ime-updates-text-up-to-10-files-500-mb-max-account-limit-applies"
++			} else {
++				"lib-ime-updates-text-return-to-an-available-conversation-after-the-current-operation-finishes"
++			});
++			let width = card.width() - 48.0;
++			let title = painter.layout(
++				title,
++				egui::FontId::new(20.0, design::semibold_family(ctx)),
++				egui::Color32::WHITE,
++				width,
++			);
++			let detail = painter.layout(
++				detail,
++				egui::FontId::proportional(14.0),
++				egui::Color32::from_white_alpha(220),
++				width,
++			);
++			let total = title.size().y + 8.0 + detail.size().y;
++			let top = card.center().y - total / 2.0;
++			painter.galley(
++				egui::pos2(card.center().x - title.size().x / 2.0, top),
++				title.clone(),
++				egui::Color32::WHITE,
++			);
++			painter.galley(
++				egui::pos2(
++					card.center().x - detail.size().x / 2.0,
++					top + title.size().y + 8.0,
++				),
++				detail,
++				egui::Color32::WHITE,
++			);
+ 		}
+ 		// Reply/edit context sits flush on top of the input as one rounded block, like Discord.
+ 		let mut cap_top: Option<f32> = None;
+@@ -5459,6 +5567,7 @@ impl MessagingUi {
+ 			design::notice(ui, design::Level::Error, &oversized_text(upload_limit));
+ 			ui.add_space(6.0);
+ 		}
++		self.attachment_details_dialog(ui.ctx());
+ 		egui::ScrollArea::horizontal()
+ 			.id_salt("pending-attachments")
+ 			.show(ui, |ui| {
+@@ -5501,6 +5610,16 @@ impl MessagingUi {
+ 									attachments::PendingAction::ToggleSpoiler => {
+ 										self.toggle_attachment_spoiler(index, files.len());
+ 									}
++									attachments::PendingAction::Edit => {
++										let alt = self
++											.attachment_keys
++											.get(index)
++											.and_then(|key| self.attachment_alt_text.get(key))
++											.cloned()
++											.unwrap_or_default();
++										self.attachment_editing =
++											Some((index, filename.clone(), alt));
++									}
+ 									attachments::PendingAction::None => {}
+ 								}
+ 								if *bytes > upload_limit
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 9ce5a180..457430e3 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -5803,7 +5803,7 @@ impl MessagingUi {
+ 		let unavailable = self.call_unavailable(state, channel);
+ 		let size = egui::vec2(240.0, 290.0);
+ 		let origin = ctx.content_rect().center() - size * 0.5;
+-		egui::Area::new(egui::Id::new(("serein-incoming-call", channel)))
++		egui::Area::new(egui::Id::unique(("serein-incoming-call", channel)))
+ 			.order(egui::Order::Foreground)
+ 			.fixed_pos(origin)
+ 			.show(ctx, |ui| {

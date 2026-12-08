@@ -1,0 +1,41 @@
+{
+  "api_version": 1,
+  "id": "vencord-tweaks",
+  "name": "Vencord Tweaks",
+  "version": "1.6.0",
+  "author": "Serein port of Vencord plugins",
+  "license": "MIT OR Apache-2.0",
+  "source": "https://vencord.dev/plugins",
+  "kind": "plugin",
+  "capabilities": [
+    "interface_tweaks",
+    "storage"
+  ],
+  "actions": [
+    {
+      "id": "activate",
+      "label": "Turn on my chosen Vencord plugins",
+      "surface": "activation"
+    },
+    {
+      "id": "settings",
+      "label": "Choose Vencord plugins",
+      "surface": "panel"
+    },
+    {
+      "id": "save",
+      "label": "Save",
+      "surface": "panel"
+    },
+    {
+      "id": "all-on",
+      "label": "Turn all on",
+      "surface": "panel"
+    },
+    {
+      "id": "all-off",
+      "label": "Turn all off",
+      "surface": "panel"
+    }
+  ]
+}

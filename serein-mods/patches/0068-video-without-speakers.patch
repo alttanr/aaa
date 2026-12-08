@@ -1,0 +1,74 @@
+diff --git a/apps/desktop/src/video.rs b/apps/desktop/src/video.rs
+index 0c79c911..5f7e2df4 100644
+--- a/apps/desktop/src/video.rs
++++ b/apps/desktop/src/video.rs
+@@ -625,8 +625,10 @@ fn play_decoded(
+ 		let position = Arc::new(AtomicU64::new(0));
+ 		let eof = Arc::new(AtomicBool::new(false));
+ 		let failed = Arc::new(AtomicBool::new(false));
++		// Serein Mods: with no audio device (none connected, or it fails to open) the video
++		// plays silently instead of failing; its sound is still read and dropped below.
+ 		let mut output = if info.sample_rate > 0 {
+-			Some(output::open(
++			output::open(
+ 				info.sample_rate,
+ 				output::Controls {
+ 					cancelled: session.cancelled.clone(),
+@@ -637,16 +639,18 @@ fn play_decoded(
+ 					eof: eof.clone(),
+ 					failed: failed.clone(),
+ 				},
+-			)?)
++			)
++			.ok()
+ 		} else {
+ 			None
+ 		};
++		let silent_track = output.is_none() && info.sample_rate > 0;
+ 		let mut frames = VecDeque::new();
+ 		let mut seek_preview = None;
+ 		let mut pending_audio: Option<(Vec<[f32; 2]>, usize)> = None;
+ 		let mut queued_audio = 0u64;
+ 		let mut video_ended = false;
+-		let mut audio_ended = output.is_none();
++		let mut audio_ended = output.is_none() && !silent_track;
+ 		let mut preview_needed = true;
+ 		let mut wall = target;
+ 		let mut last_tick = Instant::now();
+@@ -682,9 +686,10 @@ fn play_decoded(
+ 			}
+ 			let audio_position = target
+ 				+ position.load(Ordering::Acquire) as f64 / f64::from(info.sample_rate.max(1));
++			// Silent playback has no device position: its sound is done once it is read.
+ 			let audio_drained = audio_ended
+ 				&& pending_audio.is_none()
+-				&& position.load(Ordering::Acquire) >= queued_audio;
++				&& (output.is_none() || position.load(Ordering::Acquire) >= queued_audio);
+ 			let current = if output.is_some() && !audio_drained {
+ 				// The device reports its position a buffer at a time, in steps of about
+ 				// 10 ms. Showing pictures by those steps puts 60 fps frames a refresh early
+@@ -763,10 +768,20 @@ fn play_decoded(
+ 				return Err("Video buffering stalled; retry or download to play externally");
+ 			}
+ 			if let Some((samples, offset)) = &mut pending_audio {
+-				let output = output.as_mut().ok_or("Unexpected video audio track")?;
+-				while *offset < samples.len() && output.producer.push(samples[*offset]).is_ok() {
+-					*offset += 1;
+-					queued_audio += 1;
++				match output.as_mut() {
++					Some(output) => {
++						while *offset < samples.len()
++							&& output.producer.push(samples[*offset]).is_ok()
++						{
++							*offset += 1;
++							queued_audio += 1;
++						}
++					}
++					// Silent playback: the sound has nowhere to go, but its timing still counts.
++					None => {
++						queued_audio += (samples.len() - *offset) as u64;
++						*offset = samples.len();
++					}
+ 				}
+ 				if *offset == samples.len() {
+ 					pending_audio = None;

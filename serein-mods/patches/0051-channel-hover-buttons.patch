@@ -1,0 +1,137 @@
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index deab4cea..ad9abba5 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -981,6 +981,33 @@ impl MessagingUi {
+ 								(row_height, 12.0 * text_scale),
+ 								draggable,
+ 							);
++							// Serein Mods: Discord's "+" (Create Channel) on a category header.
++							if state.can_manage_channel(category.id)
++								&& !state.channel_action_pending()
++							{
++								let mut add = ui.new_child(
++									egui::UiBuilder::new()
++										.max_rect(egui::Rect::from_center_size(
++											egui::pos2(
++												response.rect.right() - 12.0,
++												response.rect.bottom() - 13.0,
++											),
++											egui::Vec2::splat(18.0),
++										))
++										.layout(egui::Layout::left_to_right(egui::Align::Center)),
++								);
++								let label = language.text("channel-menu-context-create-channel");
++								if crate::icons::button(
++									&mut add,
++									crate::icons::Icon::Plus,
++									18.0,
++									&label,
++								)
++								.clicked()
++								{
++									self.channel_menu.open_create(category.id, state.generation);
++								}
++							}
+ 							if draggable && response.drag_started_by(egui::PointerButton::Primary) {
+ 								response.dnd_set_drag_payload(ChannelDrag(category.id));
+ 							}
+@@ -1290,6 +1317,25 @@ impl MessagingUi {
+ 									0.0
+ 								}
+ 								+ channel_marks::trailing(access);
++							// Serein Mods: Discord's Invite and Edit Channel icons on a hovered or selected
++							// server channel.
++							let tool_guild = channel.guild.filter(|_| {
++								(hovered || active)
++									&& !dm_list
++									&& external.is_none()
++									&& !request
++									&& new_label.is_none()
++									&& channel.kind != 4
++							});
++							let can_invite = tool_guild.is_some_and(|guild| {
++								state.can_create_server_invite(guild, channel.id)
++									&& !state.server_invite_pending()
++									&& !state.server_action_pending()
++							});
++							let can_settings =
++								tool_guild.is_some() && state.can_open_channel_settings(channel.id);
++							let trailing = trailing
++								+ 22.0 * f32::from(u8::from(can_invite) + u8::from(can_settings));
+ 							let content = egui::Rect::from_min_max(
+ 								egui::pos2(highlight.left() + 8.0, row.top()),
+ 								egui::pos2(row.right() - 8.0 - trailing, row.bottom()),
+@@ -1578,6 +1624,49 @@ impl MessagingUi {
+ 										});
+ 								}
+ 							}
++							if can_invite || can_settings {
++								let mut right =
++									row.right() - 8.0 - lane - if count > 0 { 30.0 } else { 0.0 };
++								for (show, icon, label) in [
++									(
++										can_settings,
++										crate::icons::Icon::Gear,
++										"channel-menu-context-edit-channel",
++									),
++									(
++										can_invite,
++										crate::icons::Icon::AddPeople,
++										"channel-menu-context-invite-to-channel",
++									),
++								] {
++									if !show {
++										continue;
++									}
++									let mut tool = ui.new_child(
++										egui::UiBuilder::new()
++											.max_rect(egui::Rect::from_center_size(
++												egui::pos2(right - 10.0, row.center().y),
++												egui::Vec2::splat(20.0),
++											))
++											.layout(egui::Layout::left_to_right(
++												egui::Align::Center,
++											)),
++									);
++									right -= 22.0;
++									let label = language.text(label);
++									if crate::icons::button(&mut tool, icon, 20.0, &label).clicked()
++										&& let Some(guild) = channel.guild
++									{
++										if icon == crate::icons::Icon::Gear {
++											self.channel_menu
++												.open_settings(channel.id, state.generation);
++										} else {
++											self.channel_menu.invite_requested =
++												Some((guild, channel.id));
++										}
++									}
++								}
++							}
+ 							if let Some(label) = new_label {
+ 								let pos = row.right_center()
+ 									- egui::vec2(8.0 + lane + label.size().x, label.size().y * 0.5);
+diff --git a/crates/ui/src/channel_menu.rs b/crates/ui/src/channel_menu.rs
+index 4c71e502..0c60902e 100644
+--- a/crates/ui/src/channel_menu.rs
++++ b/crates/ui/src/channel_menu.rs
+@@ -96,6 +96,18 @@ impl ChannelMenu {
+ 		self.requested = Some((channel, Intent::Dialog(Kind::Create)));
+ 	}
+ 
++	/// Serein Mods: opens the channel's settings, as the gear on its hovered row does.
++	pub fn open_settings(&mut self, channel: Id, generation: u64) {
++		self.generation = generation;
++		self.requested = Some((channel, Intent::Dialog(Kind::Edit)));
++	}
++
++	/// Serein Mods: opens Create Channel in `category`, as the "+" on its header does.
++	pub fn open_create(&mut self, category: Id, generation: u64) {
++		self.generation = generation;
++		self.requested = Some((category, Intent::Dialog(Kind::Create)));
++	}
++
+ 	/// Shows the shared "full" feedback so DM, group and guild pins report capacity alike.
+ 	pub fn report_capacity(&mut self, generation: u64) {
+ 		self.preference_error = true;

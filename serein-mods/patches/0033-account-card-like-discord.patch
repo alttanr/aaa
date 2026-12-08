@@ -1,0 +1,169 @@
+diff --git a/crates/ui/src/account_menu.rs b/crates/ui/src/account_menu.rs
+index 4cddd34d..9c5d14dd 100644
+--- a/crates/ui/src/account_menu.rs
++++ b/crates/ui/src/account_menu.rs
+@@ -340,11 +340,19 @@ impl MessagingUi {
+ 						);
+ 					}
+ 				}
++				// Serein Mods: Discord's popout groups status and accounts on two rounded cards.
++				ui.add_space(12.0);
++				menu_card(ui, colors.base, |ui| {
++					ui.spacing_mut().item_spacing.y = 2.0;
++					self.account_status_row(ui);
++					self.account_custom_status_row(ui);
++				});
+ 				ui.add_space(8.0);
+-				ui.spacing_mut().item_spacing.y = 2.0;
+-				self.account_status_row(ui);
+-				self.account_custom_status_row(ui);
+-				self.account_switcher(ui, state);
++				menu_card(ui, colors.base, |ui| {
++					ui.spacing_mut().item_spacing.y = 2.0;
++					self.account_switch_entry(ui, state);
++					self.copy_user_id_row(ui, state);
++				});
+ 			});
+ 	}
+ 
+@@ -359,17 +367,7 @@ impl MessagingUi {
+ 			.filter(|account| Some(account.id) != current)
+ 			.cloned()
+ 			.collect();
+-		ui.add_space(10.0);
+-		let (line, _) =
+-			ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+-		ui.painter().rect_filled(line, 0, colors.border);
+-		ui.add_space(10.0);
+-		ui.label(design::eyebrow(
+-			ui,
+-			crate::i18n::translate("account-menu-account-switcher-switch-accounts"),
+-			colors.muted,
+-		));
+-		ui.add_space(4.0);
++		ui.set_min_width(260.0);
+ 		for account in &others {
+ 			self.account_switcher_row(ui, account, state.demo);
+ 		}
+@@ -410,6 +408,82 @@ impl MessagingUi {
+ 		}
+ 	}
+ 
++	/// Serein Mods: Discord's "Switch Accounts" row; its submenu lists saved accounts.
++	fn account_switch_entry(&mut self, ui: &mut egui::Ui, state: &State) {
++		let colors = design::palette(ui);
++		let label = design::medium(ui, "Switch Accounts", 14.0).color(colors.text_strong);
++		let response = ui
++			.scope(|ui| {
++				let width = ui.available_width();
++				ui.spacing_mut().button_padding = vec2(34.0, 10.0);
++				egui::containers::menu::MenuButton::from_button(
++					egui::Button::new(())
++						.left_text(label)
++						.frame_when_inactive(false)
++						.corner_radius(6)
++						.min_size(vec2(width, 40.0)),
++				)
++				.ui(ui, |ui| self.account_switcher(ui, state))
++				.0
++			})
++			.inner;
++		let rect = response.rect;
++		icons::paint(
++			ui.painter(),
++			icons::Icon::Profile,
++			egui::Rect::from_center_size(
++				egui::pos2(rect.left() + 17.0, rect.center().y),
++				egui::Vec2::splat(16.0),
++			),
++			colors.muted,
++		);
++		icons::paint(
++			ui.painter(),
++			icons::Icon::ChevronRight,
++			egui::Rect::from_center_size(
++				egui::pos2(rect.right() - 18.0, rect.center().y),
++				egui::Vec2::splat(16.0),
++			),
++			colors.muted,
++		);
++	}
++
++	/// Serein Mods: Discord's "Copy User ID" row.
++	fn copy_user_id_row(&mut self, ui: &mut egui::Ui, state: &State) {
++		let Some(user) = state.user.as_ref() else {
++			return;
++		};
++		let colors = design::palette(ui);
++		let response = ui
++			.scope(|ui| {
++				let width = ui.available_width();
++				ui.spacing_mut().button_padding = vec2(34.0, 10.0);
++				ui.add(
++					egui::Button::new(())
++						.left_text(
++							design::medium(ui, "Copy User ID", 14.0).color(colors.text_strong),
++						)
++						.frame_when_inactive(false)
++						.corner_radius(6)
++						.min_size(vec2(width, 40.0)),
++				)
++			})
++			.inner;
++		icons::paint(
++			ui.painter(),
++			icons::Icon::Copy,
++			egui::Rect::from_center_size(
++				egui::pos2(response.rect.left() + 17.0, response.rect.center().y),
++				egui::Vec2::splat(16.0),
++			),
++			colors.muted,
++		);
++		if response.clicked() {
++			ui.ctx().copy_text(user.id.0.to_string());
++			self.account_menu.close = true;
++		}
++	}
++
+ 	/// One saved account: click to switch, trailing bin to forget it on this device.
+ 	fn account_switcher_row(
+ 		&mut self,
+@@ -536,9 +610,7 @@ impl MessagingUi {
+ 	) {
+ 		let colors = design::palette(ui);
+ 		egui::Frame::new()
+-			.fill(colors.base)
+-			.corner_radius(8)
+-			.inner_margin(12)
++			.inner_margin(egui::Margin::symmetric(4, 0))
+ 			.show(ui, |ui| {
+ 				ui.set_width(ui.available_width());
+ 				ui.spacing_mut().item_spacing.y = 2.0;
+@@ -663,7 +735,7 @@ impl MessagingUi {
+ 		let background = if response.hovered() || response.has_focus() {
+ 			ui.visuals().widgets.hovered.weak_bg_fill
+ 		} else {
+-			colors.raised
++			colors.base
+ 		};
+ 		presence_dot(
+ 			ui.painter(),
+@@ -1103,6 +1175,18 @@ impl MessagingUi {
+ 	}
+ }
+ 
++/// Serein Mods: a rounded group inside the account popout, like Discord's menu cards.
++fn menu_card(ui: &mut egui::Ui, fill: egui::Color32, add: impl FnOnce(&mut egui::Ui)) {
++	egui::Frame::new()
++		.fill(fill)
++		.corner_radius(8)
++		.inner_margin(4)
++		.show(ui, |ui| {
++			ui.set_width(ui.available_width());
++			add(ui);
++		});
++}
++
+ pub(super) fn presence_status_key(status: PresenceStatus) -> &'static str {
+ 	match status {
+ 		PresenceStatus::Online => "status-online",

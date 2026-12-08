@@ -1,0 +1,2070 @@
+diff --git a/apps/desktop/src/screen.rs b/apps/desktop/src/screen.rs
+index 206f1f3d7..edf594063 100644
+--- a/apps/desktop/src/screen.rs
++++ b/apps/desktop/src/screen.rs
+@@ -64,6 +64,10 @@ struct Live {
+ 	worker: Worker,
+ 	task: JoinHandle<()>,
+ 	events: watch::Receiver<Option<Notice>>,
++	change: Option<(
++		Settings,
++		mpsc::Receiver<discord_voice::screen::ChangeResult>,
++	)>,
+ }
+ struct Closing {
+ 	context: Context,
+@@ -124,6 +128,15 @@ impl Screen {
+ 			.or_else(|| self.closing.as_ref().map(|closing| closing.context))
+ 	}
+ 
++	/// The live settings dialog has no status line, and the transport status replaces ours on
++	/// the same poll, so a discovery failure during a share needs a toast.
++	fn discovery_failed(&mut self, sharing: bool, message: &'static str) {
++		self.status = message.into();
++		if sharing {
++			self.toast = Some((ui::design::Level::Warning, message.into()));
++		}
++	}
++
+ 	/// Stops sharing because something went wrong, and says so once.
+ 	fn fail(&mut self, message: impl Into<Cow<'static, str>>) {
+ 		let message = message.into();
+@@ -313,7 +326,10 @@ impl Screen {
+ 							receive,
+ 						})
+ 					}
+-					Err(_) => self.status = "Could not start screen source discovery".into(),
++					Err(_) => self.discovery_failed(
++						ui.screen.sharing,
++						"Could not start screen source discovery",
++					),
+ 				}
+ 			} else if !ui.screen.supported {
+ 				self.status = "Screen sharing is unavailable on this platform".into();
+@@ -343,7 +359,13 @@ impl Screen {
+ 								.iter()
+ 								.any(|source| source.id == *selected)
+ 						})
+-						.or_else(|| ui.screen.sources.first().map(|source| source.id));
++						.or_else(|| {
++							if ui.screen.sharing {
++								None
++							} else {
++								ui.screen.sources.first().map(|source| source.id)
++							}
++						});
+ 					self.status = if ui.screen.sources.is_empty() {
+ 						"No shareable screens or windows were found".into()
+ 					} else if cfg!(target_os = "linux") {
+@@ -355,11 +377,11 @@ impl Screen {
+ 					self.source_scan = None;
+ 				}
+ 				Ok(Err(error)) => {
+-					self.status = error.into();
++					self.discovery_failed(ui.screen.sharing, error);
+ 					self.source_scan = None;
+ 				}
+ 				Err(mpsc::TryRecvError::Disconnected) => {
+-					self.status = "Screen source discovery stopped".into();
++					self.discovery_failed(ui.screen.sharing, "Screen source discovery stopped");
+ 					self.source_scan = None;
+ 				}
+ 				Err(mpsc::TryRecvError::Empty) => {}
+@@ -438,6 +460,27 @@ impl Screen {
+ 						self.toast = Some((ui::design::Level::Error, self.status.clone()));
+ 					}
+ 				}
++				ui::screen::Request::Reconfigure(settings) => {
++					if let Some(live) = &mut self.live
++						&& ui.screen.context == call_context
++						&& live.worker.captured()
++						&& live.change.is_none()
++					{
++						match live.worker.reconfigure(settings) {
++							Ok(result) => live.change = Some((settings, result)),
++							Err(error) => {
++								ui.screen.finish_settings_change(None);
++								self.toast = Some((ui::design::Level::Warning, error.into()));
++							}
++						}
++					} else {
++						ui.screen.finish_settings_change(None);
++						self.toast = Some((
++							ui::design::Level::Warning,
++							"Could not apply stream settings; the share is unchanged".into(),
++						));
++					}
++				}
+ 				ui::screen::Request::Stop => {
+ 					// Discord cues the end of this device's own share, like its start.
+ 					let cue = model::notification_preferences::Sound::ScreenShareOff;
+@@ -471,6 +514,23 @@ impl Screen {
+ 
+ 		let mut failure: Option<Cow<'static, str>> = None;
+ 		if let Some(live) = &mut self.live {
++			if let Some((settings, result)) = &live.change {
++				match result.try_recv() {
++					Err(mpsc::TryRecvError::Empty) => {}
++					result => {
++						match result.unwrap_or_else(|_| {
++							Err("Screen share stopped before applying settings".into())
++						}) {
++							Ok(()) => ui.screen.finish_settings_change(Some(*settings)),
++							Err(error) => {
++								ui.screen.finish_settings_change(None);
++								self.toast = Some((ui::design::Level::Warning, error));
++							}
++						}
++						live.change = None;
++					}
++				}
++			}
+ 			match *live.events.borrow_and_update() {
+ 				Some(Notice::Status(status)) => self.status = status.into(),
+ 				Some(Notice::Failed(error)) => failure = Some(error.into()),
+@@ -648,6 +708,7 @@ impl Screen {
+ 			worker,
+ 			task,
+ 			events,
++			change: None,
+ 		});
+ 		Ok(())
+ 	}
+@@ -749,6 +810,18 @@ mod tests {
+ 		}
+ 	}
+ 
++	#[test]
++	fn discovery_failure_warns_only_during_a_share() {
++		let mut screen = Screen::default();
++		screen.discovery_failed(false, "Synthetic discovery failure");
++		assert!(screen.toast.is_none());
++		screen.discovery_failed(true, "Synthetic discovery failure");
++		assert!(matches!(
++			screen.toast,
++			Some((ui::design::Level::Warning, ref message)) if message == "Synthetic discovery failure"
++		));
++	}
++
+ 	#[test]
+ 	fn startup_failure_and_permission_revocation_request_stream_cleanup() {
+ 		let runtime = tokio::runtime::Builder::new_current_thread()
+diff --git a/apps/desktop/src/watch.rs b/apps/desktop/src/watch.rs
+index 240a2d36f..2e834fe7d 100644
+--- a/apps/desktop/src/watch.rs
++++ b/apps/desktop/src/watch.rs
+@@ -2,6 +2,7 @@
+ //! explicit click; frames are decoded off the render thread and never written to disk.
+ use crate::gpu_video::Wake;
+ use client_core::{Command, Event, State, screen, voice};
++use diagnostics::{Category, Level};
+ use discord_voice::{Identity, Status};
+ use eframe::egui;
+ use model::Id;
+@@ -13,6 +14,8 @@ use tokio::{runtime::Runtime, sync::watch, task::JoinHandle};
+ use zeroize::Zeroizing;
+ 
+ const SIGNAL_TIMEOUT: Duration = Duration::from_secs(30);
++const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
++const WAITING_FOR_VIDEO: &str = "Stream secured · waiting for video";
+ // Eight UHD YUV pictures plus the displayed picture fit without increasing the item bound.
+ const DECODED_BUDGET: usize = 128 * 1024 * 1024;
+ 
+@@ -141,10 +144,37 @@ enum Notice {
+ 	Status(&'static str),
+ 	Failed(&'static str),
+ }
++#[derive(Default)]
++struct WatchUpdate {
++	notice: Option<Notice>,
++	// Keep the first Ready timestamp even when an intermediate notice is overwritten.
++	first_secured_at: Option<Instant>,
++}
++impl WatchUpdate {
++	fn update_status(&mut self, event: Status, now: Instant) -> bool {
++		let status = match event {
++			Status::Connecting => "Connecting to the stream…",
++			Status::Discovering => "Checking the stream network…",
++			Status::TransportReady | Status::Securing => "Securing the stream…",
++			Status::WaitingForPeer => "Waiting for the streamer…",
++			Status::Ready { .. } => {
++				self.first_secured_at.get_or_insert(now);
++				diagnostics::record(Category::Voice, Level::Debug, "stream_watch_secured");
++				WAITING_FOR_VIDEO
++			}
++			Status::RemoteAudio
++			| Status::Speaking(_)
++			| Status::CameraAvailable(_)
++			| Status::Latency(_) => return false,
++		};
++		self.notice = Some(Notice::Status(status));
++		true
++	}
++}
+ struct Live {
+ 	context: Context,
+ 	task: JoinHandle<()>,
+-	events: watch::Receiver<Option<Notice>>,
++	events: watch::Receiver<WatchUpdate>,
+ 	frames: Arc<Mutex<Scheduled>>,
+ 	wake: Wake,
+ }
+@@ -363,6 +393,16 @@ impl Watch {
+ 			}
+ 		}
+ 		if let Some((level, message)) = self.ended.take() {
++			diagnostics::record_fields(
++				Category::Voice,
++				if level == ui::design::Level::Info {
++					Level::Info
++				} else {
++					Level::Warn
++				},
++				"stream_watch_ended",
++				&[("reason", message.into())],
++			);
+ 			let context = self.context();
+ 			self.stop();
+ 			self.status = message;
+@@ -441,6 +481,7 @@ impl Watch {
+ 				started: Instant::now(),
+ 			});
+ 			self.status = "Requesting the stream…";
++			diagnostics::record(Category::Voice, Level::Debug, "stream_watch_requested");
+ 			command = Some(Command::Voice(voice::Command::WatchStream {
+ 				channel,
+ 				request,
+@@ -470,12 +511,16 @@ impl Watch {
+ 			}
+ 		}
+ 		if let Some(live) = &mut self.live {
+-			match *live.events.borrow_and_update() {
+-				Some(Notice::Status(status)) => self.status = status,
+-				Some(Notice::Failed(error)) => {
+-					self.ended = Some((ui::design::Level::Warning, error));
++			if live.events.has_changed().unwrap_or(true) {
++				match live.events.borrow_and_update().notice {
++					Some(Notice::Status(status)) => {
++						self.status = status;
++					}
++					Some(Notice::Failed(error)) => {
++						self.ended = Some((ui::design::Level::Warning, error));
++					}
++					None => {}
+ 				}
+-				None => {}
+ 			}
+ 			if live.task.is_finished() && self.ended.is_none() {
+ 				self.ended = Some((ui::design::Level::Warning, "The stream connection ended"));
+@@ -493,10 +538,29 @@ impl Watch {
+ 					&& let Some(texture) =
+ 						self.texture.upload(ctx, "remote-stream", picture.borrow())
+ 				{
++					if view.texture.is_none() {
++						diagnostics::record(Category::Voice, Level::Debug, "stream_first_picture");
++					}
+ 					view.texture = Some(texture);
+ 					self.status = "Watching the stream";
+ 				}
+ 			}
++			let first_secured_at = live.events.borrow().first_secured_at;
++			if view.texture.is_none()
++				&& self.ended.is_none()
++				&& let Some(first_secured_at) = first_secured_at
++			{
++				let remaining = FIRST_PICTURE_TIMEOUT.saturating_sub(first_secured_at.elapsed());
++				if remaining.is_zero() {
++					self.ended = Some((
++						ui::design::Level::Warning,
++						"No video arrived from the stream. Try watching again.",
++					));
++					ctx.request_repaint();
++				} else {
++					ctx.request_repaint_after(remaining);
++				}
++			}
+ 		} else {
+ 			view.texture = None;
+ 			self.texture = Default::default();
+@@ -527,7 +591,7 @@ impl Watch {
+ 		let frames = Arc::new(Mutex::new(Scheduled::default()));
+ 		let pictures = Wake::new(ctx, self.presenter.clone());
+ 		let sink = sink(frames.clone(), pending.context.streamer.0, pictures.clone());
+-		let (send, events) = watch::channel(None);
++		let (send, events) = watch::channel(WatchUpdate::default());
+ 		let wake = ctx.clone();
+ 		let identity = pending.identity;
+ 		let audio = pending.audio;
+@@ -535,26 +599,15 @@ impl Watch {
+ 			let (status_send, status_wake) = (send.clone(), wake.clone());
+ 			let result =
+ 				discord_voice::watch_stream(credentials, identity, sink, audio, move |event| {
+-					let status = match event {
+-						Status::Connecting => "Connecting to the stream…",
+-						Status::Discovering => "Checking the stream network…",
+-						Status::TransportReady | Status::Securing => "Securing the stream…",
+-						Status::WaitingForPeer => "Waiting for the streamer…",
+-						Status::Ready { .. } => "Stream secured · waiting for video",
+-						Status::RemoteAudio
+-						| Status::Speaking(_)
+-						| Status::CameraAvailable(_)
+-						| Status::Latency(_) => {
+-							return Ok(());
+-						}
+-					};
+-					status_send.send_replace(Some(Notice::Status(status)));
+-					status_wake.request_repaint();
++					let now = Instant::now();
++					if status_send.send_if_modified(|update| update.update_status(event, now)) {
++						status_wake.request_repaint();
++					}
+ 					Ok(())
+ 				})
+ 				.await;
+ 			if let Err(error) = result {
+-				send.send_replace(Some(Notice::Failed(error)));
++				send.send_modify(|updates| updates.notice = Some(Notice::Failed(error)));
+ 			}
+ 			wake.request_repaint();
+ 		});
+@@ -612,7 +665,7 @@ impl Watch {
+ 		self.live = Some(Live {
+ 			context,
+ 			task,
+-			events: watch::channel(None).1,
++			events: watch::channel(WatchUpdate::default()).1,
+ 			frames,
+ 			wake,
+ 		});
+@@ -717,7 +770,7 @@ mod tests {
+ 		let ctx = egui::Context::default();
+ 		for failed in [false, true] {
+ 			state.voice.active.as_mut().unwrap().watching[0] = Some(context.streamer);
+-			let (_send, events) = watch::channel(None);
++			let (_send, events) = watch::channel(WatchUpdate::default());
+ 			let mut watch = Watch {
+ 				pending: None,
+ 				live: Some(Live {
+@@ -764,6 +817,64 @@ mod tests {
+ 		}
+ 	}
+ 
++	#[test]
++	fn secured_watch_times_out_even_when_the_ui_misses_ready() {
++		let runtime = tokio::runtime::Builder::new_current_thread()
++			.build()
++			.unwrap();
++		let mut state = test_support::voice_demo_state();
++		state.demo = false;
++		state.watch_stream(Id(3)).unwrap();
++		let call = state.voice.active.as_ref().unwrap();
++		let context = Context {
++			generation: state.generation,
++			channel: call.channel,
++			request: call.request,
++			stream_request: 2,
++			streamer: Id(3),
++		};
++		let mut ui = ui::MessagingUi::default();
++		let ctx = egui::Context::default();
++		let (send, events) = watch::channel(WatchUpdate::default());
++		let mut watch = Watch::default();
++		watch.live = Some(Live {
++			context,
++			task: runtime.spawn(std::future::pending()),
++			events,
++			frames: Arc::new(Mutex::new(Scheduled::default())),
++			wake: Wake::new(&ctx, None),
++		});
++		let now = Instant::now();
++		let first = now - FIRST_PICTURE_TIMEOUT;
++		for at in [first, now] {
++			send.send_if_modified(|update| {
++				update.update_status(
++					Status::Ready {
++						privacy_code: "".into(),
++					},
++					at,
++				)
++			});
++			send.send_if_modified(|update| update.update_status(Status::Securing, at));
++		}
++		assert_eq!(send.borrow().first_secured_at, Some(first));
++		assert!(
++			watch
++				.poll(&runtime, &mut state, &mut ui, &ctx, 0, None, None)
++				.is_none()
++		);
++		assert_eq!(watch.status, "Securing the stream…");
++		assert!(matches!(
++			watch.poll(&runtime, &mut state, &mut ui, &ctx, 0, None, None),
++			Some(Command::Voice(voice::Command::StopWatching {
++				stream_request: 2,
++				..
++			}))
++		));
++		assert!(state.voice.active.as_ref().unwrap().watching[0].is_none());
++		assert!(state.watch_stream(Id(3)).is_some());
++	}
++
+ 	fn frame(width: u32, height: u32, data: &[u8]) -> discord_voice::RemoteFrame<'_> {
+ 		discord_voice::RemoteFrame {
+ 			presentation: None,
+diff --git a/crates/client-core/src/screen.rs b/crates/client-core/src/screen.rs
+index 274f66a10..237bf47dc 100644
+--- a/crates/client-core/src/screen.rs
++++ b/crates/client-core/src/screen.rs
+@@ -142,7 +142,7 @@ fn fit_within(bound: (u32, u32), width: u32, height: u32) -> Option<(u32, u32)>
+ 	(fitted_width >= 2 && fitted_height >= 2).then_some((fitted_width, fitted_height))
+ }
+ 
+-#[derive(Clone, Copy, Debug)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct Settings {
+ 	pub source: SourceId,
+ 	pub width: u32,
+diff --git a/crates/discord-voice/src/screen.rs b/crates/discord-voice/src/screen.rs
+index 5a371c0e7..ff1d7bd49 100644
+--- a/crates/discord-voice/src/screen.rs
++++ b/crates/discord-voice/src/screen.rs
+@@ -54,6 +54,8 @@ pub struct EncodedFrame {
+ 	pub data: Vec<u8>,
+ 	pub timestamp: u32,
+ 	pub keyframe: bool,
++	/// Settings of this picture when capture supports changing quality in place.
++	pub settings: Option<Settings>,
+ }
+ 
+ /// Longest system-audio chunk accepted from the OS: 100 ms of 48 kHz stereo.
+@@ -140,6 +142,111 @@ pub struct Worker {
+ 	status: Arc<Mutex<&'static str>>,
+ 	preview_visible: Arc<AtomicBool>,
+ 	captured: Arc<AtomicBool>,
++	#[cfg(target_os = "windows")]
++	updates: mpsc::SyncSender<Change>,
++}
++
++pub type ChangeResult = Result<(), Cow<'static, str>>;
++
++/// Commit capture or quality settings only after the replacement encoder is available.
++#[cfg(any(target_os = "windows", test))]
++fn install_live_encoder<T>(
++	current: &mut Option<T>,
++	replacement: Result<T, &'static str>,
++	apply: impl FnOnce(),
++) -> ChangeResult {
++	let replacement = replacement?;
++	apply();
++	*current = Some(replacement);
++	Ok(())
++}
++
++#[cfg(target_os = "windows")]
++struct Change {
++	settings: Settings,
++	reply: mpsc::SyncSender<ChangeResult>,
++}
++
++#[cfg(target_os = "windows")]
++struct PreparedSource {
++	session: capture::Session,
++	first_frame: RawFrame,
++}
++
++#[cfg(target_os = "windows")]
++struct SourceChange {
++	request: Change,
++	cancel: Arc<AtomicBool>,
++	deadline: Instant,
++	task: Option<std::thread::JoinHandle<Result<PreparedSource, Cow<'static, str>>>>,
++}
++
++#[cfg(target_os = "windows")]
++impl SourceChange {
++	fn start(
++		request: Change,
++		audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
++		ready: Arc<AtomicBool>,
++		audio_epoch: Arc<AtomicU64>,
++	) -> Option<Self> {
++		let cancel = Arc::new(AtomicBool::new(false));
++		let worker_cancel = cancel.clone();
++		let settings = request.settings;
++		let deadline = Instant::now() + Duration::from_secs(15);
++		let task = std::thread::Builder::new()
++			.name("screen-source".into())
++			.spawn(move || {
++				let session = capture::Session::start(
++					settings,
++					audio,
++					ready,
++					audio_epoch,
++					worker_cancel.clone(),
++					false,
++				)?;
++				while !worker_cancel.load(Ordering::Acquire) && Instant::now() < deadline {
++					if let Some(error) = session.failure() {
++						return Err(error);
++					}
++					match session.frame(Duration::from_millis(100)) {
++						Ok(first_frame) => {
++							validate_frame(&first_frame)?;
++							return Ok(PreparedSource {
++								session,
++								first_frame,
++							});
++						}
++						Err(mpsc::RecvTimeoutError::Timeout) => {}
++						Err(mpsc::RecvTimeoutError::Disconnected) => break,
++					}
++				}
++				Err("No frames arrived from the selected source".into())
++			});
++		match task {
++			Ok(task) => Some(Self {
++				request,
++				cancel,
++				deadline,
++				task: Some(task),
++			}),
++			Err(_) => {
++				let _ = request
++					.reply
++					.try_send(Err("Could not start the selected source".into()));
++				None
++			}
++		}
++	}
++}
++
++#[cfg(target_os = "windows")]
++impl Drop for SourceChange {
++	fn drop(&mut self) {
++		self.cancel.store(true, Ordering::Release);
++		if let Some(task) = self.task.take() {
++			let _ = task.join();
++		}
++	}
+ }
+ 
+ impl Worker {
+@@ -155,14 +262,7 @@ impl Worker {
+ 		let audio_epoch = Arc::new(AtomicU64::new(0));
+ 		let worker_audio_epoch = audio_epoch.clone();
+ 		let keyframe = Arc::new(AtomicBool::new(true));
+-		let max_bitrate = settings.bit_rate();
+-		#[cfg(target_os = "windows")]
+-		let max_bitrate = capped_bitrate(
+-			max_bitrate,
+-			std::env::var("SEREIN_SCREEN_MAX_BITRATE_KBPS")
+-				.ok()
+-				.as_deref(),
+-		);
++		let max_bitrate = maximum_bitrate(settings);
+ 		let bitrate = Arc::new(AtomicU32::new(max_bitrate));
+ 		let worker_bitrate = bitrate.clone();
+ 		let preview = Arc::new(Mutex::new(None));
+@@ -186,6 +286,8 @@ impl Worker {
+ 		};
+ 		let (worker_stop, worker_ready, worker_keyframe) =
+ 			(stop.clone(), ready.clone(), keyframe.clone());
++		#[cfg(target_os = "windows")]
++		let (updates, worker_updates) = mpsc::sync_channel(1);
+ 		let teardown = crate::teardown::Thread::start();
+ 		std::thread::Builder::new()
+ 			.name("screen-encoder".into())
+@@ -215,6 +317,8 @@ impl Worker {
+ 				#[cfg(not(target_os = "linux"))]
+ 				let result = encode_loop(
+ 					settings,
++					#[cfg(target_os = "windows")]
++					worker_updates,
+ 					worker_stop,
+ 					worker_ready,
+ 					worker_keyframe,
+@@ -250,6 +354,8 @@ impl Worker {
+ 				status,
+ 				preview_visible,
+ 				captured,
++				#[cfg(target_os = "windows")]
++				updates,
+ 			},
+ 			Video {
+ 				settings,
+@@ -264,6 +370,30 @@ impl Worker {
+ 		))
+ 	}
+ 
++	pub fn reconfigure(
++		&self,
++		settings: Settings,
++	) -> Result<mpsc::Receiver<ChangeResult>, &'static str> {
++		#[cfg(target_os = "windows")]
++		{
++			if !settings.valid()
++				|| !matches!(settings.source, SourceId::Display(_) | SourceId::Window(_))
++			{
++				return Err("Invalid screen share settings");
++			}
++			let (reply, result) = mpsc::sync_channel(1);
++			self.updates
++				.try_send(Change { settings, reply })
++				.map_err(|_| "Could not update the current screen share")?;
++			Ok(result)
++		}
++		#[cfg(not(target_os = "windows"))]
++		{
++			let _ = settings;
++			Err("Changing a live share is unavailable on this platform")
++		}
++	}
++
+ 	pub fn set_preview_visible(&self, visible: bool) {
+ 		self.preview_visible.store(visible, Ordering::Release);
+ 	}
+@@ -297,6 +427,18 @@ impl Worker {
+ 	}
+ }
+ 
++pub(crate) fn maximum_bitrate(settings: Settings) -> u32 {
++	#[cfg(target_os = "windows")]
++	return capped_bitrate(
++		settings.bit_rate(),
++		std::env::var("SEREIN_SCREEN_MAX_BITRATE_KBPS")
++			.ok()
++			.as_deref(),
++	);
++	#[cfg(not(target_os = "windows"))]
++	settings.bit_rate()
++}
++
+ impl Drop for Worker {
+ 	fn drop(&mut self) {
+ 		self.ready.store(false, Ordering::Release);
+@@ -317,6 +459,7 @@ fn capped_bitrate(preset: u32, kbps: Option<&str>) -> u32 {
+ #[allow(clippy::too_many_arguments)] // Media outputs of one explicitly started capture.
+ fn encode_loop(
+ 	settings: Settings,
++	#[cfg(target_os = "windows")] updates: mpsc::Receiver<Change>,
+ 	stop: Arc<AtomicBool>,
+ 	ready: Arc<AtomicBool>,
+ 	keyframe: Arc<AtomicBool>,
+@@ -333,20 +476,18 @@ fn encode_loop(
+ 		return Ok(());
+ 	}
+ 	let origin = Instant::now();
++	#[cfg(not(target_os = "windows"))]
+ 	let (raw_send, raw) = mpsc::sync_channel(1);
++	#[cfg(not(target_os = "windows"))]
+ 	let capture_stop = Arc::new(AtomicBool::new(false));
+ 	#[cfg(target_os = "windows")]
+-	let raw_pending = Arc::new(AtomicBool::new(false));
+-	#[cfg(target_os = "windows")]
+-	let _native = capture::Capture::start(
++	let mut native = capture::Session::start(
+ 		settings,
+-		raw_send,
+-		audio,
+-		capture_stop.clone(),
++		audio.clone(),
+ 		ready.clone(),
+-		audio_epoch,
+-		raw_pending.clone(),
++		audio_epoch.clone(),
+ 		stop.clone(),
++		true,
+ 	)?;
+ 	// The worker's stop also reaches a pending macOS picker, so call teardown closes it now.
+ 	#[cfg(not(target_os = "windows"))]
+@@ -360,6 +501,10 @@ fn encode_loop(
+ 		stop.clone(),
+ 	)?;
+ 	let mut encoding = None;
++	#[cfg(target_os = "windows")]
++	let mut settings = settings;
++	#[cfg(target_os = "windows")]
++	let mut source_change: Option<SourceChange> = None;
+ 	let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
+ 	#[cfg(not(target_os = "windows"))]
+ 	let mut next_frame = Instant::now();
+@@ -370,18 +515,118 @@ fn encode_loop(
+ 
+ 	while !stop.load(Ordering::Acquire) && !send.is_closed() {
+ 		#[cfg(target_os = "windows")]
+-		if _native.failed() {
+-			return Err(_native.failure());
+-		}
+-		if capture_stop.load(Ordering::Acquire) {
+-			return Err("The selected screen or window stopped sharing".into());
+-		}
+-		let frame = match raw.recv_timeout(Duration::from_millis(100)) {
+-			Ok(frame) => {
+-				#[cfg(target_os = "windows")]
+-				raw_pending.store(false, Ordering::Release);
+-				Some(frame)
++		let incoming = {
++			let mut first_frame = None;
++			if let Some(change) = &source_change
++				&& Instant::now() >= change.deadline
++				&& change.task.as_ref().is_some_and(|task| !task.is_finished())
++			{
++				change.cancel.store(true, Ordering::Release);
++			}
++			if source_change
++				.as_ref()
++				.and_then(|change| change.task.as_ref())
++				.is_some_and(std::thread::JoinHandle::is_finished)
++			{
++				let mut change = source_change.take().expect("completed source change");
++				let result = change
++					.task
++					.take()
++					.expect("source change task")
++					.join()
++					.unwrap_or_else(|_| Err("The screen source worker stopped".into()))
++					.and_then(|prepared| match prepared.session.failure() {
++						Some(error) => Err(error),
++						None => Ok(prepared),
++					});
++				let result = if change.cancel.load(Ordering::Acquire) {
++					Err("The new screen source did not start in time".into())
++				} else {
++					result
++				};
++				if stop.load(Ordering::Acquire) || send.is_closed() {
++					break;
++				}
++				let result = result.and_then(|prepared| {
++					let chosen = change.request.settings;
++					let replacement = ScreenEncoder::prepare_live_change(
++						chosen,
++						encoder_bitrate(&bitrate, chosen),
++						Some(&prepared.first_frame),
++					);
++					install_live_encoder(&mut encoding, replacement, || {
++						// Once the old capture stops, discard any audio already queued by it.
++						drop(std::mem::replace(&mut native, prepared.session));
++						audio_epoch.fetch_add(1, Ordering::AcqRel);
++						native.start_audio();
++						settings = chosen;
++						latest_frame = None;
++						keyframe.store(true, Ordering::Release);
++						first_frame = Some(prepared.first_frame);
++					})
++				});
++				let _ = change.request.reply.try_send(result);
++				wake();
++			}
++			if source_change.is_none()
++				&& let Ok(request) = updates.try_recv()
++			{
++				if request.settings.audio != settings.audio
++					|| request.settings.cursor != settings.cursor
++				{
++					let _ = request.reply.try_send(Err(
++						"The live share's audio and cursor settings are fixed".into(),
++					));
++					wake();
++				} else if request.settings.source == settings.source {
++					let chosen = request.settings;
++					let result = if chosen == settings {
++						Ok(())
++					} else {
++						let replacement = ScreenEncoder::prepare_live_change(
++							chosen,
++							encoder_bitrate(&bitrate, chosen),
++							latest_frame.as_ref(),
++						);
++						install_live_encoder(&mut encoding, replacement, || {
++							settings = chosen;
++							native.set_quality(chosen);
++							keyframe.store(true, Ordering::Release);
++						})
++					};
++					let _ = request.reply.try_send(result);
++					wake();
++				} else {
++					source_change = SourceChange::start(
++						request,
++						audio.clone(),
++						ready.clone(),
++						audio_epoch.clone(),
++					);
++					wake();
++				}
+ 			}
++			if let Some(frame) = first_frame {
++				Ok(frame)
++			} else if let Some(error) = native.failure() {
++				if source_change.is_none() {
++					return Err(error);
++				}
++				std::thread::sleep(Duration::from_millis(20));
++				Err(mpsc::RecvTimeoutError::Timeout)
++			} else {
++				native.frame(Duration::from_millis(100))
++			}
++		};
++		#[cfg(not(target_os = "windows"))]
++		let incoming = {
++			if capture_stop.load(Ordering::Acquire) {
++				return Err("The selected screen or window stopped sharing".into());
++			}
++			raw.recv_timeout(Duration::from_millis(100))
++		};
++		let frame = match incoming {
++			Ok(frame) => Some(frame),
+ 			Err(_) if stop.load(Ordering::Acquire) || send.is_closed() => break,
+ 			Err(mpsc::RecvTimeoutError::Timeout)
+ 				if first_frame_deadline.is_none_or(|deadline| Instant::now() < deadline) =>
+@@ -455,9 +700,7 @@ fn encode_loop(
+ 		if send.capacity() == 0 {
+ 			continue;
+ 		}
+-		let target = bitrate
+-			.load(Ordering::Acquire)
+-			.clamp(250_000, settings.bit_rate());
++		let target = encoder_bitrate(&bitrate, settings);
+ 		if encoding.is_none() {
+ 			encoding = Some(ScreenEncoder::new(settings, target)?);
+ 		}
+@@ -504,15 +747,24 @@ fn encode_loop(
+ 			// A slow encode delays delivery without changing the picture's media timestamp.
+ 			timestamp: (now.duration_since(origin).as_micros() * 90 / 1000) as u32,
+ 			keyframe: is_keyframe,
++			settings: cfg!(target_os = "windows").then_some(settings),
+ 		};
+ 		if send.try_send(frame).is_err() {
+ 			keyframe.store(true, Ordering::Release);
+ 		}
+ 	}
++	#[cfg(not(target_os = "windows"))]
+ 	capture_stop.store(true, Ordering::Release);
+ 	Ok(())
+ }
+ 
++#[cfg(not(target_os = "linux"))]
++fn encoder_bitrate(bitrate: &AtomicU32, settings: Settings) -> u32 {
++	bitrate
++		.load(Ordering::Acquire)
++		.clamp(250_000, settings.bit_rate())
++}
++
+ #[cfg(any(test, not(target_os = "linux")))]
+ fn retain_screen_frame(
+ 	latest: &mut Option<RawFrame>,
+@@ -544,6 +796,21 @@ struct ScreenEncoder {
+ 
+ #[cfg(not(target_os = "linux"))]
+ impl ScreenEncoder {
++	#[cfg(target_os = "windows")]
++	fn prepare_live_change(
++		settings: Settings,
++		bitrate: u32,
++		frame: Option<&RawFrame>,
++	) -> Result<Self, &'static str> {
++		let mut encoder = Self::new(settings, bitrate)?;
++		if let Some(frame) = frame {
++			// OpenH264 initializes at the first picture size. Try it before retiring the
++			// current encoder, then request a fresh keyframe for the transport.
++			encoder.encode(frame, true)?;
++		}
++		Ok(encoder)
++	}
++
+ 	fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
+ 		let config = crate::video_encode::Config {
+ 			width: settings.width,
+@@ -831,6 +1098,26 @@ fn fit_frame(frame: RawFrame, width: u32, height: u32) -> Result<Vec<u8>, &'stat
+ mod tests {
+ 	use super::*;
+ 
++	#[test]
++	fn failed_live_encoder_keeps_the_current_capture_and_allows_retry() {
++		let mut source = SourceId::Display(1);
++		let mut active = Some("display encoder");
++		let switch_to_window = || source = SourceId::Window(2);
++		let result =
++			install_live_encoder(&mut active, Err("Encoder unavailable"), switch_to_window);
++
++		assert_eq!(result.unwrap_err(), "Encoder unavailable");
++		assert_eq!(source, SourceId::Display(1));
++		assert_eq!(active, Some("display encoder"));
++
++		install_live_encoder(&mut active, Ok("window encoder"), || {
++			source = SourceId::Window(2)
++		})
++		.unwrap();
++		assert_eq!(source, SourceId::Window(2));
++		assert_eq!(active, Some("window encoder"));
++	}
++
+ 	#[test]
+ 	fn own_cpal_client_name_carries_the_owning_process_id() {
+ 		assert!(own_cpal_client(Some("cpal-pulseaudio-27190"), 27190));
+@@ -895,6 +1182,8 @@ mod tests {
+ 			status: Arc::new(Mutex::new("")),
+ 			preview_visible: Arc::new(AtomicBool::new(true)),
+ 			captured: Arc::new(AtomicBool::new(false)),
++			#[cfg(target_os = "windows")]
++			updates: mpsc::sync_channel(1).0,
+ 		};
+ 		assert!(worker.take_preview().is_some());
+ 		assert!(worker.take_preview().is_none());
+diff --git a/crates/discord-voice/src/screen/audio_windows.rs b/crates/discord-voice/src/screen/audio_windows.rs
+index 7dfabf1ed..1b3e88de6 100644
+--- a/crates/discord-voice/src/screen/audio_windows.rs
++++ b/crates/discord-voice/src/screen/audio_windows.rs
+@@ -29,6 +29,7 @@ impl Audio {
+ 		send: Sender<AudioChunk>,
+ 		stop: Arc<AtomicBool>,
+ 		ready: Arc<AtomicBool>,
++		active: Arc<AtomicBool>,
+ 		audio_epoch: Arc<AtomicU64>,
+ 		window_process: Option<u32>,
+ 	) -> Result<Self, Cow<'static, str>> {
+@@ -38,6 +39,7 @@ impl Audio {
+ 			send,
+ 			stop: stop.clone(),
+ 			ready,
++			active,
+ 			epoch: audio_epoch,
+ 			failed: failed.clone(),
+ 			code: code.clone(),
+@@ -532,7 +534,7 @@ mod native {
+ 			self.seen
+ 				.store(self.born.elapsed().as_millis() as u64, Ordering::Relaxed);
+ 			if self.stopped()
+-				|| !self.input.ready.load(Ordering::Acquire)
++				|| !self.input.can_send()
+ 				|| epoch != self.epoch()
+ 				|| data.len() > MAX_AUDIO_SAMPLES
+ 				|| !data.len().is_multiple_of(2)
+@@ -784,12 +786,7 @@ mod native {
+ 				metrics.capture(Capture::Chunks, 1);
+ 			}
+ 			// Before the share is ready the stream takes nothing, which is not a drop.
+-			metrics.poll(
+-				false,
+-				u64::from(!handed && input.ready.load(Ordering::Acquire)),
+-				false,
+-				0,
+-			);
++			metrics.poll(false, u64::from(!handed && input.can_send()), false, 0);
+ 		}
+ 	}
+ 
+@@ -1576,6 +1573,7 @@ struct Samples {
+ 	send: Sender<AudioChunk>,
+ 	stop: Arc<AtomicBool>,
+ 	ready: Arc<AtomicBool>,
++	active: Arc<AtomicBool>,
+ 	epoch: Arc<AtomicU64>,
+ 	failed: Arc<AtomicBool>,
+ 	/// First Windows error code that ended capture, 0 when none.
+@@ -1584,6 +1582,10 @@ struct Samples {
+ }
+ 
+ impl Samples {
++	fn can_send(&self) -> bool {
++		self.ready.load(Ordering::Acquire) && self.active.load(Ordering::Acquire)
++	}
++
+ 	/// Pushes under the current epoch, for tests.
+ 	#[cfg(test)]
+ 	fn push(&self, data: &[f32]) {
+@@ -1596,7 +1598,7 @@ impl Samples {
+ 	/// stream refuses it without queueing.
+ 	fn push_at(&self, data: &[f32], epoch: u64) -> bool {
+ 		if self.stop.load(Ordering::Acquire)
+-			|| !self.ready.load(Ordering::Acquire)
++			|| !self.can_send()
+ 			|| epoch != self.epoch.load(Ordering::Acquire)
+ 		{
+ 			return false;
+@@ -1622,7 +1624,7 @@ impl Samples {
+ 				})
+ 				.collect();
+ 			if !self.stop.load(Ordering::Acquire)
+-				&& self.ready.load(Ordering::Acquire)
++				&& self.can_send()
+ 				&& epoch == self.epoch.load(Ordering::Acquire)
+ 			{
+ 				permit.send(AudioChunk { samples, epoch });
+@@ -1645,6 +1647,7 @@ mod tests {
+ 			send,
+ 			stop: Arc::new(AtomicBool::new(false)),
+ 			ready: Arc::new(AtomicBool::new(false)),
++			active: Arc::new(AtomicBool::new(true)),
+ 			epoch: Arc::new(AtomicU64::new(7)),
+ 			failed: Arc::new(AtomicBool::new(false)),
+ 			code: Arc::new(AtomicI32::new(0)),
+diff --git a/crates/discord-voice/src/screen/capture.rs b/crates/discord-voice/src/screen/capture.rs
+index 651aebc1c..43c58f2b5 100644
+--- a/crates/discord-voice/src/screen/capture.rs
++++ b/crates/discord-voice/src/screen/capture.rs
+@@ -43,8 +43,10 @@ mod imp;
+ #[path = "capture_windows.rs"]
+ mod imp;
+ 
+-#[cfg(any(target_os = "macos", target_os = "windows"))]
++#[cfg(target_os = "macos")]
+ pub(crate) use imp::{Capture, sources};
++#[cfg(target_os = "windows")]
++pub(super) use imp::{Session, sources};
+ 
+ #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+ pub(crate) fn sources() -> Result<Vec<Source>, &'static str> {
+diff --git a/crates/discord-voice/src/screen/capture_windows.rs b/crates/discord-voice/src/screen/capture_windows.rs
+index 6a1e3a5bd..28240d69a 100644
+--- a/crates/discord-voice/src/screen/capture_windows.rs
++++ b/crates/discord-voice/src/screen/capture_windows.rs
+@@ -102,7 +102,7 @@ struct Flags {
+ 	next_frame: Instant,
+ 	interval: Duration,
+ 	/// The selected quality: a source over the sharing budget is fitted into it.
+-	settings: CaptureSettings,
++	quality: tokio::sync::watch::Receiver<CaptureSettings>,
+ }
+ 
+ struct Handler(Flags);
+@@ -125,6 +125,12 @@ impl GraphicsCaptureApiHandler for Handler {
+ 			return Ok(());
+ 		}
+ 		let now = Instant::now();
++		let settings = *self.0.quality.borrow_and_update();
++		let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
++		if interval != self.0.interval {
++			self.0.interval = interval;
++			self.0.next_frame = now;
++		}
+ 		if now + Duration::from_millis(2) < self.0.next_frame
+ 			|| self.0.pending.swap(true, Ordering::AcqRel)
+ 		{
+@@ -165,7 +171,7 @@ impl GraphicsCaptureApiHandler for Handler {
+ 		// displays, or a 4K window whose border and title bar push its rectangle past the
+ 		// budget — is fitted into the selected quality as it is copied out, so the queue, the
+ 		// local preview and the encoder keep that bound instead of the share failing.
+-		let (picture_width, picture_height) = shared_picture(self.0.settings, width, height);
++		let (picture_width, picture_height) = shared_picture(settings, width, height);
+ 		let data = if (picture_width, picture_height) == (width, height) {
+ 			let Some(data_len) = row_bytes.checked_mul(height as usize) else {
+ 				self.0.stop.store(true, Ordering::Release);
+@@ -225,10 +231,12 @@ impl Capture {
+ 	#[allow(clippy::too_many_arguments)] // One capture's output, stop, readiness, audio and consent flags.
+ 	pub(crate) fn start(
+ 		settings: CaptureSettings,
++		quality: tokio::sync::watch::Receiver<CaptureSettings>,
+ 		frames: SyncSender<RawFrame>,
+ 		audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+ 		stop: Arc<AtomicBool>,
+ 		ready: Arc<AtomicBool>,
++		audio_active: Arc<AtomicBool>,
+ 		audio_epoch: Arc<AtomicU64>,
+ 		pending: Arc<AtomicBool>,
+ 		// The worker's cancellation: a stopped share gives up a pending consent wait.
+@@ -251,7 +259,15 @@ impl Capture {
+ 					.into_iter()
+ 					.find(|monitor| monitor_id(monitor) == id)
+ 					.ok_or("Selected display is no longer available")?;
+-				start_item(settings, monitor, frames, stop.clone(), pending, cancel)
++				start_item(
++					settings,
++					quality,
++					monitor,
++					frames,
++					stop.clone(),
++					pending,
++					cancel,
++				)
+ 			}
+ 			SourceId::Window(id) => {
+ 				let window = Window::enumerate()
+@@ -259,8 +275,22 @@ impl Capture {
+ 					.into_iter()
+ 					.find(|window| window_id(window) == id)
+ 					.ok_or("Selected window is no longer available")?;
+-				window_process = window.process_id().ok();
+-				start_item(settings, window, frames, stop.clone(), pending, cancel)
++				if audio.is_some() {
++					window_process = Some(
++						window
++							.process_id()
++							.map_err(|_| "Could not identify the window's audio source")?,
++					);
++				}
++				start_item(
++					settings,
++					quality,
++					window,
++					frames,
++					stop.clone(),
++					pending,
++					cancel,
++				)
+ 			}
+ 			#[allow(unreachable_patterns)] // Portal may be absent from platform-scoped models.
+ 			_ => return Err("The desktop screen picker is available only on Linux".into()),
+@@ -270,6 +300,7 @@ impl Capture {
+ 				send,
+ 				stop,
+ 				ready,
++				audio_active,
+ 				audio_epoch,
+ 				window_process,
+ 			)?);
+@@ -293,6 +324,86 @@ impl Capture {
+ 	}
+ }
+ 
++/// A Windows capture with its own frame mailbox and audio admission flag.
++pub(in crate::screen) struct Session {
++	native: Capture,
++	frames: std::sync::mpsc::Receiver<RawFrame>,
++	stop: Arc<AtomicBool>,
++	pending: Arc<AtomicBool>,
++	audio_active: Arc<AtomicBool>,
++	quality: tokio::sync::watch::Sender<CaptureSettings>,
++}
++
++impl Session {
++	pub(in crate::screen) fn start(
++		settings: CaptureSettings,
++		audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
++		ready: Arc<AtomicBool>,
++		audio_epoch: Arc<AtomicU64>,
++		cancel: Arc<AtomicBool>,
++		active: bool,
++	) -> Result<Self, Cow<'static, str>> {
++		let (send, frames) = std::sync::mpsc::sync_channel(1);
++		let stop = Arc::new(AtomicBool::new(false));
++		let pending = Arc::new(AtomicBool::new(false));
++		let audio_active = Arc::new(AtomicBool::new(active));
++		let (quality, capture_quality) = tokio::sync::watch::channel(settings);
++		let native = Capture::start(
++			settings,
++			capture_quality,
++			send,
++			audio,
++			stop.clone(),
++			ready,
++			audio_active.clone(),
++			audio_epoch,
++			pending.clone(),
++			cancel,
++		)?;
++		Ok(Self {
++			native,
++			frames,
++			stop,
++			pending,
++			audio_active,
++			quality,
++		})
++	}
++
++	pub(in crate::screen) fn failure(&self) -> Option<Cow<'static, str>> {
++		if self.native.failed() {
++			Some(self.native.failure())
++		} else if self.stop.load(Ordering::Acquire) {
++			Some("The selected screen or window stopped sharing".into())
++		} else {
++			None
++		}
++	}
++
++	pub(in crate::screen) fn frame(
++		&self,
++		timeout: Duration,
++	) -> Result<RawFrame, std::sync::mpsc::RecvTimeoutError> {
++		let frame = self.frames.recv_timeout(timeout)?;
++		self.pending.store(false, Ordering::Release);
++		Ok(frame)
++	}
++
++	pub(in crate::screen) fn set_quality(&self, settings: CaptureSettings) {
++		self.quality.send_replace(settings);
++	}
++
++	pub(in crate::screen) fn start_audio(&self) {
++		self.audio_active.store(true, Ordering::Release);
++	}
++}
++
++impl Drop for Session {
++	fn drop(&mut self) {
++		self.stop.store(true, Ordering::Release);
++	}
++}
++
+ trait NativeSource:
+ 	TryInto<windows_capture::settings::GraphicsCaptureItemType> + Send + Copy + 'static
+ {
+@@ -343,6 +454,7 @@ fn shared_picture(settings: CaptureSettings, width: u32, height: u32) -> (u32, u
+ #[allow(clippy::too_many_arguments)] // One capture's stop, readiness, audio and cancellation flags.
+ fn start_item<T>(
+ 	settings: CaptureSettings,
++	quality: tokio::sync::watch::Receiver<CaptureSettings>,
+ 	item: T,
+ 	frames: SyncSender<RawFrame>,
+ 	stop: Arc<AtomicBool>,
+@@ -372,7 +484,7 @@ where
+ 		pending,
+ 		next_frame: Instant::now(),
+ 		interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
+-		settings,
++		quality,
+ 	};
+ 	let cursor =
+ 		if settings.cursor && GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
+diff --git a/crates/discord-voice/src/screen/linux.rs b/crates/discord-voice/src/screen/linux.rs
+index b077a93f6..c35179e09 100644
+--- a/crates/discord-voice/src/screen/linux.rs
++++ b/crates/discord-voice/src/screen/linux.rs
+@@ -621,6 +621,7 @@ pub(super) fn run(
+ 							});
+ 							if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
+ 								let frame = EncodedFrame {
++									settings: None,
+ 									data,
+ 									keyframe: is_keyframe,
+ 									timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
+diff --git a/crates/discord-voice/src/test_stream.rs b/crates/discord-voice/src/test_stream.rs
+index b90006ab9..5d881756e 100644
+--- a/crates/discord-voice/src/test_stream.rs
++++ b/crates/discord-voice/src/test_stream.rs
+@@ -125,15 +125,16 @@ async fn exchange(rekey_timeout: bool) {
+ 	let ready = Arc::new(AtomicBool::new(false));
+ 	let keyframe = Arc::new(AtomicBool::new(true));
+ 	let epoch = Arc::new(AtomicU64::new(0));
++	let settings = Settings {
++		source: SourceId::Display(1),
++		width: 320,
++		height: 240,
++		fps: 30,
++		cursor: false,
++		audio: true,
++	};
+ 	let video = Video {
+-		settings: Settings {
+-			source: SourceId::Display(1),
+-			width: 320,
+-			height: 240,
+-			fps: 30,
+-			cursor: false,
+-			audio: true,
+-		},
++		settings,
+ 		max_bitrate: 1_000_000,
+ 		frames,
+ 		ready: ready.clone(),
+@@ -363,13 +364,17 @@ async fn exchange(rekey_timeout: bool) {
+ 	let mut audio_packets = 0;
+ 	let mut video_packets = 0;
+ 	let mut previous_audio: Option<(u16, u32)> = None;
++	let mut last_sent_video = 0;
++	let mut last_video = (0, 0, false);
+ 	loop {
+ 		tokio::select! {
+ 			_ = tick.tick() => {
+ 				assert!(ready.load(Ordering::Acquire));
+ 				let samples = (0..STREAM_AUDIO_FRAME).map(|i| ((i/2) as f32 * if i%2 == 0 {0.06} else {0.1}).sin() * 0.3).collect();
+ 				let _ = audio_tx.try_send(AudioChunk { samples, epoch: epoch.load(Ordering::Acquire) });
+-				let _ = frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp, keyframe: true });
++				if frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp, keyframe: true, settings: Some(settings) }).is_ok() {
++					last_sent_video = timestamp;
++				}
+ 				timestamp += 1800;
+ 				while let Ok(frame) = playback_rx.try_recv() { heard |= frame.samples.iter().any(|sample| sample.abs() > 0.01); }
+ 				if let Ok(frame) = picture_rx.try_recv() { picture = Some(frame); }
+@@ -396,7 +401,11 @@ async fn exchange(rekey_timeout: bool) {
+ 						previous_audio = Some((rtp.sequence, rtp.timestamp));
+ 						audio_packets += 1;
+ 					}
+-					101 => { assert_eq!(rtp.ssrc, 51); video_packets += 1; }
++					101 => {
++						assert_eq!(rtp.ssrc, 51);
++						last_video = (rtp.sequence, rtp.timestamp, rtp.marker);
++						video_packets += 1;
++					}
+ 					other => panic!("Unexpected RTP payload type: {other}"),
+ 				}
+ 				view_udp.send_to(&packet[..length], view_addr).await.unwrap();
+@@ -407,7 +416,86 @@ async fn exchange(rekey_timeout: bool) {
+ 	}
+ 	assert!(audio_packets > 0 && video_packets > 0);
+ 	assert_eq!(picture.unwrap(), (1, 320, 240, 320 * 240 * 3 / 2));
+-	if rekey_timeout {
++	if !rekey_timeout {
++		let next_video = || async {
++			let mut packet = [0; MAX_PACKET + 1];
++			loop {
++				let (length, address) = send_udp.recv_from(&mut packet).await.unwrap();
++				assert_eq!(address, send_addr);
++				if length == 8 {
++					continue;
++				}
++				let rtp = transport
++					.open(&packet[..length])
++					.expect("Authenticated RTP");
++				if rtp.payload_type == 101 {
++					assert_eq!(rtp.ssrc, 51);
++					return (rtp.sequence, rtp.timestamp, rtp.marker);
++				}
++			}
++		};
++		while (last_video.1, last_video.2) != (last_sent_video, true) {
++			last_video = next_video().await;
++		}
++		let settings = Settings {
++			source: SourceId::Window(2),
++			width: 160,
++			height: 120,
++			fps: 15,
++			..settings
++		};
++		keyframe.store(false, Ordering::Release);
++		frames_tx
++			.send(EncodedFrame {
++				data: vec![0xff],
++				timestamp,
++				keyframe: false,
++				settings: Some(settings),
++			})
++			.await
++			.unwrap();
++		let mut poll = tokio::time::interval(Duration::from_millis(2));
++		while !keyframe.load(Ordering::Acquire) {
++			poll.tick().await;
++		}
++		// A WebSocket pong fences signaling for the rejected prediction.
++		send_ws
++			.send(Message::Ping(b"quality".to_vec().into()))
++			.await
++			.unwrap();
++		assert!(
++			matches!(message(&mut send_ws).await, Message::Pong(data) if data.as_ref() == b"quality")
++		);
++
++		let mut encoder = openh264::encoder::Encoder::new().unwrap();
++		let picture = openh264::formats::YUVBuffer::new(160, 120);
++		let mut data = Vec::new();
++		encoder.encode(&picture).unwrap().write_vec(&mut data);
++		assert!(is_keyframe(&data));
++		frames_tx
++			.send(EncodedFrame {
++				data,
++				timestamp: timestamp + 6000,
++				keyframe: true,
++				settings: Some(settings),
++			})
++			.await
++			.unwrap();
++		let announcement = message(&mut send_ws).await;
++		let announcement: Value = serde_json::from_str(announcement.to_text().unwrap()).unwrap();
++		assert_eq!(announcement["op"], 12);
++		assert_eq!(announcement["d"]["audio_ssrc"], 41);
++		assert_eq!(announcement["d"]["video_ssrc"], 51);
++		let stream = &announcement["d"]["streams"][0];
++		assert_eq!(stream["max_framerate"], 15);
++		assert_eq!(
++			stream["max_resolution"],
++			json!({"type":"fixed","width":160,"height":120})
++		);
++		let (sequence, new_timestamp, _) = next_video().await;
++		assert_eq!(sequence, last_video.0.wrapping_add(1));
++		assert_eq!(new_timestamp, timestamp + 6000);
++	} else {
+ 		// Both have cleared their initial negotiation deadline. Keep acknowledging
+ 		// heartbeats, but withhold the sender's Execute and viewer's new Welcome.
+ 		event(
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index bfdce6528..d20993cf6 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -1037,6 +1037,7 @@ const STREAM_AUDIO_PENDING: usize = STREAM_AUDIO_FRAME * 5;
+ struct StreamAudio {
+ 	encoder: Encoder,
+ 	pending: Vec<f32>,
++	epoch: u64,
+ 	speaking: bool,
+ 	last_tick: Instant,
+ }
+@@ -1054,8 +1055,9 @@ impl StreamAudio {
+ 	) -> Option<[f32; STREAM_AUDIO_FRAME]> {
+ 		let enabled = secure && now.duration_since(self.last_tick) < Duration::from_millis(100);
+ 		self.last_tick = now;
+-		if !enabled {
++		if !enabled || self.epoch != epoch {
+ 			self.clear();
++			self.epoch = epoch;
+ 		}
+ 		// Snapshot the queue length: a busy capture producer cannot starve signaling.
+ 		for _ in 0..source.len().min(source.max_capacity()) {
+@@ -1087,8 +1089,13 @@ impl StreamAudio {
+ 	}
+ }
+ 
+-fn soundshare_announcement(audio: &mut Option<StreamAudio>, ssrc: u32) -> Option<Value> {
++fn soundshare_announcement(
++	audio: &mut Option<StreamAudio>,
++	ssrc: u32,
++	epoch: u64,
++) -> Option<Value> {
+ 	let audio = audio.as_mut()?;
++	audio.epoch = epoch;
+ 	audio.speaking = true;
+ 	Some(json!({"op":5,"d":{"speaking":2,"delay":0,"ssrc":ssrc}}))
+ }
+@@ -1342,6 +1349,25 @@ fn invalidate_stream(video: &mut Option<crate::screen::Video>, audio: &mut Optio
+ 	}
+ }
+ 
++fn screen_video_announcement(
++	video: &crate::screen::Video,
++	audio: u32,
++	ssrc: u32,
++	rtx: u32,
++) -> Value {
++	json!({
++		"op": 12,
++		"d": {
++			"audio_ssrc": audio, "video_ssrc": ssrc, "rtx_ssrc": rtx,
++			"streams": [{
++				"type": "video", "rid": "100", "ssrc": ssrc, "active": true, "quality": 100,
++				"rtx_ssrc": rtx, "max_bitrate": video.max_bitrate, "max_framerate": video.settings.fps,
++				"max_resolution": {"type": "fixed", "width": video.settings.width, "height": video.settings.height}
++			}]
++		}
++	})
++}
++
+ /// Send one unofficial Discord Go Live H.264 stream on its own voice gateway.
+ ///
+ /// `credentials.guild` is the stream RTC server ID and `credentials.channel` is
+@@ -1442,6 +1468,7 @@ async fn run_stream_inner(
+ 			Some(StreamAudio {
+ 				encoder,
+ 				pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
++				epoch: 0,
+ 				speaking: false,
+ 				last_tick: Instant::now(),
+ 			})
+@@ -1651,9 +1678,8 @@ async fn run_stream_inner(
+ 				if secure && !announced {
+ 					invalidate_stream(&mut video, &mut share_audio);
+ 					if let Some(video)=&video {
+-						if let Some(event)=soundshare_announcement(&mut share_audio,audio_ssrc) {json_send(&mut ws,event).await?;}
+-						let streams=json!([{"type":"video","rid":"100","ssrc":video_ssrc,"active":true,"quality":100,"rtx_ssrc":rtx_ssrc,"max_bitrate":video.max_bitrate,"max_framerate":video.settings.fps,"max_resolution":{"type":"fixed","width":video.settings.width,"height":video.settings.height}}]);
+-						json_send(&mut ws,json!({"op":12,"d":{"audio_ssrc":audio_ssrc,"video_ssrc":video_ssrc,"rtx_ssrc":rtx_ssrc,"streams":streams}})).await?;
++						if let Some(event)=soundshare_announcement(&mut share_audio,audio_ssrc,video.audio_epoch.load(Ordering::Acquire)) {json_send(&mut ws,event).await?;}
++						json_send(&mut ws,screen_video_announcement(video,audio_ssrc,video_ssrc,rtx_ssrc)).await?;
+ 						awaiting_keyframe=true;video.keyframe.store(true, Ordering::Release); video.ready.store(true, Ordering::Release);
+ 					} else {
+ 						json_send(&mut ws,json!({"op":12,"d":{"audio_ssrc":audio_ssrc,"video_ssrc":0,"rtx_ssrc":0,"streams":[]}})).await?;
+@@ -1785,6 +1811,17 @@ async fn run_stream_inner(
+ 				if frame.data.len()>2*1024*1024 {return Err("Encoded stream frame exceeds the sharing limit");}
+ 				let secure=announced&&dave.ready&&dave.session.is_ready()&&!dave.transitioning()&&encryption.is_some()&&!discovering&&video.as_ref().is_some_and(|video|video.ready.load(Ordering::Acquire));
+ 				if !secure {awaiting_keyframe=true;invalidate_stream(&mut video, &mut share_audio);continue;}
++				if let Some(video)=&mut video && let Some(settings)=frame.settings && settings!=video.settings {
++					// Keep the same socket, RTP clock and encryption session. Only a keyframe can
++					// start the new picture size, and repairs for the old size are now obsolete.
++					if !frame.keyframe {video.keyframe.store(true,Ordering::Release);continue;}
++					history.clear();
++					video.settings=settings;
++					video.max_bitrate=crate::screen::maximum_bitrate(settings);
++					rate.set_maximum(video.max_bitrate);
++					video.bitrate.store(rate.target,Ordering::Release);
++					json_send(&mut ws,screen_video_announcement(video,audio_ssrc,video_ssrc,rtx_ssrc)).await?;
++				}
+ 				if awaiting_keyframe && !frame.keyframe {continue;}
+ 				let start=metrics.start();
+ 				let normalized=crate::video_sps::normalize(&frame.data)?;
+@@ -2684,6 +2721,7 @@ mod tests {
+ 		let mut shared = StreamAudio {
+ 			encoder: Encoder::new(48_000, Channels::Stereo, Application::Audio).unwrap(),
+ 			pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
++			epoch: 0,
+ 			speaking: true,
+ 			last_tick: start,
+ 		};
+@@ -2752,10 +2790,30 @@ mod tests {
+ 		assert!(shared.pending.is_empty());
+ 		assert!(receive.is_empty());
+ 		assert!(!shared.speaking);
++		let before_switch = start + Duration::from_millis(200);
++		enqueue(vec![0.75; STREAM_AUDIO_FRAME / 2]);
++		assert!(shared.next(&mut receive, 0, true, before_switch).is_none());
++		enqueue(vec![0.5; STREAM_AUDIO_FRAME]);
++		send.try_send(crate::screen::AudioChunk {
++			samples: vec![-0.25; STREAM_AUDIO_FRAME],
++			epoch: 1,
++		})
++		.unwrap();
++		assert_eq!(
++			shared
++				.next(
++					&mut receive,
++					1,
++					true,
++					before_switch + Duration::from_millis(10)
++				)
++				.unwrap(),
++			[-0.25; STREAM_AUDIO_FRAME],
++		);
+ 		enqueue(vec![0.75; STREAM_AUDIO_FRAME]);
+ 		assert!(
+ 			shared
+-				.next(&mut receive, 0, false, start + Duration::from_millis(200))
++				.next(&mut receive, 1, false, start + Duration::from_millis(220))
+ 				.is_none()
+ 		);
+ 		assert!(receive.is_empty());
+@@ -2828,10 +2886,11 @@ mod tests {
+ 			let mut audio = Some(StreamAudio {
+ 				encoder: Encoder::new(48_000, Channels::Stereo, Application::Audio).unwrap(),
+ 				pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
++				epoch: 0,
+ 				speaking: false,
+ 				last_tick: Instant::now(),
+ 			});
+-			let event = soundshare_announcement(&mut audio, 42).unwrap();
++			let event = soundshare_announcement(&mut audio, 42, 0).unwrap();
+ 			assert_eq!(
+ 				event,
+ 				json!({"op":5,"d":{"speaking":2,"delay":0,"ssrc":42}})
+diff --git a/crates/discord-voice/src/video.rs b/crates/discord-voice/src/video.rs
+index 27914466f..e3b54ba33 100644
+--- a/crates/discord-voice/src/video.rs
++++ b/crates/discord-voice/src/video.rs
+@@ -150,6 +150,10 @@ impl Rate {
+ 			self.estimate = Some(self.estimate.map_or(estimate, |old| old.min(estimate)));
+ 		}
+ 	}
++	pub fn set_maximum(&mut self, maximum: u32) {
++		self.maximum = maximum;
++		self.target = self.target.min(maximum);
++	}
+ 	pub fn tick(&mut self, now: Instant) -> Option<u32> {
+ 		if now.duration_since(self.at) < Duration::from_secs(1) {
+ 			return None;
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index e91fb219f..736bd64d4 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -2411,6 +2411,8 @@ screen-show-cancel = Zrušit
+ screen-show-choose-what-people-in-this-call-can-see = Vyberte, co mohou lidé v tomto hovoru vidět.
+ # Context: show
+ screen-show-share-screen = Sdílet obrazovku
++screen-live-stream-settings = Nastavení streamu
++screen-live-apply = Použít
+ # Context: show
+ screen-show-share-your-screen = Sdílejte svou obrazovku
+ # Context: source_list
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index aec3e9ad7..c5951bb8f 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -2401,6 +2401,8 @@ screen-show-cancel = Stornieren
+ screen-show-choose-what-people-in-this-call-can-see = Wählen Sie aus, was die Teilnehmer dieses Anrufs sehen können.
+ # Context: show
+ screen-show-share-screen = Bildschirm teilen
++screen-live-stream-settings = Stream-Einstellungen
++screen-live-apply = Anwenden
+ # Context: show
+ screen-show-share-your-screen = Teilen Sie Ihren Bildschirm
+ # Context: source_list
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 0de2c74f3..9d9a00747 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -2462,6 +2462,8 @@ screen-show-cancel = Cancel
+ screen-show-choose-what-people-in-this-call-can-see = Choose what people in this call can see.
+ # Context: show
+ screen-show-share-screen = Share Screen
++screen-live-stream-settings = Stream Settings
++screen-live-apply = Apply
+ # Context: show
+ screen-show-share-your-screen = Share your screen
+ # Context: source_list
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index e718dd6e4..cbcb10836 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -2401,6 +2401,8 @@ screen-show-cancel = Cancelar
+ screen-show-choose-what-people-in-this-call-can-see = Elija lo que pueden ver las personas en esta llamada.
+ # Context: show
+ screen-show-share-screen = Compartir pantalla
++screen-live-stream-settings = Ajustes de la transmisión
++screen-live-apply = Aplicar
+ # Context: show
+ screen-show-share-your-screen = Comparte tu pantalla
+ # Context: source_list
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 9f81fd054..c93073ec9 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -2401,6 +2401,8 @@ screen-show-cancel = Annuler
+ screen-show-choose-what-people-in-this-call-can-see = Choisissez ce que les personnes participant à cet appel peuvent voir.
+ # Context: show
+ screen-show-share-screen = Partager l'écran
++screen-live-stream-settings = Paramètres du stream
++screen-live-apply = Appliquer
+ # Context: show
+ screen-show-share-your-screen = Partagez votre écran
+ # Context: source_list
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index bb8bac0c4..752841476 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -2401,6 +2401,8 @@ screen-show-cancel = Cancellare
+ screen-show-choose-what-people-in-this-call-can-see = Scegli cosa possono vedere le persone in questa chiamata.
+ # Context: show
+ screen-show-share-screen = Condividi schermo
++screen-live-stream-settings = Impostazioni della trasmissione
++screen-live-apply = Applica
+ # Context: show
+ screen-show-share-your-screen = Condividi il tuo schermo
+ # Context: source_list
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index f171679e3..fce8289a3 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -2331,6 +2331,8 @@ screen-show-cancel = キャンセル
+ screen-show-choose-what-people-in-this-call-can-see = この通話に参加している人に表示できる内容を選択します。
+ # Context: show
+ screen-show-share-screen = 画面共有
++screen-live-stream-settings = 配信設定
++screen-live-apply = 適用
+ # Context: show
+ screen-show-share-your-screen = 画面を共有する
+ # Context: source_list
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index b9bba8347..fe510e89b 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -2376,6 +2376,8 @@ screen-show-cancel = 취소
+ screen-show-choose-what-people-in-this-call-can-see = 통화 참여자에게 보여줄 내용을 선택하세요.
+ # Context: show
+ screen-show-share-screen = 화면 공유
++screen-live-stream-settings = 스트림 설정
++screen-live-apply = 적용
+ # Context: show
+ screen-show-share-your-screen = 화면 공유하기
+ # Context: source_list
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 47c02b4a9..4afd2c8ce 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -2330,6 +2330,8 @@ screen-show-cancel = Anuluj
+ screen-show-choose-what-people-in-this-call-can-see = Wybierz, co zobaczą uczestnicy rozmowy.
+ # Context: show
+ screen-show-share-screen = Udostępnij ekran
++screen-live-stream-settings = Ustawienia transmisji
++screen-live-apply = Zastosuj
+ # Context: show
+ screen-show-share-your-screen = Udostępnij swój ekran
+ # Context: source_list
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index a952042c8..743f0c2eb 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -2401,6 +2401,8 @@ screen-show-cancel = Cancelar
+ screen-show-choose-what-people-in-this-call-can-see = Escolha o que as pessoas nesta chamada podem ver.
+ # Context: show
+ screen-show-share-screen = Compartilhar tela
++screen-live-stream-settings = Configurações da transmissão
++screen-live-apply = Aplicar
+ # Context: show
+ screen-show-share-your-screen = Compartilhe sua tela
+ # Context: source_list
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 30beeeb26..2da874981 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -2429,6 +2429,8 @@ screen-show-cancel = Отмена
+ screen-show-choose-what-people-in-this-call-can-see = Выберите, что увидят участники этого звонка.
+ # Context: show
+ screen-show-share-screen = Поделиться экраном
++screen-live-stream-settings = Настройки трансляции
++screen-live-apply = Применить
+ # Context: show
+ screen-show-share-your-screen = Показать свой экран
+ # Context: source_list
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 90dad00bf..92488bae7 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -2402,6 +2402,8 @@ screen-show-cancel = İptal etmek
+ screen-show-choose-what-people-in-this-call-can-see = Bu görüşmedeki kişilerin neler görebileceğini seçin.
+ # Context: show
+ screen-show-share-screen = Ekranı Paylaş
++screen-live-stream-settings = Yayın Ayarları
++screen-live-apply = Uygula
+ # Context: show
+ screen-show-share-your-screen = Ekranınızı paylaşın
+ # Context: source_list
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index b6f410bab..02078e661 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -2468,6 +2468,8 @@ screen-show-cancel = Hủy bỏ
+ screen-show-choose-what-people-in-this-call-can-see = Chọn những gì mọi người trong cuộc gọi này có thể nhìn thấy.
+ # Context: show
+ screen-show-share-screen = Chia sẻ màn hình
++screen-live-stream-settings = Cài đặt buổi phát
++screen-live-apply = Áp dụng
+ # Context: show
+ screen-show-share-your-screen = Chia sẻ màn hình của bạn
+ # Context: source_list
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index aa148549e..3ebc92f79 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -2423,6 +2423,8 @@ screen-show-cancel = 取消
+ screen-show-choose-what-people-in-this-call-can-see = 选择这个通话中其他人能看到什么。
+ # Context: show
+ screen-show-share-screen = 分享画面
++screen-live-stream-settings = 直播设置
++screen-live-apply = 应用
+ # Context: show
+ screen-show-share-your-screen = 分享你的画面
+ # Context: source_list
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index d9db4801d..b99f0dc43 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -2423,6 +2423,8 @@ screen-show-cancel = 取消
+ screen-show-choose-what-people-in-this-call-can-see = 選擇這個通話中其他人能看到什麼。
+ # Context: show
+ screen-show-share-screen = 分享畫面
++screen-live-stream-settings = 直播設定
++screen-live-apply = 套用
+ # Context: show
+ screen-show-share-your-screen = 分享你的畫面
+ # Context: source_list
+diff --git a/crates/ui/src/screen.rs b/crates/ui/src/screen.rs
+index 1acfefa6e..d461ec024 100644
+--- a/crates/ui/src/screen.rs
++++ b/crates/ui/src/screen.rs
+@@ -11,10 +11,11 @@ use std::borrow::Cow;
+ 
+ pub enum Request {
+ 	Start(Settings),
++	Reconfigure(Settings),
+ 	Stop,
+ }
+ 
+-/// The source and quality chosen when this device's share started.
++/// The source and quality of this device's current share.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub(crate) struct LiveShare {
+ 	/// `None` when the platform picker exposes only a placeholder source name.
+@@ -23,6 +24,13 @@ pub(crate) struct LiveShare {
+ 	pub fps: u32,
+ }
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct ShareSelection {
++	source: Option<SourceId>,
++	resolution: Resolution,
++	fps: u32,
++}
++
+ pub struct ScreenUi {
+ 	pub context: Option<(u64, Id, u64)>,
+ 	pub open: bool,
+@@ -45,6 +53,8 @@ pub struct ScreenUi {
+ 	resolution: Resolution,
+ 	/// Selection the current resolution was chosen for. `None` until sources arrive.
+ 	quality_for: Option<SourceId>,
++	/// The applied selections while the live dialog is open or its request is in flight.
++	previous_selection: Option<ShareSelection>,
+ 	fps: u32,
+ 	cursor: bool,
+ 	audio: bool,
+@@ -68,6 +78,7 @@ impl Default for ScreenUi {
+ 			preview_paused: false,
+ 			resolution: Resolution::Source,
+ 			quality_for: None,
++			previous_selection: None,
+ 			fps: 30,
+ 			cursor: true,
+ 			audio: cfg!(target_os = "macos"),
+@@ -75,6 +86,48 @@ impl Default for ScreenUi {
+ 	}
+ }
+ impl ScreenUi {
++	pub(crate) fn edit_settings(&mut self) {
++		if self.sharing && self.started.is_some() && !self.open && self.previous_selection.is_none()
++		{
++			self.previous_selection = Some(self.selection());
++			self.open = true;
++			self.refresh_requested = true;
++		}
++	}
++
++	pub(crate) fn applying_settings(&self) -> bool {
++		self.previous_selection.is_some() && !self.open
++	}
++
++	fn selection(&self) -> ShareSelection {
++		ShareSelection {
++			source: self.selected,
++			resolution: self.resolution,
++			fps: self.fps,
++		}
++	}
++
++	pub fn finish_settings_change(&mut self, applied: Option<Settings>) {
++		let Some(previous) = self.previous_selection.take() else {
++			return;
++		};
++		if let Some(settings) = applied {
++			let title = self.selected_source().map(|source| source.name.clone());
++			if let Some(share) = &mut self.started {
++				if Some(settings.source) != previous.source {
++					share.title = title;
++				}
++				share.height = settings.height;
++				share.fps = settings.fps;
++			}
++		} else {
++			self.selected = previous.source;
++			self.quality_for = previous.source;
++			self.resolution = previous.resolution;
++			self.fps = previous.fps;
++		}
++	}
++
+ 	pub(crate) fn launch(&mut self, state: &State) {
+ 		let Some(call) = &state.voice.active else {
+ 			return;
+@@ -189,6 +242,7 @@ impl ScreenUi {
+ 			.filter(|c| c.phase != Phase::Failed)
+ 			.map(|c| (state.generation, c.channel, c.request));
+ 		if self.context.is_some() && current != self.context {
++			self.previous_selection = None;
+ 			self.preview = None;
+ 			self.open = false;
+ 			self.sources.clear();
+@@ -199,9 +253,17 @@ impl ScreenUi {
+ 			self.sharing = false;
+ 			self.started = None;
+ 		}
++		if self.previous_selection.is_some() && !self.sharing {
++			self.finish_settings_change(None);
++			self.open = false;
++		}
+ 		if !self.open {
+ 			return;
+ 		}
++		if let Some(previous) = self.previous_selection {
++			self.show_live_settings(ctx, state, previous);
++			return;
++		}
+ 		let mut cancel = false;
+ 		let mut share = false;
+ 		let response = crate::dialog::Dialog::new(
+@@ -254,8 +316,52 @@ impl ScreenUi {
+ 		}
+ 	}
+ 
++	fn show_live_settings(&mut self, ctx: &egui::Context, state: &State, previous: ShareSelection) {
++		let mut cancel = false;
++		let mut apply = false;
++		let response = crate::dialog::Dialog::new(
++			"live-screen-quality",
++			crate::i18n::translate("screen-live-stream-settings"),
++		)
++		.width(520.0)
++		.show(ctx, |dialog| {
++			dialog.scroll(340.0, |ui| {
++				self.source_controls(ui, state);
++				self.quality_controls(ui);
++			});
++			dialog.footer(|ui| {
++				let changed = previous != self.selection() && self.settings().is_some();
++				ui.add_enabled_ui(changed, |ui| {
++					apply = crate::dialog::action(
++						ui,
++						"screen-live-apply",
++						crate::dialog::Action::Primary,
++					)
++					.clicked();
++				});
++				cancel =
++					crate::dialog::action(ui, "screen-show-cancel", crate::dialog::Action::Neutral)
++						.clicked();
++			});
++		});
++		if cancel || response.close {
++			self.finish_settings_change(None);
++		} else if apply && let Some(settings) = self.settings() {
++			self.request = Some(Request::Reconfigure(settings));
++		} else {
++			return;
++		}
++		self.open = false;
++	}
++
+ 	/// Source list, then the capture options Discord exposes without an entitlement.
+ 	fn body(&mut self, ui: &mut egui::Ui, state: &State) {
++		self.source_controls(ui, state);
++		self.quality_controls(ui);
++		self.capture_controls(ui);
++	}
++
++	fn source_controls(&mut self, ui: &mut egui::Ui, state: &State) {
+ 		let colors = crate::design::palette(ui);
+ 		ui.horizontal(|ui| {
+ 			ui.label(crate::design::eyebrow(
+@@ -274,9 +380,11 @@ impl ScreenUi {
+ 					.inner
+ 					.clicked()
+ 				{
+-					self.selected = None;
+-					self.quality_for = None;
+-					self.sources.clear();
++					if self.previous_selection.is_none() {
++						self.selected = None;
++						self.quality_for = None;
++						self.sources.clear();
++					}
+ 					self.refresh_requested = true;
+ 					self.status = "Looking for screens and windows…".into();
+ 				}
+@@ -288,8 +396,12 @@ impl ScreenUi {
+ 			.max_height(196.0)
+ 			.show(ui, |ui| self.source_list(ui));
+ 		self.align_quality();
+-		let (width, height, refresh) = self.geometry();
+ 		ui.add_space(14.0);
++	}
++
++	fn quality_controls(&mut self, ui: &mut egui::Ui) {
++		let colors = crate::design::palette(ui);
++		let (width, height, refresh) = self.geometry();
+ 		ui.label(crate::design::eyebrow(
+ 			ui,
+ 			crate::i18n::translate("screen-body-quality"),
+@@ -334,6 +446,10 @@ impl ScreenUi {
+ 			)
+ 			.wrap(),
+ 		);
++	}
++
++	fn capture_controls(&mut self, ui: &mut egui::Ui) {
++		let colors = crate::design::palette(ui);
+ 		ui.add_space(10.0);
+ 		crate::design::switch(
+ 			ui,
+@@ -572,6 +688,58 @@ fn segment(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+ mod tests {
+ 	use super::*;
+ 
++	#[test]
++	fn live_source_selection_commits_only_after_capture_accepts_it() {
++		let display = SourceId::Display(1);
++		let window = SourceId::Window(2);
++		let sources = [
++			(display, "Display", 1920, 1080),
++			(window, "Window", 1280, 720),
++		]
++		.into_iter()
++		.map(|(id, name, width, height)| Source {
++			id,
++			name: name.into(),
++			width,
++			height,
++			refresh_hz: 60,
++		})
++		.collect();
++		let mut picker = ScreenUi {
++			sources,
++			selected: Some(display),
++			sharing: true,
++			started: Some(LiveShare {
++				title: Some("Display".into()),
++				height: 1080,
++				fps: 30,
++			}),
++			..Default::default()
++		};
++		picker.edit_settings();
++		picker.selected = Some(window);
++		picker.fps = 60;
++		picker.open = false;
++		assert!(picker.applying_settings());
++		assert_eq!(
++			picker.started.as_ref().unwrap().title.as_deref(),
++			Some("Display")
++		);
++		picker.finish_settings_change(None);
++		assert_eq!(picker.selected, Some(display));
++		assert_eq!(picker.fps, 30);
++
++		picker.edit_settings();
++		picker.selected = Some(window);
++		picker.fps = 60;
++		let settings = picker.settings().unwrap();
++		picker.open = false;
++		picker.finish_settings_change(Some(settings));
++		let share = picker.started.unwrap();
++		assert_eq!(share.title.as_deref(), Some("Window"));
++		assert_eq!((share.height, share.fps), (720, 60));
++	}
++
+ 	#[test]
+ 	fn stale_source_cannot_start_capture() {
+ 		let mut picker = ScreenUi {
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index ca06d05eb..a9c1eb0d1 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -4349,7 +4349,7 @@ impl MessagingUi {
+ 	}
+ 
+ 	/// Discord's live strip above "Voice Connected" while this device's own share is
+-	/// capturing: source, chosen quality and a stop control. Returns whether it drew.
++	/// capturing: source, chosen quality and stream controls. Returns whether it drew.
+ 	pub(super) fn voice_stream_section(&mut self, ui: &mut egui::Ui, state: &State) -> bool {
+ 		let Some(call) = state
+ 			.voice
+@@ -4372,6 +4372,7 @@ impl MessagingUi {
+ 		let title = share.title.as_deref().unwrap_or("Your screen");
+ 		let quality = format!("{}p {}FPS", share.height, share.fps);
+ 		let mut stop = false;
++		let mut edit_settings = false;
+ 		egui::Frame::new()
+ 			.inner_margin(egui::Margin::same(8))
+ 			.show(ui, |ui| {
+@@ -4395,6 +4396,19 @@ impl MessagingUi {
+ 							"Stop streaming",
+ 						)
+ 						.clicked();
++						if cfg!(target_os = "windows") {
++							edit_settings = ui
++								.add_enabled_ui(!self.screen.applying_settings(), |ui| {
++									crate::icons::button(
++										ui,
++										crate::icons::Icon::Gear,
++										32.0,
++										&crate::i18n::translate("screen-live-stream-settings"),
++									)
++								})
++								.inner
++								.clicked();
++						}
+ 						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+ 							ui.vertical(|ui| {
+ 								ui.spacing_mut().item_spacing.y = 0.0;
+@@ -4419,6 +4433,8 @@ impl MessagingUi {
+ 			});
+ 		if stop {
+ 			self.screen.launch(state);
++		} else if edit_settings {
++			self.screen.edit_settings();
+ 		}
+ 		true
+ 	}

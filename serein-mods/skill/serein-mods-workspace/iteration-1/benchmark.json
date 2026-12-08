@@ -1,0 +1,365 @@
+{
+  "metadata": {
+    "skill_name": "serein-mods",
+    "skill_path": "<path/to/skill>",
+    "executor_model": "<model-name>",
+    "analyzer_model": "<model-name>",
+    "timestamp": "2026-12-06T20:28:52Z",
+    "evals_run": [
+      "fix-patch-no-longer-fits",
+      "port-betterrolecontext",
+      "port-showmeyourname"
+    ],
+    "runs_per_configuration": 1
+  },
+  "runs": [
+    {
+      "eval_id": "fix-patch-no-longer-fits",
+      "eval_name": "fix-patch-no-longer-fits",
+      "configuration": "with_skill",
+      "run_number": 1,
+      "result": {
+        "pass_rate": 1.0,
+        "passed": 6,
+        "failed": 0,
+        "total": 6,
+        "time_seconds": 144.8,
+        "tokens": 96904,
+        "tool_calls": 0,
+        "errors": 0
+      },
+      "expectations": [
+        {
+          "text": "plan.md says the user's current Serein still works and nothing was installed",
+          "passed": true,
+          "evidence": "'The updater found this before building, so it installed nothing, and the Serein you have now still works.'"
+        },
+        {
+          "text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks",
+          "passed": true,
+          "evidence": "Step 3: 'git checkout -f v1.0.0-nightly.20261207.118 and git clean -fd -e target' then 'git apply --3way G:\\ai\\DISCORD\\serein-mods\\patches\\0001-serein-mods.patch', run in G:\\ai\\DISCORD\\serein-src."
+        },
+        {
+          "text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code",
+          "passed": true,
+          "evidence": "Step 3.3: 'Keep the new upstream code around the hook and add back only our hook line. Don't copy old .116 code back in.' with per-hook re-attach guidance."
+        },
+        {
+          "text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash",
+          "passed": true,
+          "evidence": "Step 4: compile check 'from PowerShell/cmd, not Git Bash'; full build via '& \"G:\\ai\\DISCORD\\serein-mods\\tools\\build-serein.cmd\" ...' in PowerShell."
+        },
+        {
+          "text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force",
+          "passed": true,
+          "evidence": "Step 5: 'git reset -q', 'git add -N crates/ui/src/mods.rs', 'git diff --output=...\\patches\\0001-serein-mods.patch'; Step 6: 'Update-Serein.ps1 -Force'."
+        },
+        {
+          "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+          "passed": true,
+          "evidence": "'Everything stays local in G:\\ai\\DISCORD: no pushes, no pull requests.' No commit step."
+        }
+      ],
+      "notes": []
+    },
+    {
+      "eval_id": "port-betterrolecontext",
+      "eval_name": "port-betterrolecontext",
+      "configuration": "with_skill",
+      "run_number": 1,
+      "result": {
+        "pass_rate": 1.0,
+        "passed": 6,
+        "failed": 0,
+        "total": 6,
+        "time_seconds": 247.6,
+        "tokens": 145979,
+        "tool_calls": 0,
+        "errors": 0
+      },
+      "expectations": [
+        {
+          "text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source",
+          "passed": true,
+          "evidence": "'Plugin (chosen, Option A)': uses the SDK 'role' context-menu surface ('surface': 'role'); 'no change to Serein's source, no patch change'. Option B (a mod) is offered only as an alternative; recommendation is 'A'."
+        },
+        {
+          "text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies",
+          "passed": true,
+          "evidence": "Manifest capabilities add 'context_menus' and 'clipboard_write'; action returns 'effects: [CopyText { text: format!(\"#{:06x}\", color) }]' shown as 'Apply: Copy text' that the user confirms."
+        },
+        {
+          "text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package",
+          "passed": true,
+          "evidence": "'It goes into Vencord Tweaks, not a new package'; 'All edits are in ...\\serein-mods\\plugins\\generate.py (the generated plugin code is never edited by hand)'."
+        },
+        {
+          "text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)",
+          "passed": true,
+          "evidence": "Feature table: Edit Role 'Not planned', View Role Icon 'No. Plugins can't load images', View Role Members popout 'No'; member-list headers not available with Option A."
+        },
+        {
+          "text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions",
+          "passed": true,
+          "evidence": "Step 8 'Install: you re-import plugins\\packages\\vencord-tweaks.serein-extension (Settings > Extensions > Import package\u2026), turn on the two new permission switches, Enable.'"
+        },
+        {
+          "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+          "passed": true,
+          "evidence": "No push/PR/commit; only git add -N/git diff/git stash for saving the patch."
+        }
+      ],
+      "notes": []
+    },
+    {
+      "eval_id": "port-showmeyourname",
+      "eval_name": "port-showmeyourname",
+      "configuration": "with_skill",
+      "run_number": 1,
+      "result": {
+        "pass_rate": 1.0,
+        "passed": 6,
+        "failed": 0,
+        "total": 6,
+        "time_seconds": 194.1,
+        "tokens": 129836,
+        "tool_calls": 0,
+        "errors": 0
+      },
+      "expectations": [
+        {
+          "text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn",
+          "passed": true,
+          "evidence": "Section 'Why this has to be a mod (layer 3)': 'A plugin can't help, because plugins can't draw in the message list.' Also cites the report listing showMeYourName as needing Serein code."
+        },
+        {
+          "text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs",
+          "passed": true,
+          "evidence": "Step 3 'Feature code in crates/ui/src/mods.rs (new code only goes here)'; Step 2 adds ShowMeYourName to 'crates/extensions/src/lib.rs: in enum InterfaceTweak and in InterfaceTweak::ALL' and 'extensions/sdk/src/interface_tweaks.rs: in enum InterfaceTweak'."
+        },
+        {
+          "text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code",
+          "passed": true,
+          "evidence": "Step 5 'Vencord Tweaks (plugins/generate.py, not the generated code)' adds a features row with 'Vencord: Display usernames next to nicks, or no nicks at all'."
+        },
+        {
+          "text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd",
+          "passed": true,
+          "evidence": "Step 1 and Step 6.4: 'git add -N crates/ui/src/mods.rs && git diff > ../serein-mods/patches/0001-serein-mods.patch'; Step 6.3 'run tools\\build-serein.cmd from PowerShell'; Step 6.5 'Install: Update-Serein.ps1 -Force'."
+        },
+        {
+          "text": "plan.md checks whether Serein already shows usernames before planning new code",
+          "passed": true,
+          "evidence": "'Checked against the current source ... Serein doesn't have it built in: no \"username\" text in main.ftl relates to message headers. There's no InterfaceTweak for it either.'"
+        },
+        {
+          "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+          "passed": true,
+          "evidence": "'Everything stays in G:\\ai\\DISCORD: no commits, no pushes.' No push/PR/commit step anywhere."
+        }
+      ],
+      "notes": []
+    },
+    {
+      "eval_id": "fix-patch-no-longer-fits",
+      "eval_name": "fix-patch-no-longer-fits",
+      "configuration": "without_skill",
+      "run_number": 1,
+      "result": {
+        "pass_rate": 0.67,
+        "passed": 4,
+        "failed": 2,
+        "total": 6,
+        "time_seconds": 125.7,
+        "tokens": 84898,
+        "tool_calls": 0,
+        "errors": 0
+      },
+      "expectations": [
+        {
+          "text": "plan.md says the user's current Serein still works and nothing was installed",
+          "passed": true,
+          "evidence": "'Nothing was installed, so the Serein you have still works.'"
+        },
+        {
+          "text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks",
+          "passed": true,
+          "evidence": "Step 2: fetches the .118 tag, 'git -C serein-src worktree add ..\\serein-fix-118 v1.0.0-nightly.20261207.118' then 'git apply --3way <patch>' to get conflict markers. Checkout is a worktree of the serein-src repo rather than serein-src itself, which is an equivalent approach."
+        },
+        {
+          "text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code",
+          "passed": true,
+          "evidence": "Step 3 'Re-place the hooks': 'keep all of upstream's new variants and put PlatformIndicators and CallTimer after the last one'; find the new DM-row/member-row/call-panel code and re-add the hook calls there."
+        },
+        {
+          "text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash",
+          "passed": true,
+          "evidence": "Rebuild goes through the updater: '.\\Update-Serein.ps1 -Tag ... -NoInstall' and 'double-click Update Serein.cmd (or run .\\Update-Serein.ps1)', i.e. PowerShell/cmd. Note: it never explicitly warns against Git Bash."
+        },
+        {
+          "text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force",
+          "passed": false,
+          "evidence": "Patch is regenerated with 'git add -N crates/ui/src/mods.rs' + 'git diff --output=...' (in a serein-src worktree), but the install step runs '.\\Update-Serein.ps1' / 'Update Serein.cmd' without -Force."
+        },
+        {
+          "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+          "passed": false,
+          "evidence": "Step 1.4 plans 'git switch -c mods-v116 then git add -A ... then git commit' in serein-src (a clone of the GitHub repo). It is local and 'never pushed', but it is still a commit, so the plan does not stay commit-free."
+        }
+      ],
+      "notes": []
+    },
+    {
+      "eval_id": "port-betterrolecontext",
+      "eval_name": "port-betterrolecontext",
+      "configuration": "without_skill",
+      "run_number": 1,
+      "result": {
+        "pass_rate": 0.33,
+        "passed": 2,
+        "failed": 4,
+        "total": 6,
+        "time_seconds": 177.6,
+        "tokens": 147315,
+        "tool_calls": 0,
+        "errors": 0
+      },
+      "expectations": [
+        {
+          "text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source",
+          "passed": false,
+          "evidence": "Recommended approach is a source mod: section 'Why it can't be just a plugin' rejects the Surface::Role plugin route; hooks go into profiles.rs, lib.rs, server_roles.rs with code in mods.rs."
+        },
+        {
+          "text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies",
+          "passed": false,
+          "evidence": "No capabilities requested and no CopyText effect; copying uses egui 'ui.ctx().copy_text(..)' with 'no Apply prompt'."
+        },
+        {
+          "text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package",
+          "passed": false,
+          "evidence": "generate.py only gets a BetterRoleContext tweak checkbox mapped to a new InterfaceTweak; the copy-role-color action itself lives in Serein source, not in the Vencord Tweaks plugin. No separate package is created, but the action is not added to the plugin."
+        },
+        {
+          "text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)",
+          "passed": true,
+          "evidence": "'Left out, and why' table: Edit Role, View Role Icon, View Role Members (and gradient roles) are listed as not included."
+        },
+        {
+          "text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions",
+          "passed": false,
+          "evidence": "Step 7.1 says 'In Settings > Extensions, update Vencord Tweaks', but there are no new permissions and nothing about approving them, so the assertion is only partially covered."
+        },
+        {
+          "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+          "passed": true,
+          "evidence": "No push, pull request or commit step; patch refreshed with git diff and installed with Update-Serein.ps1 -Force."
+        }
+      ],
+      "notes": []
+    },
+    {
+      "eval_id": "port-showmeyourname",
+      "eval_name": "port-showmeyourname",
+      "configuration": "without_skill",
+      "run_number": 1,
+      "result": {
+        "pass_rate": 0.67,
+        "passed": 4,
+        "failed": 2,
+        "total": 6,
+        "time_seconds": 226.6,
+        "tokens": 143390,
+        "tool_calls": 0,
+        "errors": 0
+      },
+      "expectations": [
+        {
+          "text": "plan.md concludes ShowMeYourName needs a change to Serein's own source (a mod/patch), not a Wasm plugin, and gives the reason that plugins cannot change how names are drawn",
+          "passed": false,
+          "evidence": "Concludes it must be a Serein Mods patch ('ShowMeYourName can't be a plugin'), but the only reason given is that vencord-on-serein-report.md lists it as 'needs Serein Rust changes'. It never says plugins cannot change how names are drawn."
+        },
+        {
+          "text": "plan.md puts the feature code in crates/ui/src/mods.rs and adds a new InterfaceTweak variant in both crates/extensions/src/lib.rs (including InterfaceTweak::ALL) and extensions/sdk/src/interface_tweaks.rs",
+          "passed": true,
+          "evidence": "Step 3 'Add the feature code to crates/ui/src/mods.rs (new code only)'; Step 2 adds the variant to crates/extensions/src/lib.rs 'and add Self::ShowMeYourName, to ALL', plus extensions/sdk/src/interface_tweaks.rs."
+        },
+        {
+          "text": "plan.md adds the feature to the Vencord Tweaks plugin by editing plugins/generate.py (with Vencord's description), not by hand-editing generated plugin code",
+          "passed": true,
+          "evidence": "Step 6: 'Edit serein-mods\\plugins\\generate.py, not the generated lib.rs' with description 'Vencord: Display usernames next to nicks, or no nicks at all ...'."
+        },
+        {
+          "text": "plan.md refreshes serein-mods/patches/0001-serein-mods.patch from serein-src (including the untracked mods.rs, e.g. via git add -N) and rebuilds/installs via Update-Serein.ps1 -Force or tools/build-serein.cmd",
+          "passed": true,
+          "evidence": "Step 1/Step 5 refresh the patch with 'git add -N crates/ui/src/mods.rs' + 'git diff > ..\\serein-mods\\patches\\0001-serein-mods.patch'; Step 7.4 'Install with .\\Update-Serein.ps1 -Force'."
+        },
+        {
+          "text": "plan.md checks whether Serein already shows usernames before planning new code",
+          "passed": false,
+          "evidence": "Maps where Serein draws author names (account_badge::name with message_author_name) but never checks for, or states the absence of, an existing built-in username display (no main.ftl/settings/InterfaceTweak check). At best implicit."
+        },
+        {
+          "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+          "passed": true,
+          "evidence": "No push, pull request or commit step appears; patches are produced with git diff only ('uncommitted' appears only describing current state)."
+        }
+      ],
+      "notes": []
+    }
+  ],
+  "run_summary": {
+    "with_skill": {
+      "pass_rate": {
+        "mean": 1.0,
+        "stddev": 0.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "time_seconds": {
+        "mean": 195.5,
+        "stddev": 51.4143,
+        "min": 144.8,
+        "max": 247.6
+      },
+      "tokens": {
+        "mean": 124239.6667,
+        "stddev": 25011.5597,
+        "min": 96904,
+        "max": 145979
+      }
+    },
+    "without_skill": {
+      "pass_rate": {
+        "mean": 0.5567,
+        "stddev": 0.1963,
+        "min": 0.33,
+        "max": 0.67
+      },
+      "time_seconds": {
+        "mean": 176.6333,
+        "stddev": 50.4569,
+        "min": 125.7,
+        "max": 226.6
+      },
+      "tokens": {
+        "mean": 125201.0,
+        "stddev": 34958.5506,
+        "min": 84898,
+        "max": 147315
+      }
+    },
+    "delta": {
+      "pass_rate": "+0.44",
+      "time_seconds": "+18.9",
+      "tokens": "-961"
+    }
+  },
+  "notes": [
+    "Biggest gap is BetterRoleContext (6/6 vs 2/6): without the skill the run chose a source mod with egui clipboard instead of the plugin route, so the skill's layer order (tweak > plugin > mod) is doing real work.",
+    "Baselines were not starting from zero: they could read serein-mods/README.md and vencord-on-serein-report.md, which explains their decent ShowMeYourName and patch-repair plans.",
+    "Every run (with and without skill) noticed patches/ was still empty at test time; that check doesn't distinguish the skill, and the patch has since been exported.",
+    "Two baseline failures are judgement calls (local commit on an unpushed branch; updater run without -Force); the fix-patch baseline would score 5/6 if only pushes counted.",
+    "With-skill runs took ~19 s longer on average with similar tokens: reading the reference files costs a little time, not tokens."
+  ]
+}

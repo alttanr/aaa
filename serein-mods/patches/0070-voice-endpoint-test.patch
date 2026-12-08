@@ -1,0 +1,42 @@
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index ff68af59..7664fd2b 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -3248,16 +3248,36 @@ mod tests {
+ 			endpoint("wss://voice-1.discord.media:443/").as_deref(),
+ 			Ok("wss://voice-1.discord.media/?v=8")
+ 		);
++		// Serein Mods: upstream's test for routing paths (PR #1361, patch 0002).
++		assert_eq!(
++			endpoint("rtc.discord.media:443/synthetic-room-path").as_deref(),
++			Ok("wss://rtc.discord.media/synthetic-room-path?v=8")
++		);
++		assert_eq!(
++			endpoint("//voice-1.discord.media:443/").as_deref(),
++			Ok("wss://voice-1.discord.media/?v=8")
++		);
++		assert_eq!(
++			endpoint("wss://voice-1.discord.media:8443/voice%2Fsession").as_deref(),
++			Ok("wss://voice-1.discord.media:8443/voice%2Fsession?v=8")
++		);
+ 		for bad in [
+ 			"",
+ 			"127.0.0.1",
+ 			"voice.discord.media.evil.test",
+-			"voice.discord.media/path",
++			"evil.test/voice.discord.media",
++			"//voice.discord.media.evil.test/voice",
++			"ws://voice.discord.media/voice",
++			"https://voice.discord.media/voice",
++			"voice.dis\ncord.media/voice",
++			"voice.discord.media\\voice",
+ 			"token@voice.discord.media",
+ 			"voice.discord.media?token=x",
++			"voice.discord.media/voice#fragment",
+ 		] {
+ 			assert!(endpoint(bad).is_err());
+ 		}
++		assert!(endpoint(&format!("voice.discord.media/{}", "a".repeat(256))).is_err());
+ 		assert!(!public_ip("127.0.0.1".parse().unwrap()));
+ 		assert!(!public_ip("192.168.1.1".parse().unwrap()));
+ 		let mut reply = [0; 74];

@@ -1,0 +1,206 @@
+diff --git a/crates/ui/src/screen.rs b/crates/ui/src/screen.rs
+index d461ec02..5c603129 100644
+--- a/crates/ui/src/screen.rs
++++ b/crates/ui/src/screen.rs
+@@ -882,3 +882,183 @@ mod tests {
+ 		assert_eq!((settings.width, settings.height), (2560, 1440));
+ 	}
+ }
++
++// ---- Serein Mods: Discord's stream menu (Change Stream, Stream Quality, Share Stream Audio) ----
++
++/// A share to start again once the current one has closed, and when that was asked for.
++static RESTART: std::sync::Mutex<Option<(Settings, std::time::Instant)>> = std::sync::Mutex::new(None);
++
++impl ScreenUi {
++	/// Resolutions and frame rates the current source offers, and the ones in use.
++	pub(crate) fn live_quality(&self) -> (Vec<Resolution>, Vec<u32>, Resolution, u32) {
++		let (width, height, refresh) = self.geometry();
++		(
++			offered_resolutions(width, height, self.sized_after_pick()).collect(),
++			offered_frame_rates(refresh).collect(),
++			self.resolution,
++			self.fps,
++		)
++	}
++
++	pub(crate) fn live_audio(&self) -> bool {
++		self.audio
++	}
++
++	/// Whether the running share can switch source or quality without restarting.
++	pub(crate) fn can_change_live(&self) -> bool {
++		cfg!(target_os = "windows")
++			&& self.sharing
++			&& self.started.is_some()
++			&& !self.open
++			&& !self.applying_settings()
++	}
++
++	/// Switches the live share to another resolution or frame rate in place.
++	pub(crate) fn set_live_quality(&mut self, resolution: Resolution, fps: u32) {
++		if !self.can_change_live() {
++			return;
++		}
++		let previous = self.selection();
++		self.resolution = resolution;
++		self.fps = fps;
++		match self.settings() {
++			Some(settings) if self.selection() != previous => {
++				self.previous_selection = Some(previous);
++				self.request = Some(Request::Reconfigure(settings));
++			}
++			_ => {
++				self.resolution = previous.resolution;
++				self.fps = previous.fps;
++			}
++		}
++	}
++
++	/// A live share's audio is fixed, so turning it on or off restarts the share with the same
++	/// source and quality.
++	pub(crate) fn restart_with_audio(&mut self, audio: bool) {
++		if !self.busy || !self.sharing || self.request.is_some() {
++			return;
++		}
++		let previous = self.audio;
++		self.audio = audio;
++		let Some(settings) = self.settings() else {
++			self.audio = previous;
++			return;
++		};
++		if let Ok(mut slot) = RESTART.lock() {
++			*slot = Some((settings, std::time::Instant::now()));
++		}
++		self.request = Some(Request::Stop);
++	}
++
++	/// Starts a restarted share once the previous one has fully closed. Called every frame.
++	pub(crate) fn poll_restart(&mut self, state: &State) {
++		let Ok(mut slot) = RESTART.lock() else {
++			return;
++		};
++		let Some((settings, since)) = *slot else {
++			return;
++		};
++		let waited = since.elapsed();
++		if waited > std::time::Duration::from_secs(20) {
++			*slot = None;
++			return;
++		}
++		if self.busy || self.request.is_some() || waited < std::time::Duration::from_millis(1500) {
++			return;
++		}
++		*slot = None;
++		let Some(call) = &state.voice.active else {
++			return;
++		};
++		self.context = Some((state.generation, call.channel, call.request));
++		self.started = self.selected_source().map(|source| LiveShare {
++			title: (!matches!(source.id, SourceId::SystemPicker | SourceId::Portal))
++				.then(|| source.name.clone()),
++			height: settings.height,
++			fps: settings.fps,
++		});
++		self.request = Some(Request::Start(settings));
++	}
++
++	/// While a restart is waiting for the old share to close.
++	pub(crate) fn restarting(&self) -> bool {
++		RESTART.lock().is_ok_and(|slot| slot.is_some())
++	}
++}
++
++// ---- Stream menu (like Discord's caret on the screen-share button) -----------------------------
++
++const SEREIN_BUG_REPORTS: &str = "https://github.com/ViceVerse-cz/Serein/issues/new/choose";
++
++/// Stop Streaming, Change Stream, Stream Quality, Share Stream Audio and Report Problem.
++pub(crate) fn stream_menu(
++	ui: &mut egui::Ui,
++	screen: &mut crate::screen::ScreenUi,
++	state: &client_core::State,
++) {
++	let colors = crate::design::palette(ui);
++	let _ = state;
++	ui.set_min_width(190.0);
++	if ui
++		.add(egui::Button::new(egui::RichText::new("Stop Streaming").color(colors.danger)))
++		.clicked()
++	{
++		screen.request = Some(crate::screen::Request::Stop);
++		ui.close();
++	}
++	let live = screen.can_change_live();
++	if ui.add_enabled(live, egui::Button::new("Change Stream")).clicked() {
++		screen.edit_settings();
++		ui.close();
++	}
++	ui.add_enabled_ui(live, |ui| {
++		ui.menu_button("Stream Quality", |ui| {
++			let (resolutions, rates, resolution, fps) = screen.live_quality();
++			ui.label(egui::RichText::new("Resolution").size(11.0).color(colors.muted));
++			for option in resolutions {
++				let label = match option {
++					client_core::screen::Resolution::Source => "Source".to_owned(),
++					client_core::screen::Resolution::Preset { height, .. } => format!("{height}p"),
++				};
++				if ui.selectable_label(option == resolution, label).clicked() {
++					screen.set_live_quality(option, fps);
++					ui.close();
++				}
++			}
++			ui.separator();
++			ui.label(egui::RichText::new("Frame rate").size(11.0).color(colors.muted));
++			for rate in rates {
++				if ui.selectable_label(rate == fps, format!("{rate} FPS")).clicked() {
++					screen.set_live_quality(resolution, rate);
++					ui.close();
++				}
++			}
++		});
++	});
++	let mut audio = screen.live_audio();
++	let restarting = screen.restarting();
++	let toggle = ui
++		.add_enabled(!restarting, egui::Checkbox::new(&mut audio, "Share Stream Audio"))
++		.on_hover_text("Turning this on or off restarts the stream for a moment.");
++	if toggle.changed() {
++		screen.restart_with_audio(audio);
++		ui.close();
++	}
++	if !live && cfg!(not(target_os = "windows")) {
++		ui.label(
++			egui::RichText::new("Changing a live stream works on Windows only.")
++				.size(11.0)
++				.color(colors.muted),
++		);
++	}
++	ui.separator();
++	if ui
++		.add(egui::Button::new(egui::RichText::new("Report Problem").color(colors.danger)))
++		.on_hover_text("Opens Serein's bug report page in your browser")
++		.clicked()
++	{
++		ui.ctx().open_url(egui::OpenUrl::new_tab(SEREIN_BUG_REPORTS));
++		ui.close();
++	}
++}
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 890e68c3..7a7dfdfc 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -4071,6 +4071,13 @@ impl MessagingUi {
+ 		if response.clicked() {
+ 			self.screen.launch(state);
+ 		}
++		// Serein Mods: Discord's stream menu, from the caret beside the button or a right-click.
++		if self.screen.busy {
++			let caret = crate::icons::button(ui, crate::icons::Icon::ChevronDown, 24.0, "Stream options");
++			egui::Popup::menu(&caret).show(|ui| crate::screen::stream_menu(ui, &mut self.screen, state));
++			response.context_menu(|ui| crate::screen::stream_menu(ui, &mut self.screen, state));
++		}
++		self.screen.poll_restart(state);
+ 	}
+ 
+ 	fn badge_opacity(&self) -> f32 {

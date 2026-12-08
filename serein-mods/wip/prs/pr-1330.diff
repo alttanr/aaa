@@ -1,0 +1,1352 @@
+diff --git a/apps/desktop/examples/focused_keybinds.rs b/apps/desktop/examples/focused_keybinds.rs
+index 5cad84cde..c4e18ddd9 100644
+--- a/apps/desktop/examples/focused_keybinds.rs
++++ b/apps/desktop/examples/focused_keybinds.rs
+@@ -7,9 +7,12 @@ fn main() {
+ 	let store = local_store::LocalStore::open(std::path::Path::new(":memory:")).unwrap();
+ 	let mut preferences = local_store::AppPreferences::default();
+ 	preferences.keybinds.global_enabled = false;
++	let leave_voice = model::KeyChord::new("L", model::keybinds::PRIMARY | model::keybinds::SHIFT);
++	preferences.keybinds.leave_voice = leave_voice.clone();
+ 	store.save_app_preferences(&preferences).unwrap();
+ 	let mut view = ui::MessagingUi::default();
+ 	view.keybinds = store.app_preferences().unwrap().keybinds;
++	assert_eq!(view.keybinds.leave_voice, leave_voice);
+ 	assert!(!view.keybinds.global_enabled);
+ 
+ 	let runtime = tokio::runtime::Builder::new_current_thread()
+@@ -21,10 +24,11 @@ fn main() {
+ 	let mut plain = model::Keybinds::default();
+ 	plain.toggle_mute.modifiers = 0;
+ 	plain.toggle_deafen.modifiers = 0;
++	plain.leave_voice = model::KeyChord::new("L", 0);
+ 	hotkeys.sync(&plain, false, &runtime);
+ 	hotkeys.sync(&view.keybinds, false, &runtime);
+ 	assert_eq!(hotkeys.global_toggle_mask(), 0);
+-	assert_eq!(hotkeys.take_toggle_pending(), 0);
++	assert_eq!(hotkeys.take_voice_press_pending(), 0);
+ 	assert!(!hotkeys.push_to_talk_down());
+ 	assert!(hotkeys.status().contains("off"));
+ 
+@@ -34,7 +38,7 @@ fn main() {
+ 		ctx.run_ui(
+ 			egui::RawInput {
+ 				focused,
+-				events: [egui::Key::M, egui::Key::D, egui::Key::V]
++				events: [egui::Key::M, egui::Key::D, egui::Key::V, egui::Key::L]
+ 					.into_iter()
+ 					.map(|key| egui::Event::Key {
+ 						key,
+@@ -51,7 +55,7 @@ fn main() {
+ 				assert_eq!(
+ 					view.voice_toggle_pressed(ui.ctx(), |action, chord| hotkeys
+ 						.is_global(action, chord)),
+-					if focused { 3 } else { 0 }
++					if focused { 7 } else { 0 }
+ 				);
+ 				view.keybinds.push_to_talk.modifiers =
+ 					model::keybinds::PRIMARY | model::keybinds::SHIFT;
+@@ -122,6 +126,6 @@ fn main() {
+ 		}
+ 	}
+ 	println!(
+-		"Focused keybind check passed: saved preference, disabled global input, focused mute/deafen/PTT, media/browser/system keys and unfocused suppression."
++		"Focused keybind check passed: persisted Leave binding, disabled global input, focused mute/deafen/leave/PTT, media/browser/system keys and unfocused suppression."
+ 	);
+ }
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 88f5d6f1a..e487c3ebc 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -3301,7 +3301,7 @@ impl Desktop {
+ 	}
+ 	/// Applies mute (bit 1) and deafen (bit 2) toggles from a hotkey or the tray.
+ 	fn toggle_voice(&mut self, toggles: u8) {
+-		if toggles == 0 || self.fixture_only {
++		if toggles & 3 == 0 || self.fixture_only {
+ 			return;
+ 		}
+ 		// Toggle from the newest choice; a mute and deafen in one frame apply in order.
+@@ -3321,6 +3321,14 @@ impl Desktop {
+ 			self.command(command);
+ 		}
+ 	}
++	fn leave_voice(&mut self) {
++		if !self.fixture_only
++			&& self.state.voice.active.is_some()
++			&& let Some(command) = self.state.leave_call()
++		{
++			self.command(command);
++		}
++	}
+ 	fn sync_tray(&mut self, ctx: &egui::Context) {
+ 		let previous_status = self.messaging.tray_status;
+ 		self.tray_setting.observe(self.messaging.minimize_to_tray);
+@@ -6500,21 +6508,29 @@ impl eframe::App for Desktop {
+ 			.is_some_and(|connection| *connection.afk.borrow());
+ 		self.sync_fonts(ctx);
+ 		// Raw focus follows the window even while it is hidden and runs no UI pass.
+-		self.hotkeys.set_activity(
+-			ctx.input(|input| input.raw.focused),
+-			self.state.voice.active.is_some(),
+-		);
++		let focused = ctx.input(|input| input.raw.focused);
++		let capturing = focused && self.messaging.keybind_capturing();
++		self.hotkeys
++			.set_activity(focused, self.state.voice.active.is_some(), capturing);
+ 		self.hotkeys.sync(
+ 			&self.messaging.keybinds,
+ 			self.messaging.voice_push_to_talk,
+ 			&self.runtime,
+ 		);
+ 		self.messaging.global_keybind_status = self.hotkeys.status();
+-		let voice_toggles = self.hotkeys.take_toggle_pending()
++		let voice_actions = self.hotkeys.take_voice_press_pending()
+ 			| self
+ 				.messaging
+ 				.voice_toggle_pressed(ctx, |action, chord| self.hotkeys.is_global(action, chord));
+-		self.toggle_voice(voice_toggles);
++		let voice_actions = if capturing {
++			voice_actions & !4
++		} else {
++			voice_actions
++		};
++		if voice_actions & 4 != 0 {
++			self.leave_voice();
++		}
++		self.toggle_voice(voice_actions & 3);
+ 		if self.updater.sync(
+ 			ctx,
+ 			&self.runtime,
+@@ -6616,13 +6632,7 @@ impl eframe::App for Desktop {
+ 				platform::tray::Event::Show => self.tray_window.show(ctx),
+ 				platform::tray::Event::ToggleMute => self.toggle_voice(1),
+ 				platform::tray::Event::ToggleDeafen => self.toggle_voice(2),
+-				platform::tray::Event::Disconnect => {
+-					if !self.fixture_only
+-						&& let Some(command) = self.state.leave_call()
+-					{
+-						self.command(command);
+-					}
+-				}
++				platform::tray::Event::Disconnect => self.leave_voice(),
+ 				#[cfg(target_os = "linux")]
+ 				platform::tray::Event::Minimize => {
+ 					if !quitting {
+diff --git a/crates/model/src/keybinds.rs b/crates/model/src/keybinds.rs
+index 1ccd43e90..2906f111c 100644
+--- a/crates/model/src/keybinds.rs
++++ b/crates/model/src/keybinds.rs
+@@ -102,11 +102,12 @@ pub enum KeybindAction {
+ 	PushToMute,
+ 	ToggleMute,
+ 	ToggleDeafen,
++	LeaveVoice,
+ 	CopyIssueDiagnostics,
+ }
+ 
+ impl KeybindAction {
+-	pub const ALL: [Self; 31] = [
++	pub const ALL: [Self; 32] = [
+ 		Self::ShowShortcuts,
+ 		Self::SwitchConversation,
+ 		Self::SearchConversation,
+@@ -137,6 +138,7 @@ impl KeybindAction {
+ 		Self::PushToMute,
+ 		Self::ToggleMute,
+ 		Self::ToggleDeafen,
++		Self::LeaveVoice,
+ 		Self::CopyIssueDiagnostics,
+ 	];
+ 
+@@ -172,6 +174,7 @@ impl KeybindAction {
+ 			Self::PushToMute => "Push to Mute",
+ 			Self::ToggleMute => "Toggle Mute",
+ 			Self::ToggleDeafen => "Toggle Deafen",
++			Self::LeaveVoice => "Leave Voice Channel",
+ 			Self::CopyIssueDiagnostics => "Copy Issue Diagnostics",
+ 		}
+ 	}
+@@ -180,11 +183,24 @@ impl KeybindAction {
+ 	pub const fn is_optional(self) -> bool {
+ 		matches!(
+ 			self,
+-			Self::PushToMute | Self::CopyIssueDiagnostics | Self::OpenEmojiPicker
++			Self::PushToMute
++				| Self::LeaveVoice
++				| Self::CopyIssueDiagnostics
++				| Self::OpenEmojiPicker
+ 		)
+ 	}
+ 
+ 	pub const fn is_global(self) -> bool {
++		matches!(
++			self,
++			Self::PushToTalk
++				| Self::PushToMute
++				| Self::ToggleMute
++				| Self::ToggleDeafen
++				| Self::LeaveVoice
++		)
++	}
++	pub const fn allows_side_modifier(self) -> bool {
+ 		matches!(
+ 			self,
+ 			Self::PushToTalk | Self::PushToMute | Self::ToggleMute | Self::ToggleDeafen
+@@ -228,6 +244,8 @@ pub struct Keybinds {
+ 	pub push_to_mute: KeyChord,
+ 	pub toggle_mute: KeyChord,
+ 	pub toggle_deafen: KeyChord,
++	/// Unassigned by default; leaving voice can only use a full key or mouse chord.
++	pub leave_voice: KeyChord,
+ 	/// Unassigned by default; the empty key is valid only for optional actions.
+ 	pub copy_issue_diagnostics: KeyChord,
+ 	/// How long push-to-talk keeps transmitting after its key is released, so the end of a
+@@ -329,6 +347,7 @@ impl Default for Keybinds {
+ 			push_to_mute: KeyChord::new("", 0),
+ 			toggle_mute: KeyChord::new("M", PRIMARY | SHIFT),
+ 			toggle_deafen: KeyChord::new("D", PRIMARY | SHIFT),
++			leave_voice: KeyChord::new("", 0),
+ 			copy_issue_diagnostics: KeyChord::new("", 0),
+ 			push_to_talk_release_ms: DEFAULT_PUSH_TO_TALK_RELEASE_MS,
+ 			custom: Vec::new(),
+@@ -369,6 +388,7 @@ impl Keybinds {
+ 			KeybindAction::PushToMute => &self.push_to_mute,
+ 			KeybindAction::ToggleMute => &self.toggle_mute,
+ 			KeybindAction::ToggleDeafen => &self.toggle_deafen,
++			KeybindAction::LeaveVoice => &self.leave_voice,
+ 			KeybindAction::CopyIssueDiagnostics => &self.copy_issue_diagnostics,
+ 		}
+ 	}
+@@ -405,6 +425,7 @@ impl Keybinds {
+ 			KeybindAction::PushToMute => &mut self.push_to_mute,
+ 			KeybindAction::ToggleMute => &mut self.toggle_mute,
+ 			KeybindAction::ToggleDeafen => &mut self.toggle_deafen,
++			KeybindAction::LeaveVoice => &mut self.leave_voice,
+ 			KeybindAction::CopyIssueDiagnostics => &mut self.copy_issue_diagnostics,
+ 		}
+ 	}
+@@ -456,11 +477,17 @@ impl Keybinds {
+ 		KeybindAction::ALL.into_iter().all(|action| {
+ 			let chord = self.chord(action);
+ 			chord.is_valid()
++				&& (action != KeybindAction::LeaveVoice
++					|| action.allows_side_modifier()
++					|| !is_side_modifier(&chord.key))
+ 				|| (action.is_optional() && chord.key.is_empty() && chord.modifiers == 0)
+ 		}) && self.custom.len() <= MAX_CUSTOM_BINDINGS
+ 			&& self.custom.iter().all(|binding| {
+ 				// A row the user added but has not recorded yet is not an invalid preference.
+ 				binding.chord.is_valid()
++					&& (binding.action != KeybindAction::LeaveVoice
++						|| binding.action.allows_side_modifier()
++						|| !is_side_modifier(&binding.chord.key))
+ 					|| (binding.chord.key.is_empty() && binding.chord.modifiers == 0)
+ 			})
+ 	}
+@@ -485,6 +512,23 @@ mod tests {
+ 		bindings.send_message = KeyChord::new("", 0);
+ 		assert!(!bindings.is_valid());
+ 	}
++	#[test]
++	fn leave_voice_is_optional_but_rejects_lone_modifier_bindings() {
++		let mut bindings = Keybinds::default();
++		assert!(bindings.leave_voice.key.is_empty());
++		assert!(bindings.is_valid());
++
++		bindings.leave_voice = KeyChord::new("ControlLeft", 0);
++		assert!(!bindings.is_valid());
++		bindings.leave_voice = KeyChord::new("K", CTRL);
++		bindings.custom.push(CustomBinding {
++			action: KeybindAction::LeaveVoice,
++			chord: KeyChord::new("ControlRight", 0),
++		});
++		assert!(!bindings.is_valid());
++		bindings.custom[0].chord = KeyChord::new("L", CTRL);
++		assert!(bindings.is_valid());
++	}
+ 
+ 	#[test]
+ 	fn custom_bindings_extend_actions_and_skip_unrecorded_rows() {
+diff --git a/crates/platform/src/hotkeys.rs b/crates/platform/src/hotkeys.rs
+index 40b30dc92..a02adb945 100644
+--- a/crates/platform/src/hotkeys.rs
++++ b/crates/platform/src/hotkeys.rs
+@@ -2,7 +2,10 @@
+ mod poll;
+ 
+ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+-use model::{KeyChord, KeybindAction, Keybinds, keybinds::is_mouse_button};
++use model::{
++	KeyChord, KeybindAction, Keybinds,
++	keybinds::{is_mouse_button, is_side_modifier},
++};
+ #[cfg(target_os = "linux")]
+ use std::sync::atomic::{AtomicU8, Ordering};
+ use std::sync::{Arc, Mutex, Weak};
+@@ -19,6 +22,7 @@ const INVALID: &str = "One or more voice bindings cannot be registered globally;
+ const MODIFIER_REQUIRED: &str = "Add Ctrl, Alt, Shift, or Command to use a voice binding globally; it still works while Serein is focused.";
+ #[cfg(target_os = "macos")]
+ const INPUT_MONITORING: &str = "Allow Serein in System Settings > Privacy & Security > Input Monitoring to use single-key voice bindings in other apps.";
++const LEAVE_VOICE_BIT: u8 = 1 << 2;
+ 
+ static NATIVE_INPUTS: Mutex<Vec<Weak<NativeInput>>> = Mutex::new(Vec::new());
+ 
+@@ -26,9 +30,10 @@ static NATIVE_INPUTS: Mutex<Vec<Weak<NativeInput>>> = Mutex::new(Vec::new());
+ struct NativeState {
+ 	/// Registered native hotkeys and the action each one triggers.
+ 	registered: Vec<(u32, KeybindAction)>,
+-	/// Push-to-talk/mute keys currently held, so releasing one key keeps the others down.
++	/// Keys held for push actions or leave-voice edge tracking.
+ 	held: Vec<(u32, KeybindAction)>,
+-	pending_toggles: u8,
++	/// Pending toggle and leave-voice press edges.
++	pending_actions: u8,
+ }
+ 
+ struct NativeInput {
+@@ -63,13 +68,28 @@ impl NativeInput {
+ 				true
+ 			}
+ 			(KeybindAction::ToggleMute, true) => {
+-				state.pending_toggles ^= 1;
++				state.pending_actions ^= 1;
+ 				true
+ 			}
+ 			(KeybindAction::ToggleDeafen, true) => {
+-				state.pending_toggles ^= 2;
++				state.pending_actions ^= 2;
+ 				true
+ 			}
++			(KeybindAction::LeaveVoice, pressed) => {
++				let already_held = state.held.iter().any(|(held, _)| *held == id);
++				if pressed {
++					if already_held {
++						false
++					} else {
++						state.held.push((id, action));
++						state.pending_actions |= LEAVE_VOICE_BIT;
++						true
++					}
++				} else {
++					state.held.retain(|(held, _)| *held != id);
++					false
++				}
++			}
+ 			_ => false,
+ 		};
+ 		drop(state);
+@@ -99,13 +119,13 @@ impl NativeInput {
+ 			.push((id, action));
+ 	}
+ 
+-	fn take_toggles(&self) -> u8 {
++	fn take_pending(&self) -> u8 {
+ 		std::mem::take(
+ 			&mut self
+ 				.state
+ 				.lock()
+ 				.expect("native hotkey state poisoned")
+-				.pending_toggles,
++				.pending_actions,
+ 		)
+ 	}
+ 
+@@ -217,12 +237,22 @@ impl Hotkeys {
+ 		}
+ 	}
+ 
+-	/// Focus and call state for the key poller: keyboard keys stay with focused input while
+-	/// Serein is focused, and polling slows down outside a call.
+-	pub fn set_activity(&mut self, focused: bool, in_call: bool) {
++	/// Focus, call and text-capture state for the key poller. Capturing suppresses leave-voice
++	/// edges without restarting polling or changing global registrations.
++	pub fn set_activity(&mut self, focused: bool, in_call: bool, capturing: bool) {
+ 		self.poll_flags
+ 			.focused
+ 			.store(focused, std::sync::atomic::Ordering::Relaxed);
++		let next_capturing = focused && capturing;
++		let capture_state = self
++			.poll_flags
++			.capture_state
++			.load(std::sync::atomic::Ordering::Relaxed);
++		if (capture_state & 1 != 0) != next_capturing {
++			self.poll_flags
++				.capture_state
++				.fetch_add(1, std::sync::atomic::Ordering::Release);
++		}
+ 		let joined = !self
+ 			.poll_flags
+ 			.in_call
+@@ -323,6 +353,10 @@ impl Hotkeys {
+ 			if chord.key.is_empty() {
+ 				continue;
+ 			}
++			if is_side_modifier(&chord.key) && !action.allows_side_modifier() {
++				failed = true;
++				continue;
++			}
+ 			if !chord.is_valid() {
+ 				failed = true;
+ 				continue;
+@@ -405,8 +439,9 @@ impl Hotkeys {
+ 		}
+ 	}
+ 
+-	pub fn take_toggle_pending(&mut self) -> u8 {
+-		let pending = self.native.take_toggles();
++	/// Coalesced press edges for toggles (bits 0-1) and leave voice (bit 2).
++	pub fn take_voice_press_pending(&mut self) -> u8 {
++		let pending = self.native.take_pending();
+ 		#[cfg(target_os = "linux")]
+ 		return pending | self.portal_pending.swap(0, Ordering::Relaxed);
+ 		#[cfg(not(target_os = "linux"))]
+@@ -529,6 +564,9 @@ async fn portal(
+ 	// A same-action alias shares the bound shortcut; another action's collision stays focused.
+ 	let mut triggers: Vec<(String, KeybindAction, Vec<KeyChord>)> = Vec::new();
+ 	for (action, chord) in &bindings {
++		if is_side_modifier(&chord.key) && !action.allows_side_modifier() {
++			continue;
++		}
+ 		let Some(trigger) = portal_trigger(chord) else {
+ 			continue;
+ 		};
+@@ -563,10 +601,12 @@ async fn portal(
+ 		);
+ 	}
+ 	let modifier_required = bindings.iter().any(|(action, chord)| {
+-		matches!(
+-			action,
+-			KeybindAction::ToggleMute | KeybindAction::ToggleDeafen
+-		) && chord.is_valid()
++		(!is_side_modifier(&chord.key) || action.allows_side_modifier())
++			&& matches!(
++				action,
++				KeybindAction::ToggleMute | KeybindAction::ToggleDeafen | KeybindAction::LeaveVoice
++			)
++			&& chord.is_valid()
+ 			&& chord.modifiers == 0
+ 			&& !is_mouse_button(&chord.key)
+ 			&& !is_standalone_global_key(&chord.key)
+@@ -615,6 +655,7 @@ async fn portal(
+ 				KeybindAction::ToggleMute => 2,
+ 				KeybindAction::ToggleDeafen => 4,
+ 				KeybindAction::PushToMute => 8,
++				KeybindAction::LeaveVoice => 16,
+ 				_ => 0,
+ 			})
+ 	});
+@@ -663,6 +704,9 @@ async fn portal(
+ 					KeybindAction::ToggleDeafen => {
+ 						pending.fetch_xor(2, Ordering::Relaxed);
+ 					}
++					KeybindAction::LeaveVoice => {
++						pending.fetch_or(LEAVE_VOICE_BIT, Ordering::Relaxed);
++					}
+ 					_ => continue,
+ 				}
+ 				wake();
+@@ -696,6 +740,7 @@ fn portal_id(action: KeybindAction) -> &'static str {
+ 		KeybindAction::PushToMute => "push-to-mute",
+ 		KeybindAction::ToggleMute => "toggle-mute",
+ 		KeybindAction::ToggleDeafen => "toggle-deafen",
++		KeybindAction::LeaveVoice => "leave-voice",
+ 		_ => "voice-shortcut",
+ 	}
+ }
+@@ -706,6 +751,7 @@ fn portal_description(action: KeybindAction) -> &'static str {
+ 		KeybindAction::PushToTalk => "Serein push to talk",
+ 		KeybindAction::PushToMute => "Serein push to mute",
+ 		KeybindAction::ToggleMute => "Toggle Serein microphone mute",
++		KeybindAction::LeaveVoice => "Leave current Serein voice channel",
+ 		KeybindAction::ToggleDeafen => "Toggle Serein deafen",
+ 		_ => "Serein voice shortcut",
+ 	}
+@@ -979,6 +1025,7 @@ mod tests {
+ 		] {
+ 			assert_eq!(portal_trigger(&chord), None);
+ 		}
++		assert_eq!(portal_id(KeybindAction::LeaveVoice), "leave-voice");
+ 	}
+ 
+ 	#[test]
+@@ -1043,7 +1090,7 @@ mod tests {
+ 			state: HotKeyState::Released,
+ 		});
+ 		assert!(!input.push_down(KeybindAction::PushToMute));
+-		assert_eq!(input.take_toggles(), 0);
++		assert_eq!(input.take_pending(), 0);
+ 	}
+ 
+ 	#[test]
+@@ -1088,10 +1135,29 @@ mod tests {
+ 			id: 42,
+ 			state: HotKeyState::Pressed,
+ 		});
+-		assert_eq!(input.take_toggles(), 1);
++		assert_eq!(input.take_pending(), 1);
+ 		assert!(woke.load(Ordering::Relaxed));
+ 	}
+ 
++	#[test]
++	fn leave_voice_repeats_coalesce_and_rearm_on_release() {
++		let input = NativeInput {
++			state: Mutex::new(NativeState::default()),
++			wake: Arc::new(|| {}),
++		};
++		input.apply(1, KeybindAction::ToggleMute, true);
++		input.apply(2, KeybindAction::LeaveVoice, true);
++		assert_eq!(input.take_pending(), 1 | LEAVE_VOICE_BIT);
++
++		// A repeated native press while held is not a second leave request.
++		input.apply(2, KeybindAction::LeaveVoice, true);
++		assert_eq!(input.take_pending(), 0);
++
++		input.apply(2, KeybindAction::LeaveVoice, false);
++		input.apply(2, KeybindAction::LeaveVoice, true);
++		assert_eq!(input.take_pending(), LEAVE_VOICE_BIT);
++	}
++
+ 	#[test]
+ 	fn native_events_reach_each_live_matching_input() {
+ 		let first = Arc::new(NativeInput {
+@@ -1121,8 +1187,8 @@ mod tests {
+ 			state: HotKeyState::Pressed,
+ 		});
+ 
+-		assert_eq!(first.take_toggles(), 1);
+-		assert_eq!(second.take_toggles(), 2);
++		assert_eq!(first.take_pending(), 1);
++		assert_eq!(second.take_pending(), 2);
+ 		NATIVE_INPUTS
+ 			.lock()
+ 			.expect("native hotkey targets poisoned")
+diff --git a/crates/platform/src/hotkeys/poll.rs b/crates/platform/src/hotkeys/poll.rs
+index f7997d1c7..c0f4b56e8 100644
+--- a/crates/platform/src/hotkeys/poll.rs
++++ b/crates/platform/src/hotkeys/poll.rs
+@@ -6,7 +6,7 @@ use model::keybinds::{ALT, CTRL, PRIMARY, SHIFT, is_mouse_button, is_side_modifi
+ use model::{KeyChord, KeybindAction};
+ use std::sync::{
+ 	Arc,
+-	atomic::{AtomicBool, Ordering},
++	atomic::{AtomicBool, AtomicU64, Ordering},
+ };
+ use std::time::Duration;
+ 
+@@ -40,15 +40,17 @@ pub(super) fn listen_access(ask: bool) -> bool {
+ 	os::listen_access(ask && !ASKED.swap(true, Ordering::Relaxed))
+ }
+ 
+-/// Shared with the host so the poll thread follows focus and call state without a resync.
++/// Shared with the host so the poll thread follows focus, call and capture state without a resync.
+ #[derive(Clone, Default)]
+ pub(super) struct Flags {
+ 	pub focused: Arc<AtomicBool>,
+ 	pub in_call: Arc<AtomicBool>,
++	/// Low bit is capturing; each capture transition increments the generation.
++	pub capture_state: Arc<AtomicU64>,
+ }
+ 
+ /// One chord's physical keys, grouped with every other chord of the same action and key so
+-/// modifier variants fold into one press, and a toggle fires once.
++/// modifier variants fold into one press, and one-shot actions fire once.
+ struct Watch<C> {
+ 	group: usize,
+ 	codes: Vec<C>,
+@@ -57,6 +59,7 @@ struct Watch<C> {
+ 	/// A lone side modifier: focused input never matches it, and its own key sets the held
+ 	/// modifiers.
+ 	side: bool,
++	leave_voice: bool,
+ }
+ 
+ pub(super) struct Poller {
+@@ -109,36 +112,45 @@ impl Poller {
+ 							modifiers: chord.modifiers,
+ 							mouse: is_mouse_button(&chord.key),
+ 							side: is_side_modifier(&chord.key),
++							leave_voice: *action == KeybindAction::LeaveVoice,
+ 						})
+ 					})
+ 					.collect();
+-				let toggle = |action: KeybindAction| {
++				let edge = |action: KeybindAction| {
+ 					matches!(
+ 						action,
+-						KeybindAction::ToggleMute | KeybindAction::ToggleDeafen
++						KeybindAction::ToggleMute
++							| KeybindAction::ToggleDeafen
++							| KeybindAction::LeaveVoice
+ 					)
+ 				};
+ 				let mut tracker =
+-					Tracker::new(groups.iter().map(|(action, _)| toggle(*action)).collect());
++					Tracker::new(groups.iter().map(|(action, _)| edge(*action)).collect());
+ 				let mut first = true;
++				let mut capture_state = flags.capture_state.load(Ordering::Acquire);
+ 				while !stopped.load(Ordering::Relaxed) {
+ 					keys.refresh();
+ 					let modifiers = keys.modifiers();
+ 					let focused = flags.focused.load(Ordering::Relaxed);
++					let current_capture_state = flags.capture_state.load(Ordering::Acquire);
++					let suppress_leave_voice =
++						current_capture_state & 1 != 0 || current_capture_state != capture_state;
++					capture_state = current_capture_state;
+ 					let inputs = step(
+ 						&watched,
+ 						groups.len(),
+ 						focused,
+ 						|code| keys.down(code),
+ 						modifiers,
++						suppress_leave_voice,
+ 					);
+ 					// A key already down when polling starts (a resync mid-press) keeps a hold
+-					// going, but must not replay a toggle.
++					// going, but must not replay a one-shot action.
+ 					let seeded: Vec<_> = inputs
+ 						.iter()
+ 						.enumerate()
+ 						.map(|(group, input)| Input {
+-							eligible: input.eligible && !(first && toggle(groups[group].0)),
++							eligible: input.eligible && !(first && edge(groups[group].0)),
+ 							..*input
+ 						})
+ 						.collect();
+@@ -225,6 +237,7 @@ fn step<C: Copy + PartialEq>(
+ 	focused: bool,
+ 	down: impl Fn(C) -> bool,
+ 	modifiers: Modifiers,
++	suppress_leave_voice: bool,
+ ) -> Vec<Input> {
+ 	let mut result = vec![Input::default(); groups];
+ 	let held: Vec<bool> = watched
+@@ -234,7 +247,8 @@ fn step<C: Copy + PartialEq>(
+ 	for (watch, held) in watched.iter().zip(&held) {
+ 		let input = &mut result[watch.group];
+ 		input.down |= held;
+-		input.eligible |= watch.mouse || watch.side || !focused;
++		input.eligible |=
++			(watch.mouse || watch.side || !focused) && !(suppress_leave_voice && watch.leave_voice);
+ 	}
+ 	let matching: Vec<&Watch<C>> = watched
+ 		.iter()
+@@ -256,20 +270,20 @@ fn step<C: Copy + PartialEq>(
+ 	result
+ }
+ 
+-/// Turns physical state into press and release edges. A hold follows its key. A toggle starts
+-/// only on a physical edge the poller may own, so handing a held key between Serein and
+-/// another app, or changing modifiers under it, never replays it.
++/// Turns physical state into press and release edges. Holds follow their keys, while one-shot
++/// actions start only on a physical edge the poller may own; changing focus or modifiers under a
++/// held key never replays them.
+ struct Tracker {
+-	toggle: Vec<bool>,
++	edge: Vec<bool>,
+ 	previous: Vec<bool>,
+ 	active: Vec<bool>,
+ }
+ 
+ impl Tracker {
+-	fn new(toggle: Vec<bool>) -> Self {
+-		let groups = toggle.len();
++	fn new(edge: Vec<bool>) -> Self {
++		let groups = edge.len();
+ 		Self {
+-			toggle,
++			edge,
+ 			previous: vec![false; groups],
+ 			active: vec![false; groups],
+ 		}
+@@ -280,7 +294,7 @@ impl Tracker {
+ 		let mut changed = Vec::new();
+ 		for (group, input) in inputs.iter().enumerate() {
+ 			let allowed = input.down && input.matching && input.eligible;
+-			let next = if self.toggle[group] {
++			let next = if self.edge[group] {
+ 				allowed && (self.active[group] || !self.previous[group])
+ 			} else {
+ 				allowed
+@@ -834,6 +848,7 @@ mod tests {
+ 			modifiers,
+ 			mouse,
+ 			side: false,
++			leave_voice: false,
+ 		}
+ 	}
+ 
+@@ -852,12 +867,12 @@ mod tests {
+ 		let none = Modifiers::default();
+ 		// Another app is focused: the plain key and the mouse button both count.
+ 		assert_eq!(
+-			step(&watched, 2, false, down, none),
++			step(&watched, 2, false, down, none, false),
+ 			vec![input(true, true, true), input(true, true, true)]
+ 		);
+ 		// Serein is focused: focused input owns the keyboard key, the button keeps working.
+ 		assert_eq!(
+-			step(&watched, 2, true, down, none),
++			step(&watched, 2, true, down, none, false),
+ 			vec![input(true, true, false), input(true, true, true)]
+ 		);
+ 		// Running with Shift keeps push-to-talk; Ctrl+key or AltGr+key is a different shortcut.
+@@ -865,13 +880,13 @@ mod tests {
+ 			shift: true,
+ 			..none
+ 		};
+-		assert!(step(&watched, 2, false, down, shift)[0].matching);
++		assert!(step(&watched, 2, false, down, shift, false)[0].matching);
+ 		for other in [
+ 			Modifiers { ctrl: true, ..none },
+ 			Modifiers { alt: true, ..none },
+ 		] {
+ 			assert!(
+-				step(&watched, 2, false, down, other)
++				step(&watched, 2, false, down, other, false)
+ 					.iter()
+ 					.all(|input| !input.matching)
+ 			);
+@@ -887,7 +902,7 @@ mod tests {
+ 		};
+ 		let plain_and_shift = [watch(0, 1, 0, true), watch(1, 1, SHIFT, true)];
+ 		assert_eq!(
+-			step(&plain_and_shift, 2, false, down, shift),
++			step(&plain_and_shift, 2, false, down, shift, false),
+ 			vec![input(true, false, true), input(true, true, true)]
+ 		);
+ 		let variants = [watch(0, 1, 0, false), watch(0, 1, ALT, false)];
+@@ -896,7 +911,7 @@ mod tests {
+ 			..Modifiers::default()
+ 		};
+ 		assert_eq!(
+-			step(&variants, 1, false, down, alt),
++			step(&variants, 1, false, down, alt, false),
+ 			vec![input(true, true, true)]
+ 		);
+ 	}
+@@ -956,12 +971,36 @@ mod tests {
+ 		] {
+ 			// Focused input never matches a lone modifier, so the poller owns it while focused.
+ 			assert_eq!(
+-				step(&watched, 2, true, down, held)[0],
++				step(&watched, 2, true, down, held, false)[0],
+ 				input(true, true, true)
+ 			);
+ 		}
+ 	}
+ 
++	#[test]
++	fn leave_voice_capture_and_held_edges_are_not_replayed() {
++		let mut voice = watch(0, 1, 0, true);
++		voice.leave_voice = true;
++		let watched = [voice];
++		let down = |code| code == 1;
++		let mut tracker = Tracker::new(vec![true]);
++		let none = Modifiers::default();
++
++		let captured = step(&watched, 1, true, down, none, true);
++		assert_eq!(captured, vec![input(true, true, false)]);
++		assert!(tracker.advance(&captured).is_empty());
++
++		// Capture ended while the physical key was still held; that old edge stays suppressed.
++		let after_capture = step(&watched, 1, true, down, none, false);
++		assert_eq!(after_capture, vec![input(true, true, true)]);
++		assert!(tracker.advance(&after_capture).is_empty());
++		assert!(tracker.advance(&[Input::default()]).is_empty());
++		assert_eq!(
++			tracker.advance(&step(&watched, 1, true, down, none, false)),
++			vec![(0, true)]
++		);
++	}
++
+ 	#[test]
+ 	fn altgr_never_presses_left_ctrl_and_real_holds_survive_it() {
+ 		let run = |samples: &[(bool, bool)]| {
+diff --git a/crates/ui/src/keybinds.rs b/crates/ui/src/keybinds.rs
+index 52c716643..106798d22 100644
+--- a/crates/ui/src/keybinds.rs
++++ b/crates/ui/src/keybinds.rs
+@@ -1,4 +1,4 @@
+-//! Remappable application shortcuts and the device-local global push-to-talk binding.
++//! Remappable application shortcuts and device-local global voice bindings.
+ use crate::design;
+ use egui::{Event, InputState, Key, Modifiers, RichText};
+ use model::{CustomBinding, KeyChord, KeybindAction, Keybinds};
+@@ -47,6 +47,7 @@ const FORMATTING: &[KeybindAction] = &[
+ const VOICE: &[KeybindAction] = &[
+ 	KeybindAction::ToggleMute,
+ 	KeybindAction::ToggleDeafen,
++	KeybindAction::LeaveVoice,
+ 	KeybindAction::PushToTalk,
+ 	KeybindAction::PushToMute,
+ ];
+@@ -297,7 +298,8 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
+ 		CaptureTarget::BuiltIn(action) => Some(action),
+ 		CaptureTarget::Custom(index) => bindings.custom.get(index).map(|binding| binding.action),
+ 	};
+-	let side_allowed = action.is_some_and(KeybindAction::is_global) && side_keys_supported();
++	let side_allowed =
++		action.is_some_and(KeybindAction::allows_side_modifier) && side_keys_supported();
+ 	let mut side = ui.data_mut(|data| {
+ 		data.get_temp_mut_or_default::<SideCapture>(side_capture_id())
+ 			.clone()
+@@ -471,7 +473,10 @@ fn side_needs_global_hint(
+ 	chord: &KeyChord,
+ 	global_enabled: bool,
+ ) {
+-	if action.is_global() && !global_enabled && model::keybinds::is_side_modifier(&chord.key) {
++	if action.allows_side_modifier()
++		&& !global_enabled
++		&& model::keybinds::is_side_modifier(&chord.key)
++	{
+ 		ui.label(
+ 			RichText::new(crate::i18n::translate(
+ 				"keybinds-side-modifier-needs-global",
+@@ -577,9 +582,9 @@ fn custom_row(
+ 							);
+ 						}
+ 					});
+-				// A lone side modifier only works on voice actions.
+ 				let binding = &mut bindings.custom[index];
+-				if !binding.action.is_global()
++				// Only voice actions which accept side modifiers can keep a lone modifier.
++				if !binding.action.allows_side_modifier()
+ 					&& model::keybinds::is_side_modifier(&binding.chord.key)
+ 				{
+ 					binding.chord = KeyChord::new("", 0);
+@@ -688,6 +693,15 @@ fn egui_modifiers(bits: u8) -> Modifiers {
+ /// Alt does not: Windows reports AltGr as Ctrl+Alt, and AltGr+Q must type @ rather than run
+ /// a Ctrl+Q shortcut.
+ pub(crate) fn pressed(input: &mut InputState, chord: &KeyChord) -> bool {
++	pressed_with_repeat(input, chord, true)
++}
++
++/// Matches like `pressed`, but ignores keyboard autorepeat.
++pub(crate) fn pressed_no_repeat(input: &mut InputState, chord: &KeyChord) -> bool {
++	pressed_with_repeat(input, chord, false)
++}
++
++fn pressed_with_repeat(input: &mut InputState, chord: &KeyChord, allow_repeat: bool) -> bool {
+ 	let wanted = egui_modifiers(chord.modifiers);
+ 	let modifiers_match = |modifiers: Modifiers| {
+ 		modifiers.matches_logically(wanted) && (wanted.alt || !modifiers.alt)
+@@ -699,8 +713,8 @@ pub(crate) fn pressed(input: &mut InputState, chord: &KeyChord) -> bool {
+ 		return false;
+ 	};
+ 	let matched = input.events.iter().any(|event| {
+-		matches!(event, Event::Key { key: event_key, pressed: true, modifiers, .. }
+-			if *event_key == key && modifiers_match(*modifiers))
++		matches!(event, Event::Key { key: event_key, pressed: true, repeat, modifiers, .. }
++			if *event_key == key && (allow_repeat || !*repeat) && modifiers_match(*modifiers))
+ 	});
+ 	matched && input.consume_key(wanted, key)
+ }
+@@ -1421,6 +1435,13 @@ mod tests {
+ 		assert!(still);
+ 		assert_eq!(bindings, Keybinds::default());
+ 	}
++	#[test]
++	fn leave_voice_does_not_record_a_lone_side_modifier() {
++		let down = key(Key::ControlRight, true, Modifiers::CTRL);
++		let up = key(Key::ControlRight, false, Modifiers::NONE);
++		let (_, still) = record(KeybindAction::LeaveVoice, vec![vec![down], vec![up]]);
++		assert!(still);
++	}
+ 
+ 	#[test]
+ 	fn side_modifier_does_not_record_with_other_input() {
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 47dd252e7..080ae29e5 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -838,6 +838,10 @@ impl MessagingUi {
+ 		self.voice_hold_down(ctx, model::KeybindAction::PushToMute)
+ 	}
+ 
++	/// Whether a keybind is currently being recorded in settings.
++	pub fn keybind_capturing(&self) -> bool {
++		self.keybind_capture.is_some()
++	}
+ 	/// Text entry suppresses held keys, but a held mouse button is never typing.
+ 	fn voice_hold_down(&self, ctx: &egui::Context, action: model::KeybindAction) -> bool {
+ 		let wants_keyboard = ctx.egui_wants_keyboard_input();
+@@ -874,9 +878,9 @@ impl MessagingUi {
+ 			})
+ 	}
+ 
+-	/// Returns focused-window mute/deafen presses whose chord is not registered globally.
++	/// Returns focused-window voice-action presses whose chord is not registered globally.
+ 	/// `registered_globally` answers per chord, so a focused custom chord still works while
+-	/// only the built-in modifier chord is owned by the native registrar.
++	/// only another chord for that action is owned by the native registrar.
+ 	pub fn voice_toggle_pressed(
+ 		&self,
+ 		ctx: &egui::Context,
+@@ -908,6 +912,17 @@ impl MessagingUi {
+ 				}) {
+ 				toggles |= 2;
+ 			}
++			if !self.keybind_capturing()
++				&& self
++					.keybinds
++					.chords(model::KeybindAction::LeaveVoice)
++					.any(|chord| {
++						!registered_globally(model::KeybindAction::LeaveVoice, chord)
++							&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
++							&& crate::keybinds::pressed_no_repeat(input, chord)
++					}) {
++				toggles |= 4;
++			}
+ 			toggles
+ 		})
+ 	}
+@@ -2087,7 +2102,7 @@ impl MessagingUi {
+ 		}
+ 		if self.settings.open {
+ 			if back {
+-				self.settings.open = false;
++				self.close_settings();
+ 			}
+ 		} else if self.server_settings.is_open() {
+ 			if back {
+@@ -5680,7 +5695,7 @@ impl MessagingUi {
+ 		self.extensions.context_menus(&ctx, state);
+ 		// A tool's result takes the window; a plugin's own settings dialog sits over Settings.
+ 		if self.extensions.has_result() && !self.extensions.settings_open() {
+-			self.settings.open = false;
++			self.close_settings();
+ 		}
+ 		if let Some(effect) = self.extensions.show_result(
+ 			&ctx,
+@@ -5701,7 +5716,7 @@ impl MessagingUi {
+ 		if self.settings.open {
+ 			self.show_settings(&ctx, state, &mut commands);
+ 			if self.extensions.previewing_theme() {
+-				self.settings.open = false;
++				self.close_settings();
+ 			}
+ 			ui.disable();
+ 		}
+@@ -7754,6 +7769,165 @@ mod composer_tests {
+ 			0,
+ 		);
+ 	}
++	#[test]
++	fn focused_leave_voice_chord_respects_ownership_capture_and_text_entry() {
++		let mut view = MessagingUi::default();
++		view.keybinds.leave_voice = model::KeyChord::new("Q", 0);
++		let chord = view.keybinds.leave_voice.clone();
++		let ctx = egui::Context::default();
++		let press = |repeat| egui::Event::Key {
++			key: egui::Key::Q,
++			physical_key: None,
++			pressed: true,
++			repeat,
++			modifiers: egui::Modifiers::NONE,
++		};
++
++		ctx.run_ui(
++			egui::RawInput {
++				focused: true,
++				events: vec![press(false)],
++				..Default::default()
++			},
++			|ui| {
++				assert_eq!(
++					view.voice_toggle_pressed(ui.ctx(), |action, registered| {
++						action == model::KeybindAction::LeaveVoice && registered == &chord
++					}),
++					0
++				);
++				assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), 4);
++				assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), 0);
++			},
++		)
++		.drop_without_applying_deltas();
++		ctx.run_ui(
++			egui::RawInput {
++				focused: true,
++				events: vec![press(true)],
++				..Default::default()
++			},
++			|ui| {
++				assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), 0);
++			},
++		)
++		.drop_without_applying_deltas();
++		let capture_ctx = egui::Context::default();
++
++		view.keybind_capture = Some(crate::keybinds::CaptureTarget::BuiltIn(
++			model::KeybindAction::LeaveVoice,
++		));
++		capture_ctx
++			.run_ui(
++				egui::RawInput {
++					focused: true,
++					events: vec![press(false)],
++					..Default::default()
++				},
++				|ui| {
++					assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), 0);
++					view.keybind_capture = None;
++					assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), 4);
++				},
++			)
++			.drop_without_applying_deltas();
++
++		let text_ctx = egui::Context::default();
++		let mut draft = String::new();
++		let text_id = egui::Id::unique("leave-voice-text-entry");
++		text_ctx
++			.run_ui(
++				egui::RawInput {
++					focused: true,
++					..Default::default()
++				},
++				|ui| {
++					ui.add(egui::TextEdit::singleline(&mut draft).id(text_id))
++						.request_focus();
++				},
++			)
++			.drop_without_applying_deltas();
++		text_ctx
++			.run_ui(
++				egui::RawInput {
++					focused: true,
++					events: vec![press(false)],
++					..Default::default()
++				},
++				|ui| {
++					assert!(ui.ctx().egui_wants_keyboard_input());
++					assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), 0);
++					ui.add(egui::TextEdit::singleline(&mut draft).id(text_id));
++				},
++			)
++			.drop_without_applying_deltas();
++	}
++	#[test]
++	fn changing_settings_pages_releases_leave_voice_shortcut() {
++		let mut view = MessagingUi::default();
++		view.keybinds.leave_voice = model::KeyChord::new("Q", 0);
++		let settings_ctx = egui::Context::default();
++		let render_settings = |view: &mut MessagingUi, state: &mut client_core::State| {
++			let mut commands = Vec::new();
++			settings_ctx
++				.run_ui(
++					egui::RawInput {
++						screen_rect: Some(egui::Rect::from_min_size(
++							egui::Pos2::ZERO,
++							egui::vec2(1000.0, 700.0),
++						)),
++						focused: true,
++						..Default::default()
++					},
++					|ui| view.show_settings(ui.ctx(), state, &mut commands),
++				)
++				.drop_without_applying_deltas();
++		};
++		let begin_leave_capture = |view: &mut MessagingUi| {
++			view.keybind_capture = Some(crate::keybinds::CaptureTarget::BuiltIn(
++				model::KeybindAction::LeaveVoice,
++			));
++		};
++		let press_leave = |view: &mut MessagingUi, expected, close_after| {
++			let ctx = egui::Context::default();
++			ctx.run_ui(
++				egui::RawInput {
++					focused: true,
++					events: vec![egui::Event::Key {
++						key: egui::Key::Q,
++						physical_key: None,
++						pressed: true,
++						repeat: false,
++						modifiers: egui::Modifiers::NONE,
++					}],
++					..Default::default()
++				},
++				|ui| {
++					assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), expected);
++					if close_after {
++						view.close_settings();
++						assert_eq!(view.voice_toggle_pressed(ui.ctx(), |_, _| false), 4);
++					}
++				},
++			)
++			.drop_without_applying_deltas();
++		};
++
++		view.preview_settings("keybinds");
++		begin_leave_capture(&mut view);
++		view.open_update_settings();
++		let mut state = edit_state();
++		render_settings(&mut view, &mut state);
++		press_leave(&mut view, 4, false);
++
++		view.preview_settings("keybinds");
++		begin_leave_capture(&mut view);
++		view.open_voice_settings();
++		assert!(!view.keybind_capturing());
++		begin_leave_capture(&mut view);
++		render_settings(&mut view, &mut state);
++		press_leave(&mut view, 0, true);
++	}
+ 
+ 	#[test]
+ 	fn a_custom_push_to_talk_chord_holds_in_the_focused_window() {
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index 3a56e4ce1..18e1c13ec 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -210,7 +210,7 @@ fn gpu_description(language: Language, preference: model::GpuPreference) -> Stri
+ 
+ impl MessagingUi {
+ 	pub(super) fn open_extension_settings(&mut self, view: extensions::AppView) {
+-		self.settings.page = match view {
++		let page = match view {
+ 			extensions::AppView::Settings => Page::General,
+ 			extensions::AppView::Account => Page::Account,
+ 			extensions::AppView::ProfileSettings => Page::Profile,
+@@ -226,13 +226,14 @@ impl MessagingUi {
+ 			extensions::AppView::Updates => Page::Updates,
+ 			_ => return,
+ 		};
++		self.select_settings_page(page);
+ 		self.settings.query.clear();
+ 		self.settings.open = true;
+ 	}
+ 
+ 	pub(super) fn theme_preview_navigation(&mut self, ui: &mut egui::Ui) {
+ 		if self.extensions.begin_gallery_preview(ui.ctx()) {
+-			self.settings.open = false;
++			self.close_settings();
+ 		}
+ 		if self.settings.open {
+ 			self.extensions.stop_theme_preview(ui.ctx());
+@@ -245,7 +246,7 @@ impl MessagingUi {
+ 			},
+ 		) {
+ 			self.settings.open = true;
+-			self.settings.page = Page::Themes;
++			self.select_settings_page(Page::Themes);
+ 			self.settings.query.clear();
+ 		}
+ 	}
+@@ -257,12 +258,19 @@ impl MessagingUi {
+ 	pub fn open_sign_in_settings(&mut self) {
+ 		self.settings.open = true;
+ 		if !self.settings.page.signed_out() {
+-			self.settings.page = Page::Appearance;
++			self.select_settings_page(Page::Appearance);
+ 		}
+ 		self.settings.query.clear();
+ 	}
+ 	pub fn close_settings(&mut self) {
+ 		self.settings.open = false;
++		self.keybind_capture = None;
++	}
++	fn select_settings_page(&mut self, page: Page) {
++		if self.settings.page != page {
++			self.settings.page = page;
++			self.keybind_capture = None;
++		}
+ 	}
+ 	/// Draws the settings modal over the sign-in screen while it is open.
+ 	pub fn show_sign_in_settings(&mut self, ctx: &egui::Context, state: &mut State) {
+@@ -270,7 +278,7 @@ impl MessagingUi {
+ 			return;
+ 		}
+ 		if !self.settings.page.signed_out() {
+-			self.settings.page = Page::Appearance;
++			self.select_settings_page(Page::Appearance);
+ 		}
+ 		// The offered pages issue no commands.
+ 		let mut commands = Vec::new();
+@@ -278,7 +286,7 @@ impl MessagingUi {
+ 	}
+ 	pub fn open_update_settings(&mut self) {
+ 		self.settings.open = true;
+-		self.settings.page = Page::Updates;
++		self.select_settings_page(Page::Updates);
+ 		self.settings.query.clear();
+ 	}
+ 
+@@ -301,7 +309,7 @@ impl MessagingUi {
+ 					.any(|chord| crate::keybinds::pressed(input, chord))
+ 			}) {
+ 			self.settings.open = true;
+-			self.settings.page = Page::Keybinds;
++			self.select_settings_page(Page::Keybinds);
+ 			self.settings.query.clear();
+ 		}
+ 	}
+@@ -323,7 +331,7 @@ impl MessagingUi {
+ 
+ 	pub(super) fn open_voice_settings(&mut self) {
+ 		self.settings.open = true;
+-		self.settings.page = Page::Voice;
++		self.select_settings_page(Page::Voice);
+ 		self.settings.query.clear();
+ 	}
+ 
+@@ -350,7 +358,7 @@ impl MessagingUi {
+ 					.into_iter()
+ 					.find(|candidate| candidate.matches(page, Language::English))
+ 			}) {
+-			self.settings.page = page;
++			self.select_settings_page(page);
+ 		}
+ 	}
+ 	pub(super) fn show_settings(
+@@ -374,6 +382,7 @@ impl MessagingUi {
+ 		let width = size.x.clamp(280.0, 1100.0);
+ 		let height = size.y.clamp(240.0, 820.0);
+ 		let wide = width >= 620.0;
++		let mut binding_page_visible = false;
+ 		let modal = egui::Modal::new(egui::Id::unique("user-settings"))
+ 			.backdrop_color(egui::Color32::from_black_alpha(180))
+ 			.frame(
+@@ -440,13 +449,14 @@ impl MessagingUi {
+ 							});
+ 							ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+ 								if close_control(ui).clicked() {
+-									self.settings.open = false;
++									self.close_settings();
+ 								}
+ 							});
+ 						});
+ 						if !wide {
+ 							ui.add_space(8.0);
+ 							self.settings_search(ui, signed_out);
++							let mut selected_page = self.settings.page;
+ 							crate::design::Select::from_id_salt("settings-page")
+ 								.selected_text(self.settings.page.label(self.language))
+ 								.width(ui.available_width())
+@@ -458,13 +468,14 @@ impl MessagingUi {
+ 												self.language,
+ 											) {
+ 											ui.selectable_value(
+-												&mut self.settings.page,
++												&mut selected_page,
+ 												page,
+ 												page.label(self.language),
+ 											);
+ 										}
+ 									}
+ 								});
++							self.select_settings_page(selected_page);
+ 						}
+ 						ui.add_space(16.0);
+ 						if self.settings.page == Page::Themes && self.extensions.editing_theme() {
+@@ -508,6 +519,8 @@ impl MessagingUi {
+ 									ui.weak(self.language.text("search-suggestion"));
+ 									return;
+ 								}
++								binding_page_visible =
++									matches!(self.settings.page, Page::Keybinds | Page::Voice);
+ 								match self.settings.page {
+ 									Page::General => {
+ 										self.general_settings(ui, state.demo, signed_out)
+@@ -558,7 +571,10 @@ impl MessagingUi {
+ 					});
+ 			});
+ 		if modal.should_close() {
+-			self.settings.open = false;
++			self.close_settings();
++		}
++		if self.keybind_capture.is_some() && (!self.settings.open || !binding_page_visible) {
++			self.keybind_capture = None;
+ 		}
+ 		if self.keybind_capture.is_none()
+ 			&& ctx.input_mut(|input| {
+@@ -566,7 +582,7 @@ impl MessagingUi {
+ 					.chords(model::KeybindAction::CloseOverlay)
+ 					.any(|chord| crate::keybinds::pressed_exact(input, chord))
+ 			}) {
+-			self.settings.open = false;
++			self.close_settings();
+ 		}
+ 		if !self.settings.open {
+ 			self.settings.messaging_permissions.requested = false;
+@@ -606,7 +622,7 @@ impl MessagingUi {
+ 							if page == Page::MessagingPermissions && self.settings.page != page {
+ 								self.settings.messaging_permissions.requested = false;
+ 							}
+-							self.settings.page = page;
++							self.select_settings_page(page);
+ 						}
+ 						if page == Page::MessagingPermissions && self.settings.page == page {
+ 							ui.indent("messaging-permission-sections", |ui| {
+@@ -688,7 +704,7 @@ impl MessagingUi {
+ 								.into_iter()
+ 								.find(|p| p.offered(signed_out) && p.matches(&query, language))
+ 						{
+-							self.settings.page = page;
++							self.select_settings_page(page);
+ 						}
+ 					}
+ 				});
+@@ -818,7 +834,7 @@ impl MessagingUi {
+ 									)
+ 									.clicked()
+ 									{
+-										self.settings.page = Page::Profile;
++										self.select_settings_page(Page::Profile);
+ 									}
+ 								},
+ 							);
+diff --git a/docs/performance.md b/docs/performance.md
+index 229b8ba79..276c13508 100644
+--- a/docs/performance.md
++++ b/docs/performance.md
+@@ -2349,3 +2349,13 @@ seek latency while a track or a proxied audio file streams, and other platforms.
+ in use for other work when the change was rebased onto `main`, so an idle sample there would
+ not have been comparable, and the earlier samples were taken against a different base with one
+ card fewer in the scene.
++
++## Leave Voice Channel shortcut — December 3, 2026
++
++Production macOS arm64 executable, built with Rust 1.100.1 and
++`cargo build --locked --release -p serein --no-default-features`: 89,643,456 bytes
++on `59925a0f` and 89,709,776 bytes on the initial shortcut revision `fef4e02`
++(+66,320 bytes, +0.074%).
++The host lacked Xcode's `actool`, so installed and compressed package sizes were
++not measured. Synthetic Voice settings demos started on both builds; the short
++process samples do not establish an idle CPU or memory change.
+diff --git a/docs/platform-support.md b/docs/platform-support.md
+index 6029f3c4c..5d3075b40 100644
+--- a/docs/platform-support.md
++++ b/docs/platform-support.md
+@@ -255,6 +255,8 @@ verification on the affected system.
+ 
+ Device choices, voice keybinds and the owner's mute/deafen intent are device-local. Mute and deafen can be changed while idle, survive restart and apply to the first voice-state packet when the next call is joined. Voice bindings with a modifier use native global registration on supported Windows/macOS/Linux X11 setups and the desktop GlobalShortcuts portal on Wayland. Like Discord, single keys (V by default for Push to Talk), numpad keys and mouse buttons are not registered: on Windows, macOS and X11 a background thread reads the physical key state every 10 ms during a call (30 ms otherwise), so the key still reaches the focused app. It runs only while such a binding exists, watches keyboard keys only while another app is focused, and watches Push to Talk only in push-to-talk mode. Voice actions can also use a lone Left or Right Ctrl, Shift or Alt (Option on macOS); the same thread watches it even while Serein is focused, because focused shortcuts never match a modifier on its own, so it needs global keybinds enabled and is unavailable on Wayland (unverified on X11 hardware). On Windows the Left Ctrl that AltGr reports is ignored. macOS reports a right-side modifier under its left key code, so sides come from the device modifier flags instead; Right Shift and Right Option fire on a built-in MacBook keyboard, which has no Right Control. macOS asks for Input Monitoring when a push-to-talk call starts, as Discord does (unverified on hardware). On Wayland, single keys stay focused-only. Known limits: on macOS a watched letter is the key at its US position, so it differs from what a non-US layout types there; a modified keypad digit registers as the top-row digit; Windows reading keys while an elevated app is focused is unverified. Missing/denied portal access and unavailable/conflicting registrations fall back to focused input. Use headphones because there is no acoustic echo cancellation. No signing, desktop integration, physical audio or live-compatibility claim follows from compilation alone.
+ 
++The optional, device-local **Leave Voice Channel** binding follows these registration, polling and focused-fallback rules, except that it cannot use a lone modifier. It is ignored while a keybind is being recorded; focused keyboard bindings do not act while text entry has focus, but mouse-button bindings remain available then, including focused Leave Voice and Push to Talk.
++
+ Wayland shortcut requests use the [XDG shortcut specification](https://specifications.freedesktop.org/shortcuts/latest/)
+ and XKB keysyms (for example `CTRL+SHIFT+m`, `CTRL+1`, and `CTRL+Down`),
+ rather than physical key-code names such as `KeyM` or `Digit1`. To check a portal
+@@ -266,7 +268,7 @@ verify compositor approval or delivery on a particular desktop. Outside Flatpak,
+ registers the portal app ID `cz.viceverse.serein` through the host Registry
+ (xdg-desktop-portal 1.19+), which needs the installed `cz.viceverse.serein.desktop` entry;
+ source runs and unintegrated AppImages without it fall back to focused input. Shortcut IDs
+-are stable per action (`toggle-mute`, `toggle-deafen`, `push-to-talk`, `push-to-mute`);
++are stable per action (`toggle-mute`, `toggle-deafen`, `push-to-talk`, `push-to-mute`, `leave-voice`);
+ extra triggers for one action are numbered, such as `toggle-mute-2`. Hyprland only delivers
+ portal shortcuts to keys bound in its config and does not apply the suggested trigger, so
+ the check above needs a bind such as
+diff --git a/docs/voice.md b/docs/voice.md
+index dc4d8080f..e1f9463ab 100644
+--- a/docs/voice.md
++++ b/docs/voice.md
+@@ -132,7 +132,9 @@ For the owner-controlled live gate, leave the peer connected in a private DM cal
+ DM in Serein, wait for the banner, then explicitly Join. Verify no new ring, actual two-way
+ audio, leaving/rejoining while the peer stays, and disappearance after the peer ends the call.
+ 
+-Mute/deafen, saved input/output selection and focused V push-to-talk are implemented. Remappable voice bindings with a modifier use global native registration when supported; single keys and mouse buttons are watched without being registered on Windows, macOS and X11 (see [platform support](platform-support.md)), and fall back to focused input on Wayland or when neither is available. Push to Talk keeps transmitting for a release delay after the key is let go: 20 ms by default, 0–2,000 ms, matching Discord; while DeepFilterNet runs it adds 20 ms for that suppressor's longer delay (see below). Settings → Keybinds offers **Enable global keybinds**, saved on this device and enabled by default. Turning it off unregisters global voice shortcuts; mute, deafen and push-to-talk still work while Serein is focused, with the existing text-entry guards. While Serein is focused, push-to-talk is disabled while text entry has focus. Push to Mute is unassigned by default; once bound, holding it mutes the microphone during a call and releasing it restores the previous state, and it registers globally like push-to-talk. Voice and other remappable actions can also use mouse 3, 4 or 5, optionally with modifiers; left and right click cancel recording instead. With global keybinds enabled, voice actions can also use a lone Left or Right Ctrl, Shift or Alt (Option on macOS), recorded when the key is released alone; Ctrl+K still records as a combo. A bound mouse button no longer starts middle-click autoscroll or back/forward navigation. Mouse bindings work while Serein is focused on every platform and, with global keybinds enabled, are polled globally on Windows and macOS; X11 polls only the middle button, and the Wayland portal has no global mouse-button registration. The Keybinds page also lists up to 32 **Custom bindings** that add extra chords to any action, including the four global voice actions. A chord may belong to only one binding, so recording a key or mouse button that is already taken is refused. Devices are initialized only following an explicit call with authenticated empty-room waiting or encrypted readiness, or an explicit local microphone test; no microphone test runs at startup. Acoustic echo cancellation follows the selected input profile; see below for its limits. A microphone that fails to open or start, reports a fatal callback error, or delivers no audio callbacks for five seconds is disabled with a visible warning. The call and speaker playback remain connected, and the client periodically retries microphone setup in the background while selecting another input immediately retries. Transient buffer discontinuities and non-fatal stream glitches do not disable the microphone. Ordinary silence does not trigger the warning. Selected speaker failures can fall back to the default output; an unusable output can still fail the call.
++Mute/deafen, saved input/output selection and focused V push-to-talk are implemented. Remappable voice bindings with a modifier use global native registration when supported; single keys and mouse buttons are watched without being registered on Windows, macOS and X11 (see [platform support](platform-support.md)), and fall back to focused input on Wayland or when neither is available. Push to Talk keeps transmitting for a release delay after the key is let go: 20 ms by default, 0–2,000 ms, matching Discord; while DeepFilterNet runs it adds 20 ms for that suppressor's longer delay (see below). Settings → Keybinds offers **Enable global keybinds**, saved on this device and enabled by default. Turning it off unregisters global voice shortcuts; mute, deafen and push-to-talk still work while Serein is focused, with the existing text-entry guards. While Serein is focused, keyboard push-to-talk is disabled while text entry has focus. Push to Mute is unassigned by default; once bound, holding it mutes the microphone during a call and releasing it restores the previous state, and it registers globally like push-to-talk. Voice and other remappable actions can also use mouse 3, 4 or 5, optionally with modifiers; left and right click cancel recording instead. With global keybinds enabled, mute, deafen and push bindings can also use a lone Left or Right Ctrl, Shift or Alt (Option on macOS), recorded when the key is released alone; Ctrl+K still records as a combo. A bound mouse button no longer starts middle-click autoscroll or back/forward navigation. Mouse bindings work while Serein is focused on every platform and, with global keybinds enabled, are polled globally on Windows and macOS; X11 polls only the middle button, and the Wayland portal has no global mouse-button registration. The Keybinds page also lists up to 32 **Custom bindings** that add extra chords to any action, including global voice actions. A chord may belong to only one binding, so recording a key or mouse button that is already taken is refused. Devices are initialized only following an explicit call with authenticated empty-room waiting or encrypted readiness, or an explicit local microphone test; no microphone test runs at startup. Acoustic echo cancellation follows the selected input profile; see below for its limits. A microphone that fails to open or start, reports a fatal callback error, or delivers no audio callbacks for five seconds is disabled with a visible warning. The call and speaker playback remain connected, and the client periodically retries microphone setup in the background while selecting another input immediately retries. Transient buffer discontinuities and non-fatal stream glitches do not disable the microphone. Ordinary silence does not trigger the warning. Selected speaker failures can fall back to the default output; an unusable output can still fail the call.
++
++Settings → Voice offers an optional, device-local **Leave Voice Channel** binding, unassigned by default. Press it once to leave the active guild voice or DM call, including while it is connecting; with no active call, it does nothing and leaves incoming calls untouched. It accepts the existing remappable voice binding types except a lone modifier. It is suppressed while a keybind is being recorded. Keyboard bindings that fall back to focused input are suppressed while text entry has focus; mouse-button bindings remain available, including for focused Leave Voice and Push to Talk. See [platform support](platform-support.md) for global registration and fallback limits.
+ 
+ One-to-one DM calls accept only their expected peer. Group DM and server calls support up to 64 total participants, with independent bounded decoder/jitter state and mixed mono playback. Only DAVE version 1 is accepted; encryption downgrades and group identities outside the authenticated participant roster fail closed. Stage channels and recording are unsupported. Outgoing screen sharing and macOS camera support is described below. Voice WebSocket resumption has a finite retry budget; an established call can then attempt bounded rejoining after media failure. A resumable main Gateway disconnect preserves the call; a fresh Gateway session invalidates it. Exhausted recovery requires an explicit new call. Voice credentials, ephemeral DAVE identities and audio stay in bounded session memory. The displayed privacy code applies to the current group epoch; identities are not remembered across calls. Comparing codes does not establish long-term identity verification or text-message encryption.
+ 

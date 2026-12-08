@@ -1,0 +1,138 @@
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 747671bd..c468a1c6 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -5608,7 +5608,13 @@ impl MessagingUi {
+ 					.as_ref()
+ 					.is_none_or(|call| call.channel != *channel)
+ 		});
+-		if let Some(channel) = state.voice.incoming.or(existing) {
++		// Serein Mods: a ringing call gets Discord's centred popup; the strip stays for joining a
++		// call already running in the open conversation.
++		if let Some(channel) = state.voice.incoming {
++			let ctx = ui.ctx().clone();
++			self.incoming_call_popup(&ctx, state, channel, commands);
++		}
++		if let Some(channel) = existing.filter(|channel| state.voice.incoming != Some(*channel)) {
+ 			let incoming = state.voice.incoming == Some(channel);
+ 			let conversation = state.channel(channel).cloned();
+ 			let name = state
+@@ -5718,6 +5724,118 @@ impl MessagingUi {
+ 		}
+ 	}
+ 
++	/// Serein Mods: Discord's ringing popup over the app: who is calling, then round Decline and
++	/// Accept buttons.
++	fn incoming_call_popup(
++		&mut self,
++		ctx: &egui::Context,
++		state: &mut State,
++		channel: Id,
++		commands: &mut Vec<Command>,
++	) {
++		let colors = design::palette_for(ctx);
++		let conversation = state.channel(channel).cloned();
++		let name = conversation.as_ref().map_or_else(
++			|| "Direct message".to_owned(),
++			|channel| state.conversation_name(channel).to_owned(),
++		);
++		let unavailable = self.call_unavailable(state, channel);
++		let size = egui::vec2(240.0, 290.0);
++		let origin = ctx.content_rect().center() - size * 0.5;
++		egui::Area::new(egui::Id::new(("serein-incoming-call", channel)))
++			.order(egui::Order::Foreground)
++			.fixed_pos(origin)
++			.show(ctx, |ui| {
++				egui::Frame::popup(&ctx.style_of(ctx.theme()))
++					.fill(colors.raised)
++					.corner_radius(12)
++					.inner_margin(20)
++					.show(ui, |ui| {
++						ui.set_width(size.x - 40.0);
++						ui.vertical_centered(|ui| {
++							// A ring pulses around the caller while the call rings.
++							let (rect, _) = ui.allocate_exact_size(
++								egui::Vec2::splat(100.0),
++								egui::Sense::hover(),
++							);
++							let time = ui.input(|input| input.time);
++							let pulse = ((time * 3.0).sin() * 0.5 + 0.5) as f32;
++							ui.painter().circle_stroke(
++								rect.center(),
++								44.0 + 5.0 * pulse,
++								egui::Stroke::new(
++									2.0,
++									colors.positive.gamma_multiply(0.35 + 0.65 * pulse),
++								),
++							);
++							ui.ctx()
++								.request_repaint_after(std::time::Duration::from_millis(33));
++							let avatar = egui::Rect::from_center_size(
++								rect.center(),
++								egui::Vec2::splat(80.0),
++							);
++							ui.scope_builder(egui::UiBuilder::new().max_rect(avatar), |ui| {
++								match conversation.as_ref() {
++									Some(group) if group.kind == 3 => {
++										self.avatars.show_group(ui, group, 80.0, state.demo);
++									}
++									Some(dm) if dm.kind == 1 && !dm.recipients.is_empty() => {
++										self.avatars.show(ui, &dm.recipients[0], 80.0, state.demo);
++									}
++									_ => {
++										design::avatar(ui, &name, 80.0);
++									}
++								}
++							});
++							ui.add_space(12.0);
++							ui.add(
++								egui::Label::new(
++									design::semibold(ui, &name, 18.0).color(colors.text_strong),
++								)
++								.truncate(),
++							);
++							ui.label(
++								RichText::new(crate::i18n::translate_if_key(
++									unavailable.unwrap_or("voice-call-bar-incoming-call"),
++								))
++								.size(13.0)
++								.color(colors.muted),
++							);
++							ui.add_space(18.0);
++							ui.horizontal(|ui| {
++								const GAP: f32 = 48.0;
++								ui.add_space(((ui.available_width() - 80.0 - GAP) / 2.0).max(0.0));
++								ui.spacing_mut().item_spacing.x = 0.0;
++								let decline = round_action(
++									ui,
++									crate::icons::Icon::HangUp,
++									colors.danger,
++									!state.demo,
++									"Decline",
++								);
++								if decline.clicked()
++									&& let Some(command) = state.decline_call()
++								{
++									commands.push(command);
++								}
++								ui.add_space(GAP);
++								let answer = round_action(
++									ui,
++									crate::icons::Icon::Phone,
++									colors.positive,
++									unavailable.is_none(),
++									"Answer",
++								)
++								.on_disabled_hover_text(unavailable.unwrap_or(""));
++								if answer.clicked() {
++									self.request_call(state, channel, false, commands);
++								}
++							});
++						});
++					});
++			});
++	}
++
+ 	/// Discord's live strip above "Voice Connected" while this device's own share is
+ 	/// capturing: source, chosen quality and stream controls. Returns whether it drew.
+ 	pub(super) fn voice_stream_section(&mut self, ui: &mut egui::Ui, state: &State) -> bool {

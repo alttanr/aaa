@@ -1,0 +1,510 @@
+diff --git a/crates/client-core/src/voice.rs b/crates/client-core/src/voice.rs
+index a2af25eb..32a56344 100644
+--- a/crates/client-core/src/voice.rs
++++ b/crates/client-core/src/voice.rs
+@@ -3576,6 +3576,8 @@ mod tests {
+ 				server_deafened: false,
+ 				video: false,
+ 				streaming: false,
++				suppressed: false,
++				request_to_speak: false,
+ 			};
+ 			state.apply_voice(if snapshot {
+ 				Event::Call {
+@@ -3599,6 +3601,8 @@ mod tests {
+ 					deafened: false,
+ 					video: false,
+ 					streaming: false,
++					suppressed: false,
++					request_to_speak: false,
+ 				}
+ 			});
+ 			assert_eq!(state.watch_stream(Id(3)), (!stopped).then_some(()));
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index 1e887aa0..75e819b3 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -5509,3 +5509,29 @@ stage-accept-invite = Přijmout a mluvit
+ stage-decline-invite = Odmítnout
+ # Context: stage
+ stage-audience-more = +{ $count } dalších
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 50e0e2aa..2eb01a0d 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -5484,3 +5484,29 @@ stage-accept-invite = Annehmen und sprechen
+ stage-decline-invite = Ablehnen
+ # Context: stage
+ stage-audience-more = +{ $count } weitere
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index 13f7ba49..0628c005 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -5487,3 +5487,29 @@ stage-accept-invite = Aceptar y hablar
+ stage-decline-invite = Rechazar
+ # Context: stage
+ stage-audience-more = +{ $count } más
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 797f1646..afbe0c1d 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -5484,3 +5484,29 @@ stage-accept-invite = Accepter et parler
+ stage-decline-invite = Refuser
+ # Context: stage
+ stage-audience-more = +{ $count } autres
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 15ab9045..28e1adc7 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -5484,3 +5484,29 @@ stage-accept-invite = Accetta e parla
+ stage-decline-invite = Rifiuta
+ # Context: stage
+ stage-audience-more = +{ $count } altri
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 19ab8955..2c5e7ff9 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -5463,3 +5463,29 @@ stage-accept-invite = 承認して発言
+ stage-decline-invite = 辞退
+ # Context: stage
+ stage-audience-more = 他 { $count } 人
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index ef4fd639..758b6d14 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -5505,3 +5505,29 @@ stage-accept-invite = Zaakceptuj i mów
+ stage-decline-invite = Odrzuć
+ # Context: stage
+ stage-audience-more = +{ $count } więcej
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index 6e4bf9c7..e7ed273a 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -5484,3 +5484,29 @@ stage-accept-invite = Aceitar e falar
+ stage-decline-invite = Recusar
+ # Context: stage
+ stage-audience-more = +{ $count } mais
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 72f279a7..85c6b269 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -5526,3 +5526,29 @@ stage-accept-invite = Принять и выступить
+ stage-decline-invite = Отклонить
+ # Context: stage
+ stage-audience-more = Ещё { $count }
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index ff153a0d..f6b111cf 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -5462,3 +5462,29 @@ stage-accept-invite = Kabul Et ve Konuş
+ stage-decline-invite = Reddet
+ # Context: stage
+ stage-audience-more = +{ $count } kişi daha
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index 7bc92387..ac3934a4 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -5537,3 +5537,29 @@ stage-accept-invite = Chấp nhận và phát biểu
+ stage-decline-invite = Từ chối
+ # Context: stage
+ stage-audience-more = +{ $count } người khác
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index 4d63bd69..34f6857b 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -5493,3 +5493,29 @@ stage-accept-invite = 接受并发言
+ stage-decline-invite = 拒绝
+ # Context: stage
+ stage-audience-more = 还有 { $count } 人
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index 3ace1de7..34ec529e 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -5493,3 +5493,29 @@ stage-accept-invite = 接受並發言
+ stage-decline-invite = 拒絕
+ # Context: stage
+ stage-audience-more = 還有 { $count } 人
++# Serein Mods: Account Standing (PR #1009) has no translation for this language yet.
++settings-storage-page-saved-login = Saved login
++settings-storage-page-plaintext-login = Save login in plaintext without a keyring
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-safety-hub-title = Account standing (read-only, unofficial)
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-standing = Standing
++settings-safety-hub-check = Check account standing
++settings-safety-hub-loading = Checking…
++settings-safety-hub-not-checked = Not checked
++settings-safety-hub-unavailable = Unavailable
++settings-safety-hub-all-good = All Good
++settings-safety-hub-limited = Limited
++settings-safety-hub-very-limited = Very limited
++settings-safety-hub-at-risk = At risk
++settings-safety-hub-suspended = Suspended
++settings-safety-hub-classification = Violation recorded (type { $type })
++settings-safety-hub-action = Action recorded (type { $type })
++settings-safety-hub-expires = Expires { $time }
++settings-safety-hub-appeal-pending = Appeal under review
++settings-safety-hub-appeal-upheld = Appeal denied; the classification remains
++settings-safety-hub-appeal-invalidated = Appeal accepted; the classification was removed
++settings-safety-hub-appeal-eligible = Discord reports that an appeal may be available in its own client.
++settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
++settings-safety-hub-open-explanation = Open explanation
++settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
+diff --git a/crates/ui/src/account_menu.rs b/crates/ui/src/account_menu.rs
+index 9c5d14dd..66ecd7bf 100644
+--- a/crates/ui/src/account_menu.rs
++++ b/crates/ui/src/account_menu.rs
+@@ -1341,9 +1341,21 @@ mod tests {
+ 			for _ in 0..3 {
+ 				frame(&ctx, &mut view, &mut state, size, vec![]);
+ 			}
++			let card = frame(&ctx, &mut view, &mut state, size, vec![]);
++			// Discord's popout: accounts sit behind "Switch Accounts", beside "Copy User ID".
++			let on_card = |label: &str| card.iter().any(|(value, _)| value == label);
++			assert!(on_card("Switch Accounts"));
++			assert!(on_card("Copy User ID"));
++			assert!(!on_card("Synthetic Alt"));
++			click(
++				&ctx,
++				&mut view,
++				&mut state,
++				size,
++				locate(&card, "Switch Accounts"),
++			);
+ 			let text = frame(&ctx, &mut view, &mut state, size, vec![]);
+ 			let listed = |label: &str| text.iter().any(|(value, _)| value == label);
+-			assert!(listed("SWITCH ACCOUNTS"));
+ 			assert!(listed("Synthetic Alt"));
+ 			assert!(listed("synthetic-alt"));
+ 			assert!(listed("Add an account"));
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index d42067af..deab4cea 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -3394,10 +3394,12 @@ mod tests {
+ 			(picked, commands)
+ 		};
+ 
+-		// A single click opens the channel without touching the call.
++		// Serein Mods: like Discord, a single click joins too; from another call it asks to
++		// switch first.
+ 		let (picked, commands) = click(&mut view, &mut state, "Quiet room", 1);
+ 		assert_eq!(picked, Some(Id(37)));
+-		assert!(commands.is_empty() && view.voice_switch.is_none());
++		assert!(commands.is_empty() && view.voice_switch.is_some());
++		view.voice_switch = None;
+ 
+ 		// From another call, a double-click still waits for the switch confirmation.
+ 		let (picked, commands) = click(&mut view, &mut state, "Quiet room", 2);

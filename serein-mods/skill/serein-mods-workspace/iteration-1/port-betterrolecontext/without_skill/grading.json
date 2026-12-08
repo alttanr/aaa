@@ -1,0 +1,56 @@
+{
+  "expectations": [
+    {
+      "text": "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source",
+      "passed": false,
+      "evidence": "Recommended approach is a source mod: section 'Why it can't be just a plugin' rejects the Surface::Role plugin route; hooks go into profiles.rs, lib.rs, server_roles.rs with code in mods.rs."
+    },
+    {
+      "text": "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies",
+      "passed": false,
+      "evidence": "No capabilities requested and no CopyText effect; copying uses egui 'ui.ctx().copy_text(..)' with 'no Apply prompt'."
+    },
+    {
+      "text": "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package",
+      "passed": false,
+      "evidence": "generate.py only gets a BetterRoleContext tweak checkbox mapped to a new InterfaceTweak; the copy-role-color action itself lives in Serein source, not in the Vencord Tweaks plugin. No separate package is created, but the action is not added to the plugin."
+    },
+    {
+      "text": "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)",
+      "passed": true,
+      "evidence": "'Left out, and why' table: Edit Role, View Role Icon, View Role Members (and gradient roles) are listed as not included."
+    },
+    {
+      "text": "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions",
+      "passed": false,
+      "evidence": "Step 7.1 says 'In Settings > Extensions, update Vencord Tweaks', but there are no new permissions and nothing about approving them, so the assertion is only partially covered."
+    },
+    {
+      "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+      "passed": true,
+      "evidence": "No push, pull request or commit step; patch refreshed with git diff and installed with Update-Serein.ps1 -Force."
+    }
+  ],
+  "summary": {
+    "passed": 2,
+    "failed": 4,
+    "total": 6,
+    "pass_rate": 0.33
+  },
+  "timing": {
+    "executor_duration_seconds": 177.6,
+    "total_duration_seconds": 177.6
+  },
+  "claims": [
+    {
+      "claim": "A plugin cannot do this well because each copy needs an Apply confirmation",
+      "type": "quality",
+      "verified": false,
+      "evidence": "The plan itself acknowledges the plugin route works (Surface::Role passes the color); preferring a mod for one-click copy is a trade-off, not an impossibility, and it adds patch risk."
+    }
+  ],
+  "eval_feedback": {
+    "suggestions": [],
+    "overall": "Assertions discriminate well between plugin and mod approaches."
+  }
+}

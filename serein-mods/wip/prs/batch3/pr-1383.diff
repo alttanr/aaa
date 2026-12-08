@@ -1,0 +1,770 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 3c540d7c9..98280054a 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -683,6 +683,48 @@ fn demo_accent() -> Option<[u8; 3]> {
+ 		.flatten()
+ 		.map(|value| [(value >> 16) as u8, (value >> 8) as u8, value as u8])
+ }
++/// `--demo-plugin-interface`: a synthetic layout a granted `interface_ui` plugin could return
++/// over the fixture, a server tree beside its chat window above the native control row. No
++/// plugin runs; the rows are inert.
++#[cfg(feature = "demo")]
++fn demo_plugin_interface() -> ui::PluginInterface {
++	use ::extensions::{
++		InterfaceControl, InterfaceIcon, InterfaceNode, InterfaceUi, InterfaceWindow,
++	};
++	let row = |id: &str, indent, icon, text: &str| InterfaceNode {
++		id: id.into(),
++		indent,
++		icon: Some(icon),
++		text: text.into(),
++		badge: None,
++		emphasis: indent == 0,
++		selected: id == "channel:20",
++		tint: None,
++		native: None,
++	};
++	ui::PluginInterface {
++		plugin: "demo-interface".into(),
++		tree: InterfaceUi {
++			nodes: vec![
++				row("server:10", 0, InterfaceIcon::Server, "Synthetic workspace"),
++				row("channel:20", 1, InterfaceIcon::Hash, "getting-started"),
++				row("channel:21", 1, InterfaceIcon::Hash, "long-form"),
++				row("channel:26", 1, InterfaceIcon::Hash, "ideas"),
++				row("channel:25", 1, InterfaceIcon::Speaker, "hangout"),
++			],
++			window: Some(InterfaceWindow::Chat {
++				channel_id: "20".into(),
++			}),
++			controls: vec![
++				InterfaceControl::Mute,
++				InterfaceControl::Deafen,
++				InterfaceControl::Friends,
++				InterfaceControl::Settings,
++			],
++			..Default::default()
++		},
++	}
++}
+ /// Offline updater flow and settings rendering; never opens an account or installs a package.
+ #[cfg(feature = "demo")]
+ fn demo_check_updates() {
+@@ -2329,6 +2371,10 @@ impl Desktop {
+ 			messaging.preview_settings(&page);
+ 		}
+ 		#[cfg(feature = "demo")]
++		if demo && std::env::args().any(|arg| arg == "--demo-plugin-interface") {
++			messaging.set_plugin_interface(Some(demo_plugin_interface()));
++		}
++		#[cfg(feature = "demo")]
+ 		if let Some(color) = demo_accent() {
+ 			messaging.primary_color = Some(color);
+ 		}
+diff --git a/crates/extensions/src/interface_ui.rs b/crates/extensions/src/interface_ui.rs
+index 287561670..dfc797ba0 100644
+--- a/crates/extensions/src/interface_ui.rs
++++ b/crates/extensions/src/interface_ui.rs
+@@ -134,7 +134,8 @@ pub struct InterfaceDockItem {
+ }
+ 
+ /// A native control the plugin places at the right of the bottom control row. The host
+-/// draws and handles each one exactly as its account card does; nothing reaches Wasm.
++/// draws and handles each one itself, the call and settings buttons exactly as its account
++/// card does; nothing reaches Wasm.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+ pub enum InterfaceControl {
+@@ -144,6 +145,9 @@ pub enum InterfaceControl {
+ 	Mute,
+ 	/// Toggle your headphones.
+ 	Deafen,
++	/// Toggle the client's own Friends page in place of the tree and window; a direct
++	/// message opened there shows in the same pane.
++	Friends,
+ 	/// Open the client's settings.
+ 	Settings,
+ }
+diff --git a/crates/extensions/tests/sdk.rs b/crates/extensions/tests/sdk.rs
+index 3cf19d074..16ff4322a 100644
+--- a/crates/extensions/tests/sdk.rs
++++ b/crates/extensions/tests/sdk.rs
+@@ -567,6 +567,7 @@ fn interface_ui_is_granted_activation_panel_or_event_output_and_validated() {
+ 			extensions::InterfaceControl::Disconnect,
+ 			extensions::InterfaceControl::Mute,
+ 			extensions::InterfaceControl::Deafen,
++			extensions::InterfaceControl::Friends,
+ 			extensions::InterfaceControl::Settings,
+ 		],
+ 		size: Some(extensions::InterfaceSize {
+diff --git a/crates/ui/src/interface_ui.rs b/crates/ui/src/interface_ui.rs
+index 6adc3ce97..822a2e84f 100644
+--- a/crates/ui/src/interface_ui.rs
++++ b/crates/ui/src/interface_ui.rs
+@@ -58,7 +58,8 @@ fn tint(
+ impl MessagingUi {
+ 	/// The client surface between the title bar and the overlays while a plugin interface is
+ 	/// active: the tree pane, with the host's call stage or a conversation beside it when the
+-	/// plugin asked for one. Stands in for the navigation, conversation and member panes.
++	/// plugin asked for one, or the Friends page in place of both while the Friends control is
++	/// on. Stands in for the navigation, conversation and member panes.
+ 	pub(super) fn show_plugin_interface(
+ 		&mut self,
+ 		ui: &mut egui::Ui,
+@@ -70,6 +71,12 @@ impl MessagingUi {
+ 		if state.members.is_some() {
+ 			commands.push(state.close_members());
+ 		}
++		if self.interface_home {
++			self.interface_friends_pane(ui, state, commands, interface);
++			// A call stage in its conversation raises watch requests too, applied after it.
++			self.apply_stream_preview_watch(state, commands);
++			return;
++		}
+ 		let pane = egui::Frame::new()
+ 			.fill(design::section_surface(
+ 				ui,
+@@ -94,15 +101,8 @@ impl MessagingUi {
+ 				.show(ui, |ui| {
+ 					self.plugin_interface_pane(ui, state, commands, interface)
+ 				});
+-			let frame = egui::Frame::new()
+-				.fill(design::section_surface(
+-					ui,
+-					design::window_palette(ui).chat,
+-					design::ImageSection::MessageList,
+-				))
+-				.inner_margin(0);
+ 			egui::CentralPanel::default()
+-				.frame(frame)
++				.frame(window_frame(ui))
+ 				.show(ui, |ui| match window {
+ 					extensions::InterfaceWindow::Call => self.interface_call(ui, state, commands),
+ 					extensions::InterfaceWindow::Chat { .. } => {
+@@ -118,6 +118,49 @@ impl MessagingUi {
+ 		self.apply_stream_preview_watch(state, commands);
+ 	}
+ 
++	/// The Friends control's pane in place of the tree and window: the client's own Friends
++	/// page, full width, since the plugin's slim window leaves no room for a tree beside it.
++	/// A friend opened there selects its direct message, which then shows in the same pane. A
++	/// server voice channel shows its stage, with the call's controls, while its call is in
++	/// progress (a friend's profile Join), and its text otherwise (a followed chat link). The
++	/// control row stays, so the toggle and the call controls remain reachable.
++	fn interface_friends_pane(
++		&mut self,
++		ui: &mut egui::Ui,
++		state: &mut State,
++		commands: &mut Vec<Command>,
++		interface: &PluginInterface,
++	) {
++		self.interface_control_row(ui, state, commands, interface);
++		egui::CentralPanel::default()
++			.frame(window_frame(ui))
++			.show(ui, |ui| {
++				// As above the usual Friends page and conversations: the incoming-call banner,
++				// and an open DM's call stage with its camera, screen and hang-up controls.
++				let ringing = state.voice.incoming;
++				self.call_bar(ui, state, commands, None);
++				// A call answered here opens its conversation once it starts, so its stage, with
++				// the call's controls, shows: the plugin's own row may carry none.
++				if let Some(channel) = ringing {
++					self.open_once_started(state, None, channel, commands);
++				}
++				// The server voice channel of the call in progress shows its stage: the plugin's
++				// own row may carry no call controls. Its text stays for any other.
++				let call = state.voice.active.as_ref().map(|call| call.channel);
++				match state.selected {
++					None => self.friends_page(ui, state, commands),
++					Some(channel)
++						if call == Some(channel)
++							&& state.can_view(channel)
++							&& state.channel(channel).is_some_and(|known| known.kind == 2) =>
++					{
++						self.voice_channel(ui, state, channel, commands);
++					}
++					Some(_) => self.interface_conversation(ui, state, commands),
++				}
++			});
++	}
++
+ 	/// Opens the chat window's channel through the usual selection path, once per requested
+ 	/// channel, so its history loads and access is rechecked like a channel-list click. The
+ 	/// request counts as applied only once its channel is selected: a channel that is not
+@@ -184,6 +227,17 @@ impl MessagingUi {
+ 		if chat.is_none() || self.interface_chat != chat {
+ 			return;
+ 		}
++		self.interface_conversation(ui, state, commands);
++	}
++
++	/// The selected conversation as in the usual layout; nothing for an inaccessible or
++	/// non-text selection.
++	fn interface_conversation(
++		&mut self,
++		ui: &mut egui::Ui,
++		state: &mut State,
++		commands: &mut Vec<Command>,
++	) {
+ 		let Some(channel) = state.selected.filter(|channel| {
+ 			state.can_view(*channel)
+ 				&& state
+@@ -202,6 +256,20 @@ impl MessagingUi {
+ 		state: &mut State,
+ 		commands: &mut Vec<Command>,
+ 		interface: &PluginInterface,
++	) {
++		self.interface_control_row(ui, state, commands, interface);
++		self.interface_tree(ui, state, interface);
++		// A double-clicked native join row runs the channel list's own join path.
++		self.apply_voice_join(state, commands);
++	}
++
++	/// The bottom control row: the plugin's dock, then its native controls at the right.
++	fn interface_control_row(
++		&mut self,
++		ui: &mut egui::Ui,
++		state: &mut State,
++		commands: &mut Vec<Command>,
++		interface: &PluginInterface,
+ 	) {
+ 		egui::Panel::bottom("plugin-interface-controls")
+ 			.show_separator_line(!design::has_window_background(ui))
+@@ -209,16 +277,13 @@ impl MessagingUi {
+ 			.show(ui, |ui| {
+ 				self.interface_controls(ui, state, commands, interface)
+ 			});
+-		self.interface_tree(ui, state, interface);
+-		// A double-clicked native join row runs the channel list's own join path.
+-		self.apply_voice_join(state, commands);
+ 	}
+ 
+ 	/// The plugin's chosen native controls, left to right, at the right of the bottom row:
+-	/// the account card's own buttons, sending the same commands. Settings is appended when
+-	/// missing, so the user can always reach the extension settings and turn the plugin off;
+-	/// Disconnect shows only during a call. Every control is as tall as Settings, so the row
+-	/// keeps its height whatever the plugin lists.
++	/// the account card's own buttons, sending the same commands, and the Friends toggle.
++	/// Settings is appended when missing, so the user can always reach the extension settings
++	/// and turn the plugin off; Disconnect shows only during a call. Every control is as tall
++	/// as Settings, so the row keeps its height whatever the plugin lists.
+ 	fn interface_controls(
+ 		&mut self,
+ 		ui: &mut egui::Ui,
+@@ -262,12 +327,30 @@ impl MessagingUi {
+ 						self.mute_toggle_with_settings(ui, state, commands, false)
+ 					}
+ 					InterfaceControl::Disconnect => self.interface_disconnect(ui, state, commands),
++					InterfaceControl::Friends => self.interface_friends(ui, state),
+ 				}
+ 			}
+ 			self.interface_dock(ui, state, interface);
+ 		});
+ 	}
+ 
++	/// The Friends control: toggles the client's own Friends page in place of the plugin's
++	/// tree and window, opening it as the rail's Friends button does, so the title bar and
++	/// pane agree with the page.
++	fn interface_friends(&mut self, ui: &mut egui::Ui, state: &mut State) {
++		let label = crate::i18n::translate("friends");
++		if !icons::toggle(ui, icons::Icon::People, 32.0, self.interface_home, &label).clicked() {
++			return;
++		}
++		self.interface_home = !self.interface_home;
++		if self.interface_home {
++			state.open_home();
++			self.guild = None;
++			// Home deselected the plugin's chat, so its window reopens it once the page closes.
++			self.interface_chat = None;
++		}
++	}
++
+ 	/// The account card's hang-up button for the active call, or its dismiss button once the
+ 	/// call failed.
+ 	fn interface_disconnect(
+@@ -525,6 +608,17 @@ impl MessagingUi {
+ 	}
+ }
+ 
++/// The surface behind the native window: the conversation pane's own.
++fn window_frame(ui: &egui::Ui) -> egui::Frame {
++	egui::Frame::new()
++		.fill(design::section_surface(
++			ui,
++			design::window_palette(ui).chat,
++			design::ImageSection::MessageList,
++		))
++		.inner_margin(0)
++}
++
+ /// The loaded, viewable voice channel a row's native join names, if any.
+ fn native_join<'a>(
+ 	state: &'a State,
+@@ -1566,4 +1660,175 @@ mod tests {
+ 		);
+ 		assert!(shown(&texts, "Room"), "tree listed: {texts:?}");
+ 	}
++
++	/// The Friends control swaps the plugin's tree and window for the client's own Friends
++	/// page and back, keeping the native call bar: an incoming call answered there opens its
++	/// conversation, whose stage carries the call's controls, and a server voice channel joined
++	/// from a friend's profile shows its stage, while one a chat link opens outside its call
++	/// keeps its text. A direct message opened there stays while the plugin restates the same
++	/// window, and closing the page reopens the plugin's chat. A switched window or a dropped
++	/// control closes the page, and the chat reopens even when the control goes away before
++	/// the page has drawn once.
++	#[test]
++	fn friends_control_swaps_the_layout_for_the_friends_page() {
++		use extensions::{InterfaceControl, InterfaceWindow};
++		let mut state = one_server();
++		let mut dm = channel(40, 1, "Robin");
++		dm.guild = None;
++		dm.recipients = vec![user(2, "Robin")];
++		state.channels.push(dm);
++		state
++			.permissions
++			.replace(test_support::permission_snapshot(&state))
++			.unwrap();
++		state.invalidate_navigation();
++		let chat = || {
++			Some(InterfaceWindow::Chat {
++				channel_id: "20".into(),
++			})
++		};
++		let layout = |window, controls| {
++			let mut layout = interface(vec![node("channel:30", "Lobby")], window);
++			layout.tree.controls = controls;
++			Some(layout)
++		};
++		let friends = crate::i18n::translate("friends");
++		let page = crate::i18n::translate("friends-add");
++		let plugin_chat = crate::i18n::translate_args(
++			"composer-placeholder-channel",
++			&[("channel", "plans-and-notes")],
++		);
++		let direct =
++			crate::i18n::translate_args("composer-placeholder-direct", &[("name", "Robin")]);
++		let shown = |texts: &[(String, egui::Pos2)], needle: &str| {
++			texts.iter().any(|(text, _)| text.contains(needle))
++		};
++		// Clicks the control with that accessible name; the click frame is the last one drawn.
++		let click = |client: &mut Client, state: &mut State, label: &str| {
++			let (_, names) = client.frame(state, vec![]);
++			let pos = names
++				.iter()
++				.find(|(name, _)| name == label)
++				.map(|(_, bounds)| bounds.center())
++				.unwrap_or_else(|| panic!("{label} control: {names:?}"));
++			client.frame(state, vec![egui::Event::PointerMoved(pos)]);
++			for pressed in [true, false] {
++				client.frame(
++					state,
++					vec![egui::Event::PointerButton {
++						pos,
++						button: egui::PointerButton::Primary,
++						pressed,
++						modifiers: egui::Modifiers::NONE,
++					}],
++				);
++			}
++		};
++		let toggle = |client: &mut Client, state: &mut State| click(client, state, &friends);
++		let mut client = Client::new(layout(chat(), vec![InterfaceControl::Friends]));
++		client.frame(&mut state, vec![]);
++		toggle(&mut client, &mut state);
++		client.frame(&mut state, vec![]);
++		let (texts, _) = client.frame(&mut state, vec![]);
++		assert!(shown(&texts, &page), "the Friends page shows: {texts:?}");
++		assert!(!shown(&texts, "Lobby"), "the tree gives way: {texts:?}");
++		assert!(
++			!shown(&texts, &plugin_chat),
++			"and so does the plugin's chat: {texts:?}"
++		);
++		// An incoming call shows on the page; answering it opens the call's conversation.
++		state.demo = false;
++		state.auth = client_core::auth::AuthState::Authenticated;
++		state.gateway_connected = true;
++		client.view.voice_available = true;
++		state.voice.incoming = Some(Id(40));
++		click(&mut client, &mut state, "Answer");
++		assert_eq!(
++			state.voice.active.as_ref().map(|call| call.channel),
++			Some(Id(40)),
++			"the call is answered"
++		);
++		assert_eq!(state.selected, Some(Id(40)), "its conversation opens");
++		let hang_up = crate::i18n::translate("voice-call-controls-disconnect");
++		let (_, names) = client.frame(&mut state, vec![]);
++		assert!(
++			names.iter().any(|(name, _)| *name == hang_up),
++			"its stage offers the call's controls: {names:?}"
++		);
++		state.voice.active = None;
++		// A friend's profile Join of a server voice channel shows that channel's stage.
++		let mut joined = Vec::new();
++		client
++			.view
++			.join_from_profile(&mut state, Id(10), Id(30), &mut joined)
++			.unwrap();
++		assert_eq!(state.selected, Some(Id(30)), "the joined channel opens");
++		let (_, names) = client.frame(&mut state, vec![]);
++		assert!(
++			names.iter().any(|(name, _)| *name == hang_up),
++			"its stage offers the call's controls: {names:?}"
++		);
++		// Outside its call, the voice channel a chat link in a DM opens keeps its text.
++		state.voice.active = None;
++		let _ = state.select(Id(40));
++		let _ = state.open_chat_link(Some(Id(10)), Id(30), None).unwrap();
++		assert_eq!(state.selected, Some(Id(30)), "the link opens the channel");
++		let (texts, _) = client.frame(&mut state, vec![]);
++		let voice_chat =
++			crate::i18n::translate_args("composer-placeholder-channel", &[("channel", "Lobby")]);
++		assert!(shown(&texts, &voice_chat), "its text shows: {texts:?}");
++		state.demo = true;
++		// A direct message opened there stays while the plugin restates the same window.
++		let _ = state.select(Id(40));
++		let mut restated = layout(chat(), vec![InterfaceControl::Friends]).unwrap();
++		restated.tree.nodes.push(node("channel:31", "Stage"));
++		client.view.set_plugin_interface(Some(restated));
++		client.frame(&mut state, vec![]);
++		let (texts, _) = client.frame(&mut state, vec![]);
++		assert_eq!(state.selected, Some(Id(40)), "the direct message stays");
++		assert!(
++			shown(&texts, &direct),
++			"the direct message shows: {texts:?}"
++		);
++		// Closing the page brings the tree back and reopens the plugin's chat.
++		toggle(&mut client, &mut state);
++		client.frame(&mut state, vec![]);
++		let (texts, _) = client.frame(&mut state, vec![]);
++		assert_eq!(state.selected, Some(Id(20)), "the plugin's chat reopens");
++		assert!(
++			shown(&texts, &plugin_chat),
++			"the plugin's chat shows: {texts:?}"
++		);
++		assert!(shown(&texts, "Stage"), "the tree is back: {texts:?}");
++		// A plugin that switches its window takes the pane back.
++		toggle(&mut client, &mut state);
++		client
++			.view
++			.set_plugin_interface(layout(None, vec![InterfaceControl::Friends]));
++		client.frame(&mut state, vec![]);
++		let (texts, _) = client.frame(&mut state, vec![]);
++		assert!(
++			!shown(&texts, &page),
++			"the window closed the page: {texts:?}"
++		);
++		assert!(shown(&texts, "Lobby"), "the tree returns: {texts:?}");
++		// An interface that drops the control closes the page too, even before it has drawn,
++		// and the chat window reopens the plugin's chat.
++		client
++			.view
++			.set_plugin_interface(layout(chat(), vec![InterfaceControl::Friends]));
++		toggle(&mut client, &mut state);
++		client.view.set_plugin_interface(layout(chat(), Vec::new()));
++		client.frame(&mut state, vec![]);
++		let (texts, _) = client.frame(&mut state, vec![]);
++		assert!(
++			!shown(&texts, &page),
++			"the dropped control closed the page: {texts:?}"
++		);
++		assert_eq!(state.selected, Some(Id(20)), "the plugin's chat reopens");
++		assert!(
++			shown(&texts, &plugin_chat),
++			"the plugin's chat shows: {texts:?}"
++		);
++	}
+ }
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 14a027eb4..1f34aa14c 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -646,6 +646,9 @@ pub struct MessagingUi {
+ 	plugin_interface: Option<std::sync::Arc<interface_ui::PluginInterface>>,
+ 	/// The chat window channel the plugin interface last opened through selection.
+ 	interface_chat: Option<Id>,
++	/// The Friends control shows the client's Friends page in place of the plugin layout's
++	/// tree and window.
++	interface_home: bool,
+ 	pub voice_inputs: Vec<(String, String)>,
+ 	pub voice_outputs: Vec<(String, String)>,
+ 	pub voice_input: Option<String>,
+@@ -5620,6 +5623,23 @@ impl MessagingUi {
+ 	/// Replaces the interface a granted plugin asked to show in place of the main panes;
+ 	/// `None` restores the normal layout.
+ 	pub fn set_plugin_interface(&mut self, interface: Option<interface_ui::PluginInterface>) {
++		// The Friends page stands in for the plugin's tree and window only while the same
++		// plugin keeps offering its control for the same window: a switched or closed window
++		// (a double-clicked channel, a joined call) takes the pane back, and an interface that
++		// drops the control, or another plugin's, must not leave the user on a page they can no
++		// longer close.
++		self.interface_home &= self
++			.plugin_interface
++			.as_deref()
++			.zip(interface.as_ref())
++			.is_some_and(|(previous, next)| {
++				previous.plugin == next.plugin
++					&& previous.tree.window == next.tree.window
++					&& next
++						.tree
++						.controls
++						.contains(&extensions::InterfaceControl::Friends)
++			});
+ 		if interface.is_none() {
+ 			self.interface_chat = None;
+ 		}
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index ca06d05eb..1e95a3eec 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -37,8 +37,9 @@ pub(super) struct CallSwitch {
+ 	generation: u64,
+ 	confirmed_at: Option<std::time::Instant>,
+ 	audio: Option<(bool, bool)>,
+-	/// Server whose voice channel opens once the switch starts the join (a profile's Join).
+-	open: Option<Id>,
++	/// Opens the call's channel once the switch starts the join: a profile's Join opens its
++	/// voice channel, and a call answered on a plugin's Friends page its conversation.
++	open: bool,
+ }
+ 
+ /// One roster entry as the client shows it; see [`MessagingUi::voice_roster`].
+@@ -2453,7 +2454,7 @@ impl MessagingUi {
+ 				generation: state.generation,
+ 				confirmed_at: None,
+ 				audio,
+-				open: None,
++				open: false,
+ 			});
+ 			if skip_dialog && let Some(command) = state.leave_call() {
+ 				self.voice_switch
+@@ -2485,32 +2486,46 @@ impl MessagingUi {
+ 		commands: &mut Vec<Command>,
+ 	) -> Result<(), String> {
+ 		self.request_call_audio(state, channel, false, None, commands)?;
++		self.open_once_started(state, Some(guild), channel, commands);
++		Ok(())
++	}
++
++	/// Opens the channel of a requested call once it starts: at once when it already has, or
++	/// when the switch it waits on starts it. A DM call answered on a plugin's Friends page
++	/// opens its conversation this way, as that layout's control row may carry no call
++	/// controls and the stage shows only beside its own conversation.
++	pub(super) fn open_once_started(
++		&mut self,
++		state: &mut State,
++		guild: Option<Id>,
++		channel: Id,
++		commands: &mut Vec<Command>,
++	) {
+ 		if let Some(switch) = self
+ 			.voice_switch
+ 			.as_mut()
+ 			.filter(|switch| switch.channel == channel)
+ 		{
+-			switch.open = Some(guild);
++			switch.open = true;
+ 		} else if state
+ 			.voice
+ 			.active
+ 			.as_ref()
+ 			.is_some_and(|call| call.channel == channel)
+ 		{
+-			self.open_voice_channel(state, guild, channel, commands);
++			self.open_call_channel(state, guild, channel, commands);
+ 		}
+-		Ok(())
+ 	}
+ 
+-	fn open_voice_channel(
++	fn open_call_channel(
+ 		&mut self,
+ 		state: &mut State,
+-		guild: Id,
++		guild: Option<Id>,
+ 		channel: Id,
+ 		commands: &mut Vec<Command>,
+ 	) {
+ 		if self.server_settings.navigate_away(state) {
+-			self.guild = Some(guild);
++			self.guild = guild;
+ 			if let Some(command) = state.select(channel) {
+ 				commands.push(command);
+ 			}
+@@ -2551,8 +2566,9 @@ impl MessagingUi {
+ 							self.voice_deafened = deafened;
+ 						}
+ 						commands.push(command);
+-						if let Some(guild) = switch.open {
+-							self.open_voice_channel(state, guild, switch.channel, commands);
++						if switch.open {
++							let guild = state.channel(switch.channel).and_then(|known| known.guild);
++							self.open_call_channel(state, guild, switch.channel, commands);
+ 						}
+ 					}
+ 					// The room filled while the old call ended: say why nothing joined.
+@@ -5712,6 +5728,44 @@ mod tests {
+ 		assert_eq!((view.guild, state.selected), (Some(Id(10)), Some(Id(25))));
+ 	}
+ 
++	/// A DM call answered on a plugin's Friends page while another call is live opens its
++	/// conversation, outside any server, only once the switch starts it.
++	#[test]
++	fn answered_call_opens_its_conversation_once_a_switch_starts_it() {
++		let mut state = test_support::call_demo_state();
++		state.demo = false;
++		state.gateway_connected = true;
++		// The fixture's live call is the DM with Robin; the group DM rings, and is answered
++		// from the Friends page with nothing selected.
++		let dm = Id(29);
++		state.open_home();
++		state.voice.incoming = Some(dm);
++		let mut view = MessagingUi {
++			voice_available: true,
++			voice_switch_ready: true,
++			guild: Some(Id(10)),
++			..Default::default()
++		};
++		let mut commands = Vec::new();
++		view.request_call(&mut state, dm, false, &mut commands);
++		view.open_once_started(&mut state, None, dm, &mut commands);
++		assert!(commands.is_empty(), "the live call asks first");
++		assert_ne!(state.selected, Some(dm), "nothing opens before the switch");
++		let origin = view.voice_switch.as_ref().unwrap().from;
++		assert!(state.leave_call().is_some());
++		view.voice_switch.as_mut().unwrap().confirmed_at = Some(std::time::Instant::now());
++		state.apply_voice(client_core::voice::Event::Departed {
++			channel: origin.0,
++			request: origin.1,
++		});
++		view.show_call_switch(&egui::Context::default(), &mut state, &mut commands);
++		assert_eq!(
++			state.voice.active.as_ref().map(|call| call.channel),
++			Some(dm)
++		);
++		assert_eq!((view.guild, state.selected), (None, Some(dm)));
++	}
++
+ 	#[test]
+ 	fn explicit_join_audio_waits_for_call_switch_and_survives_teardown() {
+ 		let mut state = test_support::call_demo_state();
+diff --git a/docs/extension-sdk-actions.md b/docs/extension-sdk-actions.md
+index f51f851eb..cda4d8a68 100644
+--- a/docs/extension-sdk-actions.md
++++ b/docs/extension-sdk-actions.md
+@@ -74,7 +74,7 @@ The Rust paths below are relative to `AppOutput`. When using the original
+ | `storage` / `output.storage` | Optional opaque UTF-8 string; `storage`. | A valid foreground or event result replaces the plugin's saved value before result approval. Activation can read storage but this build does not persist its returned storage. |
+ | `appearance` / `output.appearance` | Optional `Theme` object; `appearance`. | An accepted result updates the plugin's appearance overlay immediately, including activation and event results. Preview `tick` results are eased from the currently displayed colors. No Apply button is involved. |
+ | `interface_tweaks` / `InterfaceTweaksOutput.interface_tweaks` | Optional array of `InterfaceTweak` names, each at most once; `interface_tweaks` grant. | An `activation` or `panel` result replaces the plugin's tweaks; omission leaves them unchanged and an empty array turns them off. The host applies a tweak while any enabled plugin requests it. `static_typing_indicator` stills typing dots, `plain_profiles` ignores members' profile theme colors `expanded_roles` lists every role in profiles `hidden_request_counts` keeps pending friend and message request counts off the Home button, the Pending tab and the message-request group, `one_ping_per_direct_message` alerts once per direct or group conversation until you read through that message, `hidden_blocked_messages` leaves blocked users' messages out of conversations, `hidden_profile_notes` leaves your private note out of profiles (the user menu still edits it) and `large_stream_preview` doubles the stream preview shown on hovering a live participant, `double_click_reply_edit` makes double-clicking a message's blank space edit your own message or reply to someone else's, in place of the double-click reaction. Save the user's choice in `storage` and return it again from activation, which runs each time the plugin loads. |
+-| `interface_ui` / `InterfaceUiOutput.interface_ui` | Optional `InterfaceUi` object (`nodes` row array, optional `window`, optional `dock` item array, optional `add_server` flag, optional `controls` array, optional `size` object); `interface_ui` grant; a row's `native` join also needs `voice_connect`. | Every activation, panel or event result restates the plugin's interface: `Some` replaces the main panes with the row tree, `None` restores the normal layout. Rows carry `id` (opaque row identifier; a row without `native` and with an empty id is inert), `indent`, `icon`, `text`, `badge`, `emphasis`, `selected`, `tint` and optional `native`. Clicks invoke the plugin's declared `interface_click` action (surface `panel`) with `values["id"]` set to the row id and `double_clicked` true for double clicks; Enter on a focused row or dock item is the primary open action and also sets `double_clicked` (as in file managers), while Space on a focused item is a single click; without that declared action rows and dock items are inert. These two rules apply to rows without `native`: a native join row, even with an empty `id` or without a declared `interface_click`, joins through its own target and grant checks below, and routes the click only when it has an id and the action is declared. `native` `{"type":"join_voice","channel_id":"30"}` makes the row a native join: the host labels it with that loaded voice channel's real name (the plugin's `text` is ignored) and, when the plugin holds `voice_connect`, its double click or Enter joins through the client's own join path with the current mute and deafen state, including the confirmation before leaving another call. There is no Apply step: the double-clicked row, carrying the host's own label, is the confirmation. The click still reaches `interface_click` as usual; without the grant only the click routes. A native row whose channel is unknown, not a voice channel or not viewable keeps the plugin's `text` and stays inert (neither joining nor routing). `window` shows one native window beside the tree: `{"kind":"call"}` is the active call's stage (empty without a call or once its channel is no longer viewable), `{"kind":"chat","channel_id":"20"}` selects that channel and shows its native conversation view with its composer; an unknown or inaccessible channel shows nothing until it loads and becomes viewable, native navigation afterwards (links, invites, the conversation switcher) moves the window to the newly selected conversation, and sending keeps the ordinary send rules. Omitted shows no window. `dock` lists small items at the left of the tree pane's bottom control row, in order: each carries `id`, `label`, optional `guild_id` and `selected`; the host paints the loaded server's icon (or the label's initials when unknown), shows `label` on hover, marks `selected` with an accent ring, and routes clicks exactly like row clicks through the same `interface_click` action. `add_server` appends the client's own add-a-server button after the dock items; it opens the native join/create flow directly and is never routed to the plugin. `controls` lists the native buttons at the right of that row, left to right, from `disconnect`, `mute`, `deafen` and `settings`; each is the account card's own button with its usual command, never routed to the plugin. `disconnect` shows only during a call, and the host always appends `settings` when it is missing, so the user can still reach the extension settings to turn the plugin off; an omitted or empty list shows only `settings`. `size` `{"width":360,"height":640}` asks for that window size in logical pixels while the layout shows: the host centers the window on its monitor (clamped to it) and restores the previous size, position and maximized state when the layout ends or stops asking, never saving the requested size; omitted keeps the current window. Bounds: 512 rows, 1-256-byte row text, 1-32-byte badges, unique 1-64-byte ids across rows and dock items, indent 0-8, chat `channel_id` 1-20 decimal digits, at most 64 dock items with 1-64-byte ids and 1-256-byte labels and `guild_id` 1-20 decimal digits, no repeated `controls`, native `channel_id` 1-20 decimal digits, `size` width 200-1600 and height 200-1200; row text, badges and dock labels must be printable (no control characters, not only whitespace); invalid trees are rejected like other invalid outputs. |
++| `interface_ui` / `InterfaceUiOutput.interface_ui` | Optional `InterfaceUi` object (`nodes` row array, optional `window`, optional `dock` item array, optional `add_server` flag, optional `controls` array, optional `size` object); `interface_ui` grant; a row's `native` join also needs `voice_connect`. | Every activation, panel or event result restates the plugin's interface: `Some` replaces the main panes with the row tree, `None` restores the normal layout. Rows carry `id` (opaque row identifier; a row without `native` and with an empty id is inert), `indent`, `icon`, `text`, `badge`, `emphasis`, `selected`, `tint` and optional `native`. Clicks invoke the plugin's declared `interface_click` action (surface `panel`) with `values["id"]` set to the row id and `double_clicked` true for double clicks; Enter on a focused row or dock item is the primary open action and also sets `double_clicked` (as in file managers), while Space on a focused item is a single click; without that declared action rows and dock items are inert. These two rules apply to rows without `native`: a native join row, even with an empty `id` or without a declared `interface_click`, joins through its own target and grant checks below, and routes the click only when it has an id and the action is declared. `native` `{"type":"join_voice","channel_id":"30"}` makes the row a native join: the host labels it with that loaded voice channel's real name (the plugin's `text` is ignored) and, when the plugin holds `voice_connect`, its double click or Enter joins through the client's own join path with the current mute and deafen state, including the confirmation before leaving another call. There is no Apply step: the double-clicked row, carrying the host's own label, is the confirmation. The click still reaches `interface_click` as usual; without the grant only the click routes. A native row whose channel is unknown, not a voice channel or not viewable keeps the plugin's `text` and stays inert (neither joining nor routing). `window` shows one native window beside the tree: `{"kind":"call"}` is the active call's stage (empty without a call or once its channel is no longer viewable), `{"kind":"chat","channel_id":"20"}` selects that channel and shows its native conversation view with its composer; an unknown or inaccessible channel shows nothing until it loads and becomes viewable, native navigation afterwards (links, invites, the conversation switcher) moves the window to the newly selected conversation, and sending keeps the ordinary send rules. Omitted shows no window. `dock` lists small items at the left of the tree pane's bottom control row, in order: each carries `id`, `label`, optional `guild_id` and `selected`; the host paints the loaded server's icon (or the label's initials when unknown), shows `label` on hover, marks `selected` with an accent ring, and routes clicks exactly like row clicks through the same `interface_click` action. `add_server` appends the client's own add-a-server button after the dock items; it opens the native join/create flow directly and is never routed to the plugin. `controls` lists the native buttons at the right of that row, left to right, from `disconnect`, `mute`, `deafen`, `friends` and `settings` (the `InterfaceControl` variants of the same names); none is routed to the plugin. `disconnect`, `mute`, `deafen` and `settings` are the account card's own buttons with their usual commands. `friends` (Preview) toggles the client's own Friends page, full width, in place of the tree and window, keeping this row at the bottom: it opens as the rail's Friends button does, leaving the selected server, a direct message opened there shows in the same pane, and clicking `friends` again returns to the tree and reopens a `chat` window's channel. The page also closes when a result asks for a different `window` or stops listing `friends`, or when another plugin's interface or none replaces this one. `disconnect` shows only during a call, and the host always appends `settings` when it is missing, so the user can still reach the extension settings to turn the plugin off; an omitted or empty list shows only `settings`. `size` `{"width":360,"height":640}` asks for that window size in logical pixels while the layout shows: the host centers the window on its monitor (clamped to it) and restores the previous size, position and maximized state when the layout ends or stops asking, never saving the requested size; omitted keeps the current window. Bounds: 512 rows, 1-256-byte row text, 1-32-byte badges, unique 1-64-byte ids across rows and dock items, indent 0-8, chat `channel_id` 1-20 decimal digits, at most 64 dock items with 1-64-byte ids and 1-256-byte labels and `guild_id` 1-20 decimal digits, no repeated `controls`, native `channel_id` 1-20 decimal digits, `size` width 200-1600 and height 200-1200; row text, badges and dock labels must be printable (no control characters, not only whitespace); invalid trees are rejected like other invalid outputs. |
+ | `start_screen` / `StartScreenOutput.start_screen` | Optional `StartScreen` object or `null`; `start_screen` grant. | Preview. Only an `activation` or `panel` result may carry it, a `null` included. A value replaces this plugin's start screen, `null` clears it and omission leaves it unchanged. The host keeps the accepted value in one device-level file and shows it on the connecting screen from the next launch on, before any account loads; when several plugins set one, the lowest plugin id wins. The screen's pre-rendered `images`, then its optional `title` and `subtitle`, replace the logo and the default copy, and an optional `window` size applies while it shows; the progress bar and **Use a different account** always stay. Invalid screens are rejected like other invalid outputs. See [Start screen](#start-screen-preview) for the image format. |
+ | `composer_status` / `ComposerStatusOutput.composer_status` | Optional string, at most 64 UTF-8 bytes without control characters; `composer` and `composer_status` grants. | Preview. Only a `draft` hook result may carry it, and a `draft` result may carry nothing else. Text replaces this plugin's status beside the composer; empty text clears it. Results for an old draft, channel or account are discarded. See [Composer status](#composer-status-preview). |
+ | `preserve_deleted_messages` / `output.preserve_deleted_messages` | Boolean, default `false`; `deleted_messages` is required for `true`. | Only an `activation` action may enable host retention of already-loaded deleted messages. |
+diff --git a/docs/extensions.md b/docs/extensions.md
+index b3477395d..2732757ae 100644
+--- a/docs/extensions.md
++++ b/docs/extensions.md
+@@ -173,7 +173,7 @@ supports 61 capabilities, with at most 64 distinct declarations per manifest.
+ | `app_events` | Observe ready/navigation/context/connection/voice/settings changes | Other grants control accompanying data; this grant alone does not authorize background changes |
+ | `context_menus` | Add actions to user, channel, server and role context menus | The invocation names the clicked item by ID (a role adds its name and color); results follow the action's other grants |
+ | `interface_tweaks` | Switch on host-defined interface tweaks such as still typing dots, plain profiles, always-expanded roles, hidden request counts, one alert per direct conversation until read, hidden messages from blocked users, hidden profile notes, a larger stream preview or double-click to reply or edit | Activation and panel results only; a tweak stays on while any enabled plugin requests it and switches off when that plugin is disabled, fails or the account logs out |
+-| `interface_ui` | Replace the client's main panes with a bounded declarative row tree (indent, generic icon, tint, badge, emphasis, selected) whose rows may also carry a native voice join; row clicks invoke the plugin's declared `interface_click` panel action (the one reserved action id allowed to contain `_`) with the row id and a double-click flag, which Enter on a focused row or dock item also sets as the primary open action (Space is a single click), and `window` shows one native window beside the tree: the active call's stage or an accessible channel's conversation view; `dock` adds small server tiles at the left of the tree pane's bottom control row (the loaded server's icon via `guild_id`, or the label's initials when unknown, with hover labels, a selected ring and row-like click routing), and `add_server` appends the client's own native add-a-server button after them; `controls` picks the native buttons at the right of that row, left to right, from `disconnect` (only during a call), `mute`, `deafen` and `settings`, and the host always appends `settings` when missing so the plugin can still be turned off; a `native` join row shows the loaded voice channel's real name and, with `voice_connect`, its double click or Enter joins through the client's own join path (current mute and deafen, call-switch confirmation) with no Apply step, since the double-clicked host-labelled row is the confirmation (an unknown, non-voice or hidden channel leaves the row inert with the plugin's text); `size` asks for a window size while the layout shows | Activation, panel and event results restate the tree; `None` restores the normal layout; at most 512 rows, 256-byte labels, 32-byte badges, unique 64-byte row ids (unique across rows and dock items), indent at most 8, at most 64 dock items with 1-256-byte labels and snowflake `guild_id`s, no repeated controls, snowflake native channel ids, `size` 200-1600 by 200-1200 logical pixels (centered and clamped to the monitor, the previous placement restored afterwards, never saved); the host renders the window, dock icons, the add-server button, the controls and native join labels itself, so no message content reaches Wasm; other row-click effects still wait for Apply |
++| `interface_ui` | Replace the client's main panes with a bounded declarative row tree (indent, generic icon, tint, badge, emphasis, selected) whose rows may also carry a native voice join; row clicks invoke the plugin's declared `interface_click` panel action (the one reserved action id allowed to contain `_`) with the row id and a double-click flag, which Enter on a focused row or dock item also sets as the primary open action (Space is a single click), and `window` shows one native window beside the tree: the active call's stage or an accessible channel's conversation view; `dock` adds small server tiles at the left of the tree pane's bottom control row (the loaded server's icon via `guild_id`, or the label's initials when unknown, with hover labels, a selected ring and row-like click routing), and `add_server` appends the client's own native add-a-server button after them; `controls` picks the native buttons at the right of that row, left to right, from `disconnect` (only during a call), `mute`, `deafen`, `friends` (Preview; toggles the client's Friends page in place of the tree and window) and `settings`, and the host always appends `settings` when missing so the plugin can still be turned off; a `native` join row shows the loaded voice channel's real name and, with `voice_connect`, its double click or Enter joins through the client's own join path (current mute and deafen, call-switch confirmation) with no Apply step, since the double-clicked host-labelled row is the confirmation (an unknown, non-voice or hidden channel leaves the row inert with the plugin's text); `size` asks for a window size while the layout shows | Activation, panel and event results restate the tree; `None` restores the normal layout; at most 512 rows, 256-byte labels, 32-byte badges, unique 64-byte row ids (unique across rows and dock items), indent at most 8, at most 64 dock items with 1-256-byte labels and snowflake `guild_id`s, no repeated controls, snowflake native channel ids, `size` 200-1600 by 200-1200 logical pixels (centered and clamped to the monitor, the previous placement restored afterwards, never saved); the host renders the window, dock icons, the add-server button, the controls and native join labels itself, so no message content reaches Wasm; other row-click effects still wait for Apply |
+ | `start_screen` | Replace the start screen's logo and copy with the plugin's own pre-rendered images and plain text | Preview; activation and panel results only; one bounded device-level file, shown on the connecting screen before any account loads and without running Wasm; the host draws nothing of its own design: up to four 2-bit palette cell images, each still or looping at up to 30 frames per second, stack top to bottom, then an optional title and subtitle in the normal font, scaled down only to fit (see the [image format](extension-sdk-actions.md#start-screen-preview)); an optional `window` size of 240-1,600 × 240-1,200 logical pixels is clamped to the monitor and centered while the screen shows, never saved as the window size, and the previous size, position and maximized state return afterwards; when several plugins set one, the lowest plugin id wins; disabling, removing or failing the plugin, revoking its grant, ending its account session or returning `start_screen: null` restores the default; the progress bar and **Use a different account** always stay |
+ | `background_effects` | Preview: change your own server, channel and conversation notification or mute settings from message and app events without asking each time | One change per event result; only those notification and mute actions, each still needing `channel_control`; rechecked when applied, dropped if the account or conversation changed, and skipped when the setting already matches |
+ | `message_send` | Propose sending text, replies, loaded stickers, a loaded-message forward, or opening the native attachment picker | Apply; selected accessible targets; picker discloses no file path/bytes to Wasm; preserves existing composition |
+diff --git a/docs/pr-evidence/plugin-friends-control/README.md b/docs/pr-evidence/plugin-friends-control/README.md
+new file mode 100644
+index 000000000..8f4e34862
+--- /dev/null
++++ b/docs/pr-evidence/plugin-friends-control/README.md
+@@ -0,0 +1,25 @@
++# Plugin Friends control evidence
++
++Baseline: `76df5f69` (`main`) plus this change's demo-only `--demo-plugin-interface` flag, which
++`main` lacks. The baseline flag lists the same controls without `friends`, which `main` does not
++have; nothing else differs. Both demo binaries were built with the pinned Rust 1.100.1 and
++`cargo build --locked -p serein --features demo` on Windows 11 (10.0.26200), as native wgpu
++windows at 100% scale (96 dpi) and 1120 × 760. Both captures use
++`--demo --demo-friends --demo-plugin-interface --demo-accent=c084fc`. The plugin layout is
++synthetic: no plugin runs, and no account, network or live session was used.
++
++- `before.png` / `after.png`: 3× nearest-neighbour crops of the tree pane's bottom control row.
++- `before-window.png` / `after-window.png`: the full native captures of the plugin layout.
++- `after-friends-window.png`: the changed build after one click on the Friends control.
++
++Measured on the captures: the only pixels that differ between `before-window.png` and
++`after-window.png` lie in that control row (x 90–228, y 730–749). The Friends icon (x 205–228)
++sits between the headphones and the settings gear, and the microphone and headphones move 38 px
++left. One click replaces the tree and the `getting-started` window with the Friends page at full
++width, keeps the control row at the bottom, and turns the Friends icon from the muted
++(148, 148, 156) of the other controls to (237, 237, 239) while the page is open.
++
++The changed captures are from `856f41be`. A recapture at `d7d58cfa`, which adds the call bar
++above the Friends page, matches them pixel for pixel on the Friends page and differs in the
++plugin layout only by the composer caret's blink phase; the fixture has no active or incoming
++call, so the call bar draws nothing.
+diff --git a/docs/pr-evidence/plugin-friends-control/after-friends-window.png b/docs/pr-evidence/plugin-friends-control/after-friends-window.png
+new file mode 100644
+index 000000000..6aa797df1
+Binary files /dev/null and b/docs/pr-evidence/plugin-friends-control/after-friends-window.png differ
+diff --git a/docs/pr-evidence/plugin-friends-control/after-window.png b/docs/pr-evidence/plugin-friends-control/after-window.png
+new file mode 100644
+index 000000000..ddacfb1c8
+Binary files /dev/null and b/docs/pr-evidence/plugin-friends-control/after-window.png differ
+diff --git a/docs/pr-evidence/plugin-friends-control/after.png b/docs/pr-evidence/plugin-friends-control/after.png
+new file mode 100644
+index 000000000..5b6016a9c
+Binary files /dev/null and b/docs/pr-evidence/plugin-friends-control/after.png differ
+diff --git a/docs/pr-evidence/plugin-friends-control/before-window.png b/docs/pr-evidence/plugin-friends-control/before-window.png
+new file mode 100644
+index 000000000..a4b442165
+Binary files /dev/null and b/docs/pr-evidence/plugin-friends-control/before-window.png differ
+diff --git a/docs/pr-evidence/plugin-friends-control/before.png b/docs/pr-evidence/plugin-friends-control/before.png
+new file mode 100644
+index 000000000..f773dd0d1
+Binary files /dev/null and b/docs/pr-evidence/plugin-friends-control/before.png differ
+diff --git a/extensions/sdk/src/interface_ui.rs b/extensions/sdk/src/interface_ui.rs
+index 4b5f1a2f7..0ad5682c9 100644
+--- a/extensions/sdk/src/interface_ui.rs
++++ b/extensions/sdk/src/interface_ui.rs
+@@ -134,7 +134,8 @@ pub struct InterfaceDockItem {
+ }
+ 
+ /// A native control the plugin places at the right of the bottom control row. The host
+-/// draws and handles each one exactly as its account card does; nothing reaches Wasm.
++/// draws and handles each one itself, the call and settings buttons exactly as its account
++/// card does; nothing reaches Wasm.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+ pub enum InterfaceControl {
+@@ -144,6 +145,9 @@ pub enum InterfaceControl {
+ 	Mute,
+ 	/// Toggle your headphones.
+ 	Deafen,
++	/// Toggle the client's own Friends page in place of the tree and window; a direct
++	/// message opened there shows in the same pane.
++	Friends,
+ 	/// Open the client's settings.
+ 	Settings,
+ }
+@@ -436,6 +440,7 @@ mod tests {
+ 				InterfaceControl::Disconnect,
+ 				InterfaceControl::Mute,
+ 				InterfaceControl::Deafen,
++				InterfaceControl::Friends,
+ 				InterfaceControl::Settings,
+ 			],
+ 			size: Some(InterfaceSize {
+@@ -462,7 +467,7 @@ mod tests {
+ 		);
+ 		assert_eq!(
+ 			json["controls"],
+-			serde_json::json!(["disconnect", "mute", "deafen", "settings"])
++			serde_json::json!(["disconnect", "mute", "deafen", "friends", "settings"])
+ 		);
+ 		let call = serde_json::to_value(InterfaceWindow::Call).unwrap();
+ 		assert_eq!(call, serde_json::json!({"kind": "call"}));

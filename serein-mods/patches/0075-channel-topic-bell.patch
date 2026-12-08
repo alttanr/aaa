@@ -1,0 +1,335 @@
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index 2e8161f2..8af4d720 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -208,6 +208,9 @@ impl UserDto {
+ pub struct ChannelDto {
+ 	#[serde(default)]
+ 	pub icon: Option<String>,
++	/// Serein Mods: the channel topic, kept in `model::channel_topics`.
++	#[serde(default)]
++	pub topic: Option<String>,
+ 	#[serde(default, deserialize_with = "lossy::null_default")]
+ 	pub flags: u64,
+ 	#[serde(default)]
+@@ -300,6 +303,7 @@ impl ChannelDto {
+ 	}
+ 
+ 	pub fn into_model(self) -> Channel {
++		model::channel_topics::record(self.id, self.topic.as_deref());
+ 		let recipients: Vec<_> = self
+ 			.recipients
+ 			.into_iter()
+@@ -361,6 +365,9 @@ fn slowmode(seconds: u32) -> u16 {
+ pub struct ChannelPatchDto {
+ 	#[serde(default)]
+ 	pub icon: Patch<String>,
++	/// Serein Mods: the channel topic, kept in `model::channel_topics`.
++	#[serde(default)]
++	pub topic: Patch<String>,
+ 	#[serde(default)]
+ 	pub last_message_id: Patch<Id>,
+ 	pub id: Id,
+@@ -461,6 +468,11 @@ impl ChannelPatchDto {
+ 	}
+ 
+ 	pub fn into_model(self) -> model::ChannelPatch {
++		match &self.topic {
++			Patch::Value(topic) => model::channel_topics::record(self.id, Some(topic)),
++			Patch::Null => model::channel_topics::record(self.id, None),
++			Patch::Absent => {}
++		}
+ 		model::ChannelPatch {
+ 			icon: match self.icon {
+ 				Patch::Value(hash) if model::valid_avatar_hash(&hash) => Patch::Value(hash),
+diff --git a/crates/discord-protocol/src/ready.rs b/crates/discord-protocol/src/ready.rs
+index 1cfb32f4..e1247191 100644
+--- a/crates/discord-protocol/src/ready.rs
++++ b/crates/discord-protocol/src/ready.rs
+@@ -629,6 +629,7 @@ mod tests {
+ 						name: None,
+ 						kind: 0,
+ 						icon: None,
++						topic: None,
+ 						flags: 1 << 17,
+ 						last_message_id: None,
+ 						parent_id: None,
+diff --git a/crates/model/src/channel_topics.rs b/crates/model/src/channel_topics.rs
+new file mode 100644
+index 00000000..a0fa1127
+--- /dev/null
++++ b/crates/model/src/channel_topics.rs
+@@ -0,0 +1,74 @@
++//! Channel topics shown in the channel header (Serein Mods).
++//!
++//! `Channel` is kept lean, so each channel's topic is held here instead: gateway channel
++//! decoding records it, and the interface reads it while painting the header. Channel IDs are
++//! global, so no guild key is needed. Session-only and bounded.
++use crate::Id;
++use std::{
++	collections::BTreeMap,
++	sync::{Arc, Mutex, PoisonError},
++};
++
++/// Past this many topics the oldest channel IDs are dropped.
++pub const MAX_TOPICS: usize = 32_768;
++/// Discord allows 1024 characters (4096 in forums); longer text is cut.
++pub const MAX_TOPIC_CHARS: usize = 4096;
++
++static TOPICS: Mutex<BTreeMap<Id, Arc<str>>> = Mutex::new(BTreeMap::new());
++
++/// Remembers a channel's topic, or forgets it when the channel has none.
++pub fn record(channel: Id, topic: Option<&str>) {
++	if channel.0 == 0 {
++		return;
++	}
++	let topic = topic
++		.map(str::trim)
++		.filter(|topic| !topic.is_empty())
++		.map(|topic| {
++			let cut: String = topic
++				.chars()
++				.map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
++				.take(MAX_TOPIC_CHARS)
++				.collect();
++			Arc::<str>::from(cut)
++		});
++	let mut topics = TOPICS.lock().unwrap_or_else(PoisonError::into_inner);
++	match topic {
++		Some(topic) => {
++			topics.insert(channel, topic);
++			while topics.len() > MAX_TOPICS {
++				topics.pop_first();
++			}
++		}
++		None => {
++			topics.remove(&channel);
++		}
++	}
++}
++
++/// The channel's topic, if Discord sent one.
++pub fn get(channel: Id) -> Option<Arc<str>> {
++	TOPICS
++		.lock()
++		.unwrap_or_else(PoisonError::into_inner)
++		.get(&channel)
++		.cloned()
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn topics_are_trimmed_cleared_and_bounded() {
++		let channel = Id(9_000_001);
++		record(channel, Some("  Rules\tand news  "));
++		assert_eq!(get(channel).as_deref(), Some("Rules and news"));
++		record(channel, Some("   "));
++		assert_eq!(get(channel), None);
++		record(channel, Some(&"x".repeat(MAX_TOPIC_CHARS + 10)));
++		assert_eq!(get(channel).unwrap().chars().count(), MAX_TOPIC_CHARS);
++		record(channel, None);
++		assert_eq!(get(channel), None);
++	}
++}
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 02703672..9ead3d40 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -30,6 +30,7 @@ pub mod message_options;
+ pub mod permissions;
+ mod reading_preferences;
+ pub mod role_icons;
++pub mod channel_topics;
+ pub mod server_admin;
+ pub mod server_audit_log;
+ pub mod server_integrations;
+diff --git a/crates/ui/src/channel_menu.rs b/crates/ui/src/channel_menu.rs
+index ce146c94..f60d36fd 100644
+--- a/crates/ui/src/channel_menu.rs
++++ b/crates/ui/src/channel_menu.rs
+@@ -119,6 +119,80 @@ impl ChannelMenu {
+ 		self.requested = Some((anchor, Intent::Dialog(Kind::CreateCategory)));
+ 	}
+ 
++	/// Serein Mods: Discord's header bell: mute the channel and choose its notifications.
++	pub fn bell(&mut self, ui: &mut egui::Ui, state: &State, channel: &Channel) {
++		if channel.guild.is_none() || channel.kind == 4 {
++			return;
++		}
++		let muted = state.guild_channel_muted(channel.id) == Some(true);
++		let label = crate::i18n::translate("channel-menu-context-notification-settings");
++		let button = crate::icons::toggle(ui, crate::icons::Icon::Bell, 32.0, muted, &label);
++		let available = (state.demo || state.gateway_connected)
++			&& !state.channel_action_pending()
++			&& state.can_view(channel.id);
++		let mut intent = None;
++		egui::Popup::menu(&button).show(|ui| {
++			ui.set_width(232.0);
++			ui.add_enabled_ui(available, |ui| {
++				if muted && row(ui, "channel-menu-context-unmute-channel", true, false).clicked() {
++					intent = Some(Intent::Write(Action::Mute(Mute::Unmute)));
++				}
++				ui.menu_button(
++					crate::i18n::translate("channel-menu-context-mute-channel"),
++					|ui| {
++						ui.set_width(232.0);
++						for (label, seconds) in [
++							("channel-menu-report-capacity-for-15-minutes", 900),
++							("channel-menu-report-capacity-for-1-hour", 3600),
++							("channel-menu-report-capacity-for-3-hours", 10800),
++							("channel-menu-report-capacity-for-8-hours", 28800),
++							("channel-menu-report-capacity-for-24-hours", 86400),
++						] {
++							if row(ui, label, true, false).clicked() {
++								intent = Some(Intent::Write(Action::Mute(Mute::For(seconds))));
++							}
++						}
++						if row(
++							ui,
++							"channel-menu-context-until-i-turn-it-back-on",
++							true,
++							false,
++						)
++						.clicked()
++						{
++							intent = Some(Intent::Write(Action::Mute(Mute::Forever)));
++						}
++					},
++				);
++				ui.separator();
++				let level = state.channel_notification_level(channel.id);
++				for (value, label) in [
++					(3, "channel-menu-report-capacity-use-server-default"),
++					(0, "channel-menu-report-capacity-all-messages"),
++					(1, "channel-menu-report-capacity-only-mentions"),
++					(2, "channel-menu-report-capacity-nothing"),
++				] {
++					if ui
++						.selectable_label(
++							level == Some(value),
++							crate::i18n::translate_if_key(label),
++						)
++						.clicked()
++					{
++						intent = Some(Intent::Write(Action::Notifications(value)));
++					}
++				}
++			});
++			if intent.is_some() {
++				ui.close();
++			}
++		});
++		if let Some(intent) = intent {
++			self.requested = Some((channel.id, intent));
++			self.generation = state.generation;
++		}
++	}
++
+ 	/// Shows the shared "full" feedback so DM, group and guild pins report capacity alike.
+ 	pub fn report_capacity(&mut self, generation: u64) {
+ 		self.preference_error = true;
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 1acbda9c..e41b4c23 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -2291,7 +2291,11 @@ impl MessagingUi {
+ 				None
+ 			}
+ 			Action::ReturnToVoiceChannel => {
+-				if let Some(call) = state.voice.active.as_ref().map(|call| (call.guild, call.channel))
++				if let Some(call) = state
++					.voice
++					.active
++					.as_ref()
++					.map(|call| (call.guild, call.channel))
+ 					&& self.server_settings.navigate_away(state)
+ 				{
+ 					self.guild = call.0;
+@@ -3719,6 +3723,10 @@ impl MessagingUi {
+ 					}
+ 					self.pins_anchor =
+ 						(self.search.open && self.search.pins()).then_some(pins.rect);
++					// Serein Mods: Discord's notification bell beside Pinned Messages.
++					if let Some(c) = channel.as_ref() {
++						self.channel_menu.bell(ui, state, c);
++					}
+ 					if let Some(c) = channel
+ 						.as_ref()
+ 						.filter(|c| c.guild.is_some() && matches!(c.kind, 0 | 5 | 15 | 16))
+@@ -3747,17 +3755,16 @@ impl MessagingUi {
+ 					});
+ 					let can_reconnect = state.auth == client_core::auth::AuthState::Authenticated
+ 						&& !state.gateway_connected;
+-					let reload = ui
+-						.add_enabled_ui(can_reload || can_reconnect, |ui| {
+-							icons::button(
+-								ui,
+-								icons::Icon::Reload,
+-								32.0,
+-								&language.text("reload-history"),
+-							)
+-						})
+-						.inner;
+-					if reload.clicked() {
++					// Serein Mods: Discord has no Reload button; it shows only to reconnect.
++					if can_reconnect
++						&& icons::button(
++							ui,
++							icons::Icon::Reload,
++							32.0,
++							&language.text("reload-history"),
++						)
++						.clicked()
++					{
+ 						if can_reconnect {
+ 							self.reconnect_requested = true;
+ 						}
+@@ -3866,6 +3873,45 @@ impl MessagingUi {
+ 							}
+ 						}
+ 					});
++					// Serein Mods: Discord shows the channel topic after the name; clicking it
++					// shows all of it.
++					if let Some((topic_channel, topic)) = channel
++						.as_ref()
++						.filter(|c| c.guild.is_some())
++						.and_then(|c| model::channel_topics::get(c.id).map(|t| (c.name.clone(), t)))
++					{
++						let (line, _) =
++							ui.allocate_exact_size(egui::vec2(1.0, 24.0), egui::Sense::hover());
++						ui.painter().rect_filled(line, 0, colors.border);
++						let first_line = topic.lines().next().unwrap_or_default().to_owned();
++						let response = ui
++							.add(
++								egui::Label::new(
++									RichText::new(first_line).size(14.0).color(colors.muted),
++								)
++								.truncate()
++								.sense(egui::Sense::click()),
++							)
++							.on_hover_cursor(egui::CursorIcon::PointingHand);
++						egui::Popup::from_response(&response)
++							.open_memory(response.clicked().then_some(egui::SetOpenCommand::Toggle))
++							.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
++							.width(380.0)
++							.show(|ui| {
++								ui.set_width(380.0);
++								ui.label(
++									design::semibold(ui, format!("#{topic_channel}"), 16.0)
++										.color(colors.text_strong),
++								);
++								ui.add_space(6.0);
++								ui.add(
++									egui::Label::new(
++										RichText::new(&*topic).size(14.0).color(colors.text),
++									)
++									.wrap(),
++								);
++							});
++					}
+ 					if in_call {
+ 						ui.add_space(4.0);
+ 						icons::inline(ui, icons::Icon::InCall, 16.0, colors.positive);

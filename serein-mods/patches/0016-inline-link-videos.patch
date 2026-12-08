@@ -1,0 +1,1499 @@
+diff --git a/apps/desktop/examples/video_controls.rs b/apps/desktop/examples/video_controls.rs
+index 4a398e88..9570ab07 100644
+--- a/apps/desktop/examples/video_controls.rs
++++ b/apps/desktop/examples/video_controls.rs
+@@ -213,6 +213,7 @@ fn main() {
+ 					ui,
+ 					message,
+ 					&message.attachments[0],
++					ui::VideoOrigin::Attachment,
+ 					&mut DownloadUi::default(),
+ 					&mut None,
+ 					false,
+diff --git a/apps/desktop/src/avatars.rs b/apps/desktop/src/avatars.rs
+index 765c2dba..048bdc10 100644
+--- a/apps/desktop/src/avatars.rs
++++ b/apps/desktop/src/avatars.rs
+@@ -1053,6 +1053,14 @@ fn proxy_query(
+ 	url.into()
+ }
+ 
++/// An embed video's proxied file: only Discord's media proxy (`/external/`) or attachment
++/// paths on Discord hosts, never the third-party origin itself.
++pub(crate) fn embed_video_url(source: &str) -> Option<url::Url> {
++	proxy_base(source).filter(|url| {
++		url.path().starts_with("/external/") || url.path().starts_with("/attachments/")
++	})
++}
++
+ fn proxy_base(source: &str) -> Option<url::Url> {
+ 	if source.len() > 2048 || source.bytes().any(|b| b.is_ascii_control() || b == b'\\') {
+ 		return None;
+@@ -3671,6 +3679,18 @@ mod tests {
+ 				"Unsafe or unsupported test URL was accepted"
+ 			);
+ 		}
++		// Embed videos stream only through Discord's proxy, never from the linked origin.
++		assert!(embed_video_url(
++			"https://images-ext-1.discordapp.net/external/abcdefghijklmnopqrstuvwxyz/%3Fm%3DDASHPlaylist.mpd%26v%3D1/https/packaged-media.example/abc/pb/m2-res_1080p.mp4",
++		)
++		.is_some());
++		for source in [
++			"https://packaged-media.example/abc/pb/m2-res_1080p.mp4?m=DASHPlaylist.mpd",
++			"https://cdn.discordapp.com/avatars/1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
++			"https://images-ext-1.discordapp.net.evil.test/external/abcdefghijklmnop/https/a/b.mp4",
++		] {
++			assert!(embed_video_url(source).is_none(), "{source}");
++		}
+ 		// Audio links stream only through Discord's proxy, never from the linked origin.
+ 		assert!(embed_audio_url(
+ 			"https://media.discordapp.net/external/abcdefghijklmnopqrstuvwxyz/https/cdn.example.com/a/mix.mp3",
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index a20f9942..084d45a5 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -7454,6 +7454,7 @@ impl eframe::App for Desktop {
+ 			{
+ 				if player.active.is_none() {
+ 					player.active = Some((message.channel, message.id, attachment.clone()));
++					player.origin = ui::VideoOrigin::Attachment;
+ 					player.state = ui::VideoState::Loading;
+ 					player.seen = true;
+ 					player.command = Some(ui::VideoCommand::Play(attachment));
+diff --git a/apps/desktop/src/video.rs b/apps/desktop/src/video.rs
+index 822db028..0c79c911 100644
+--- a/apps/desktop/src/video.rs
++++ b/apps/desktop/src/video.rs
+@@ -8,7 +8,7 @@ use std::sync::{
+ 	Arc, Mutex,
+ 	atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+ };
+-use ui::{VideoCommand, VideoState, VideoUi};
++use ui::{VideoCommand, VideoOrigin, VideoState, VideoUi};
+ 
+ #[derive(Default)]
+ struct Update {
+@@ -49,13 +49,14 @@ impl Session {
+ struct Request {
+ 	session: Arc<Session>,
+ 	url: Option<url::Url>,
+-	size: usize,
++	/// `None` for embed videos: the first range response reports the length.
++	size: Option<usize>,
+ }
+ /// One idle-stage poster: decode a single first frame, never playback.
+ struct PosterJob {
+ 	id: model::Id,
+ 	url: Option<url::Url>,
+-	size: usize,
++	size: Option<usize>,
+ 	/// Set when the session ends; skips the job and aborts its range reads.
+ 	cancelled: Arc<AtomicBool>,
+ }
+@@ -206,7 +207,9 @@ impl Video {
+ 			VideoCommand::Stop => self.stop(),
+ 			VideoCommand::Play(attachment) => {
+ 				self.stop();
+-				if let Err(error) = self.start(attachment, player.volume, runtime, ctx, demo) {
++				if let Err(error) =
++					self.start(attachment, player.origin, player.volume, runtime, ctx, demo)
++				{
+ 					player.state = VideoState::Failed(error);
+ 				}
+ 			}
+@@ -238,22 +241,23 @@ impl Video {
+ 	fn start(
+ 		&mut self,
+ 		attachment: model::Attachment,
++		origin: VideoOrigin,
+ 		volume: f32,
+ 		runtime: &tokio::runtime::Handle,
+ 		ctx: &eframe::egui::Context,
+ 		demo: bool,
+ 	) -> Result<(), &'static str> {
+-		if !attachment.is_video() || attachment.size == 0 || attachment.size > 100 * 1024 * 1024 {
++		if origin == VideoOrigin::Attachment
++			&& (!attachment.is_video()
++				|| attachment.size == 0
++				|| attachment.size > 100 * 1024 * 1024)
++		{
+ 			return Err("Video preview limit: 100 MiB");
+ 		}
+-		let url = if demo {
+-			None
+-		} else {
+-			Some(
+-				crate::downloads::original_url(&attachment)
+-					.ok_or("Video attachment unavailable")?,
+-			)
+-		};
++		let (url, size) = source_of(&attachment, origin, demo).ok_or(match origin {
++			VideoOrigin::Attachment => "Video attachment unavailable",
++			VideoOrigin::Embed => "Video unavailable",
++		})?;
+ 		if self.requests.is_none() {
+ 			let (sender, mut receiver) = tokio::sync::watch::channel::<Option<Request>>(None);
+ 			let runtime = runtime.clone();
+@@ -289,7 +293,7 @@ impl Video {
+ 		requests.send_replace(Some(Request {
+ 			session: session.clone(),
+ 			url,
+-			size: attachment.size as usize,
++			size,
+ 		}));
+ 		self.session = Some(session);
+ 		Ok(())
+@@ -299,45 +303,35 @@ impl Video {
+ 	/// the ceiling the rest retry while still visible.
+ 	pub fn posters(
+ 		&mut self,
+-		queue: Vec<model::Attachment>,
++		queue: Vec<(model::Attachment, VideoOrigin)>,
+ 		player: &mut VideoUi,
+ 		runtime: &tokio::runtime::Handle,
+ 		ctx: &eframe::egui::Context,
+ 		demo: bool,
+ 	) {
+-		for attachment in queue {
++		for (attachment, origin) in queue {
+ 			if self.poster_pending.contains(&attachment.id)
+ 				|| self.poster_pending.len() >= POSTER_JOBS_MAX
+ 			{
+ 				continue;
+ 			}
+-			self.poster(attachment, player, runtime, ctx, demo);
++			self.poster(attachment, origin, player, runtime, ctx, demo);
+ 		}
+ 	}
+ 	/// Queues one idle-stage poster; failures surface through `poll`, never playback state.
+ 	fn poster(
+ 		&mut self,
+ 		attachment: model::Attachment,
++		origin: VideoOrigin,
+ 		player: &mut VideoUi,
+ 		runtime: &tokio::runtime::Handle,
+ 		ctx: &eframe::egui::Context,
+ 		demo: bool,
+ 	) {
+ 		let id = attachment.id;
+-		if attachment.size == 0 || attachment.size > 100 * 1024 * 1024 {
++		let Some((url, size)) = source_of(&attachment, origin, demo) else {
+ 			player.poster_failed(id);
+ 			return;
+-		}
+-		let url = if demo {
+-			None
+-		} else {
+-			match crate::downloads::original_url(&attachment) {
+-				Some(url) => Some(url),
+-				None => {
+-					player.poster_failed(id);
+-					return;
+-				}
+-			}
+ 		};
+ 		if self.poster_jobs.is_none() {
+ 			let (sender, receiver) = std::sync::mpsc::channel::<PosterJob>();
+@@ -390,7 +384,7 @@ impl Video {
+ 			jobs.send(PosterJob {
+ 				id,
+ 				url,
+-				size: attachment.size as usize,
++				size,
+ 				cancelled: self.poster_cancelled.clone(),
+ 			})
+ 			.is_ok()
+@@ -402,6 +396,36 @@ impl Video {
+ 	}
+ }
+ 
++/// The admitted URL and known byte size of a playable video; the demo plays its fixture.
++/// Attachments stream their signed CDN original; embeds stream Discord's proxied copy and
++/// learn the size on load.
++fn source_of(
++	attachment: &model::Attachment,
++	origin: VideoOrigin,
++	demo: bool,
++) -> Option<(Option<url::Url>, Option<usize>)> {
++	let size = match origin {
++		VideoOrigin::Attachment => {
++			let size = attachment.size as usize;
++			if size == 0 || size > 100 * 1024 * 1024 {
++				return None;
++			}
++			Some(size)
++		}
++		VideoOrigin::Embed => None,
++	};
++	if demo {
++		return Some((None, size));
++	}
++	let url = match origin {
++		VideoOrigin::Attachment => crate::downloads::original_url(attachment)?,
++		VideoOrigin::Embed => {
++			crate::avatars::embed_video_url(attachment.media.proxy_url.as_deref()?)?
++		}
++	};
++	Some((Some(url), size))
++}
++
+ /// Opens the attachment and returns its first decoded video frame, downscaled for
+ /// a light poster; bounded reads only.
+ fn decode_poster(job: &PosterJob, runtime: &tokio::runtime::Handle) -> Option<(u32, u32, Vec<u8>)> {
+diff --git a/apps/desktop/src/video/source.rs b/apps/desktop/src/video/source.rs
+index c8ea4f5d..82301ca2 100644
+--- a/apps/desktop/src/video/source.rs
++++ b/apps/desktop/src/video/source.rs
+@@ -1,4 +1,4 @@
+-//! Decoder-driven attachment ranges. No file cache or eager whole-video download.
++//! Decoder-driven video ranges. No file cache or eager whole-video download.
+ use std::{
+ 	collections::VecDeque,
+ 	io::{self, Read, Seek, SeekFrom},
+@@ -15,15 +15,18 @@ const CHUNK: usize = 256 * 1024;
+ const CACHE_CHUNKS: usize = 8;
+ const INVALID: &str = "Video download failed or changed; reload the conversation";
+ const UNSUPPORTED: &str = "Video server does not support buffering; download to play externally";
++const TOO_LARGE: &str = "Video preview limit: 100 MiB";
+ 
++/// `expected` is the attachment's byte size; `None` (embed videos) learns it from the
++/// first range response, which stays cached as the first chunk.
+ pub(super) fn source(
+ 	url: Option<url::Url>,
+-	expected: usize,
++	expected: Option<usize>,
+ 	cancelled: Arc<AtomicBool>,
+ 	runtime: Handle,
+ ) -> Result<Box<dyn platform::video::ReadSeek>, &'static str> {
+-	if expected == 0 || expected > MAX_BYTES {
+-		return Err("Video preview limit: 100 MiB");
++	if expected.is_some_and(|expected| expected == 0 || expected > MAX_BYTES) {
++		return Err(TOO_LARGE);
+ 	}
+ 	let (input, len) = if let Some(url) = url {
+ 		// The caller has validated the service URL; never let URL userinfo add credentials.
+@@ -56,16 +59,26 @@ pub(super) fn source(
+ 			if bytes.is_empty() || bytes.len() > MAX_BYTES {
+ 				return Err(INVALID);
+ 			}
+-			(Input::Demo(bytes), bytes.len())
++			(Input::Demo(bytes), Some(bytes.len()))
+ 		}
+ 	};
+-	Ok(Box::new(Source {
++	let mut source = Source {
+ 		input,
+ 		cancelled,
+-		len,
++		len: len.unwrap_or(0),
+ 		position: 0,
+ 		cache: VecDeque::new(),
+-	}))
++	};
++	if len.is_none() {
++		let (bytes, len) = source.fetch(0, None).map_err(|error| match error.kind() {
++			io::ErrorKind::Unsupported => UNSUPPORTED,
++			io::ErrorKind::FileTooLarge => TOO_LARGE,
++			_ => INVALID,
++		})?;
++		source.len = len;
++		source.cache.push_back((0, bytes));
++	}
++	Ok(Box::new(source))
+ }
+ 
+ /// The demo attachment: the bundled fixture, or the local file named by
+@@ -113,6 +126,35 @@ struct Source {
+ fn invalid() -> io::Error {
+ 	io::Error::new(io::ErrorKind::InvalidData, INVALID)
+ }
++/// Parses `bytes {first}-{last}/{total}` answering the chunk requested at `start`. A known
++/// `len` must match the total; an unknown one is learned within [`MAX_BYTES`]. Returns the
++/// chunk's byte count and the total.
++fn content_range(value: &str, start: usize, len: Option<usize>) -> io::Result<(usize, usize)> {
++	let number = |text: &str| {
++		(!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
++			.then(|| text.parse::<usize>().ok())
++			.flatten()
++	};
++	let (range, total) = value
++		.strip_prefix("bytes ")
++		.and_then(|rest| rest.split_once('/'))
++		.ok_or_else(invalid)?;
++	let (first, last) = range.split_once('-').ok_or_else(invalid)?;
++	let (Some(first), Some(last), Some(total)) = (number(first), number(last), number(total))
++	else {
++		return Err(invalid());
++	};
++	if len.is_some_and(|len| len != total) {
++		return Err(invalid());
++	}
++	if total > MAX_BYTES {
++		return Err(io::Error::new(io::ErrorKind::FileTooLarge, TOO_LARGE));
++	}
++	if first != start || start >= total || last != start + CHUNK.min(total - start) - 1 {
++		return Err(invalid());
++	}
++	Ok((last - start + 1, total))
++}
+ impl Source {
+ 	fn check_cancelled(&self) -> io::Result<()> {
+ 		if self.cancelled.load(Ordering::Acquire) {
+@@ -131,6 +173,15 @@ impl Source {
+ 		if self.cache.len() == CACHE_CHUNKS {
+ 			self.cache.pop_front();
+ 		}
++		let start = self.position / CHUNK * CHUNK;
++		let (bytes, _) = self.fetch(start, Some(self.len))?;
++		self.check_cancelled()?;
++		self.cache.push_back((start, bytes));
++		Ok(())
++	}
++	/// Transfers the chunk at `start`; `len` is the known total, or `None` to learn it.
++	/// Returns the chunk and the total.
++	fn fetch(&self, start: usize, len: Option<usize>) -> io::Result<(Vec<u8>, usize)> {
+ 		let (client, url, runtime) = match &self.input {
+ 			Input::Http {
+ 				client,
+@@ -140,10 +191,8 @@ impl Source {
+ 			#[cfg(feature = "demo")]
+ 			Input::Demo(_) => return Err(invalid()),
+ 		};
+-		let start = self.position / CHUNK * CHUNK;
+-		let count = CHUNK.min(self.len - start);
+-		let end = start + count - 1;
+-		let bytes = runtime.block_on(async {
++		let end = start + len.map_or(CHUNK, |len| CHUNK.min(len - start)) - 1;
++		runtime.block_on(async {
+ 			let cancelled = async {
+ 				while !self.cancelled.load(Ordering::Acquire) {
+ 					tokio::time::sleep(Duration::from_millis(20)).await;
+@@ -159,22 +208,32 @@ impl Source {
+ 				.send()
+ 				.await
+ 				.map_err(|_| invalid())?;
+-				if response.status() == wreq::StatusCode::PARTIAL_CONTENT {
+-					let range = format!("bytes {start}-{end}/{}", self.len);
+-					if response
++				let (count, total) = if response.status() == wreq::StatusCode::PARTIAL_CONTENT {
++					let range = response
+ 						.headers()
+ 						.get(wreq::header::CONTENT_RANGE)
+ 						.and_then(|value| value.to_str().ok())
+-						!= Some(range.as_str())
+-					{
+-						return Err(invalid());
++						.ok_or_else(invalid)?;
++					content_range(range, start, len)?
++				} else {
++					// Without range support only a file within one chunk plays: it arrives whole.
++					let total = len.or_else(|| {
++						response
++							.content_length()
++							.and_then(|len| usize::try_from(len).ok())
++					});
++					match total {
++						Some(total)
++							if response.status() == wreq::StatusCode::OK
++								&& start == 0
++								&& total > 0
++								&& total <= CHUNK =>
++						{
++							(total, total)
++						}
++						_ => return Err(io::Error::new(io::ErrorKind::Unsupported, UNSUPPORTED)),
+ 					}
+-				} else if !(response.status() == wreq::StatusCode::OK
+-					&& start == 0
+-					&& count == self.len)
+-				{
+-					return Err(io::Error::new(io::ErrorKind::Unsupported, UNSUPPORTED));
+-				}
++				};
+ 				if response
+ 					.headers()
+ 					.get(wreq::header::CONTENT_ENCODING)
+@@ -200,16 +259,13 @@ impl Source {
+ 				if bytes.len() != count {
+ 					return Err(invalid());
+ 				}
+-				Ok(bytes)
++				Ok((bytes, total))
+ 			};
+ 			tokio::select! { biased;
+ 				_ = cancelled => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "Cancelled")),
+ 				result = transfer => result,
+ 			}
+-		})?;
+-		self.check_cancelled()?;
+-		self.cache.push_back((start, bytes));
+-		Ok(())
++		})
+ 	}
+ }
+ impl Read for Source {
+@@ -312,7 +368,7 @@ mod tests {
+ 			.unwrap();
+ 		let mut input = source(
+ 			Some(url),
+-			expected,
++			Some(expected),
+ 			Arc::new(AtomicBool::new(false)),
+ 			runtime.handle().clone(),
+ 		)
+@@ -379,7 +435,8 @@ mod tests {
+ 			.enable_all()
+ 			.build()
+ 			.unwrap();
+-		let mut input = source(Some(url), CHUNK, cancelled, runtime.handle().clone()).unwrap();
++		let mut input =
++			source(Some(url), Some(CHUNK), cancelled, runtime.handle().clone()).unwrap();
+ 		assert_eq!(
+ 			input.read(&mut [0]).unwrap_err().kind(),
+ 			io::ErrorKind::ConnectionAborted
+@@ -439,7 +496,7 @@ mod tests {
+ 		let cancelled = Arc::new(AtomicBool::new(false));
+ 		let mut input = source(
+ 			Some(url.clone()),
+-			expected,
++			Some(expected),
+ 			cancelled.clone(),
+ 			runtime.handle().clone(),
+ 		)
+@@ -488,11 +545,103 @@ mod tests {
+ 		assert!(
+ 			source(
+ 				Some(url),
+-				MAX_BYTES + 1,
++				Some(MAX_BYTES + 1),
+ 				cancelled,
+ 				runtime.handle().clone()
+ 			)
+ 			.is_err()
+ 		);
+ 	}
++
++	#[test]
++	fn unknown_length_is_learned_from_the_first_range_and_bounded() {
++		let total = CHUNK * 2 + 7;
++		let serve = |totals: Vec<usize>| {
++			let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++			let url = url::Url::parse(&format!(
++				"http://{}/embed.mp4",
++				listener.local_addr().unwrap()
++			))
++			.unwrap();
++			let server = std::thread::spawn(move || {
++				let mut starts = Vec::new();
++				for reported in totals {
++					let (mut socket, _) = listener.accept().unwrap();
++					socket
++						.set_read_timeout(Some(Duration::from_secs(2)))
++						.unwrap();
++					let mut header = Vec::new();
++					while !header.ends_with(b"\r\n\r\n") {
++						assert!(header.len() < 8192);
++						let mut byte = [0];
++						socket.read_exact(&mut byte).unwrap();
++						header.push(byte[0]);
++					}
++					let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
++					let range = header
++						.lines()
++						.find_map(|line| line.strip_prefix("range: bytes="))
++						.unwrap();
++					let (start, end) = range.split_once('-').unwrap();
++					let start = start.parse::<usize>().unwrap();
++					// The probe asks for one whole chunk; the server clips it to the file.
++					let end = end.parse::<usize>().unwrap().min(reported - 1);
++					let count = end - start + 1;
++					starts.push(start);
++					write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{reported}\r\nContent-Length: {count}\r\nConnection: close\r\n\r\n").unwrap();
++					let _ = socket.write_all(&vec![(start / CHUNK) as u8 + 1; count]);
++				}
++				starts
++			});
++			(url, server)
++		};
++		let runtime = tokio::runtime::Builder::new_multi_thread()
++			.worker_threads(1)
++			.enable_all()
++			.build()
++			.unwrap();
++		let open = |url| {
++			source(
++				Some(url),
++				None,
++				Arc::new(AtomicBool::new(false)),
++				runtime.handle().clone(),
++			)
++		};
++		let (url, server) = serve(vec![total, total]);
++		let mut input = open(url).unwrap();
++		// The probed first chunk is kept: reading it costs no second request.
++		let mut bytes = [0; 16];
++		input.read_exact(&mut bytes).unwrap();
++		assert_eq!(bytes, [1; 16]);
++		assert_eq!(input.seek(SeekFrom::End(0)).unwrap(), total as u64);
++		input.seek(SeekFrom::End(-7)).unwrap();
++		let mut tail = [0; 7];
++		input.read_exact(&mut tail).unwrap();
++		assert_eq!(tail, [3; 7]);
++		assert_eq!(input.read(&mut tail).unwrap(), 0);
++		assert_eq!(server.join().unwrap(), [0, CHUNK * 2]);
++		// A reported size past the preview limit is refused before any playback read.
++		let (url, server) = serve(vec![MAX_BYTES + 1]);
++		assert_eq!(open(url).err(), Some(TOO_LARGE));
++		server.join().unwrap();
++		// A later range reporting another total means the file changed.
++		let (url, server) = serve(vec![total, total + 1]);
++		let mut input = open(url).unwrap();
++		input.seek(SeekFrom::Start(CHUNK as u64)).unwrap();
++		assert_eq!(
++			input.read(&mut bytes).unwrap_err().kind(),
++			io::ErrorKind::InvalidData
++		);
++		server.join().unwrap();
++		for malformed in [
++			"bytes 0-9/",
++			"bytes 1-10/20",
++			"bytes 0-8/20",
++			"bytes 0-+9/10",
++			"items 0-9/10",
++		] {
++			assert!(content_range(malformed, 0, None).is_err(), "{malformed}");
++		}
++	}
+ }
+diff --git a/crates/test-support/src/lib.rs b/crates/test-support/src/lib.rs
+index 84c50138..5024dcd1 100644
+--- a/crates/test-support/src/lib.rs
++++ b/crates/test-support/src/lib.rs
+@@ -1583,7 +1583,8 @@ pub fn code_demo_state() -> State {
+ 	state
+ }
+ 
+-/// Offline video attachment. Desktop substitutes its generated MOV fixture only in --demo.
++/// Offline video attachment and video link embed. Desktop substitutes its generated MOV
++/// fixture for both only in --demo.
+ pub fn video_demo_state() -> State {
+ 	let mut state = chat_demo_state();
+ 	state.timeline.clear();
+@@ -1608,6 +1609,29 @@ pub fn video_demo_state() -> State {
+ 		},
+ 	}];
+ 	state.timeline.insert(message, false, false).unwrap();
++	let mut message = self::message(602, Id(20));
++	message.content = "https://video.example/synthetic/clip".into();
++	message.attachments.clear();
++	message.embeds = vec![Embed {
++		kind: "video".into(),
++		title: Some("Synthetic link with a video".into()),
++		url: Some("https://video.example/synthetic/clip".into()),
++		provider: Some(EmbedAuthor {
++			name: "Video Example (synthetic)".into(),
++			..Default::default()
++		}),
++		video: Some(EmbedMedia {
++			url: Some("https://media.video.example/synthetic/clip.mp4".into()),
++			proxy_url: Some(
++				"https://images-ext-1.discordapp.net/external/synthetic-video-proxy-hash/https/media.video.example/synthetic/clip.mp4".into(),
++			),
++			width: 320,
++			height: 180,
++			..Default::default()
++		}),
++		..Default::default()
++	}];
++	state.timeline.insert(message, false, false).unwrap();
+ 	state.revision += 1;
+ 	state
+ }
+diff --git a/crates/ui/src/attachments.rs b/crates/ui/src/attachments.rs
+index 2406023f..92d0037f 100644
+--- a/crates/ui/src/attachments.rs
++++ b/crates/ui/src/attachments.rs
+@@ -599,7 +599,15 @@ pub(crate) fn show_subset(
+ 			for attachment in group {
+ 				ui.push_id(("attachment", attachment.id), |ui| {
+ 					if attachment.is_video() {
+-						let response = video.show(ui, message, attachment, download, opening, demo);
++						let response = video.show(
++							ui,
++							message,
++							attachment,
++							crate::video::VideoOrigin::Attachment,
++							download,
++							opening,
++							demo,
++						);
+ 						surface.keep(&response);
+ 						media_context_menu(&response, attachment, download, opening, demo);
+ 					} else if attachment.is_audio() {
+diff --git a/crates/ui/src/embeds.rs b/crates/ui/src/embeds.rs
+index e73b95b9..a223b0fc 100644
+--- a/crates/ui/src/embeds.rs
++++ b/crates/ui/src/embeds.rs
+@@ -172,7 +172,7 @@ fn inline_image(embed: &Embed) -> Option<&model::EmbedMedia> {
+ 
+ /// A link that resolves to a hosted clip arrives as a video embed without a poster
+ /// image. Discord draws the clip itself there, so the card shows its frames instead of
+-/// an empty page; playback still opens in the browser through the card's video line.
++/// an empty page; without a proxied file to play, playback opens in the browser.
+ fn clip_media(embed: &Embed) -> Option<&model::EmbedMedia> {
+ 	let clip = embed.video.as_ref()?;
+ 	(embed.image.is_none()
+@@ -192,6 +192,68 @@ fn proxied_name(proxy: &str) -> &str {
+ 		.map_or(name, |end| &name[..end])
+ }
+ 
++/// Poll results render as a dedicated card next to their system row, never as an embed card.
++fn is_poll_result(embed: &Embed) -> bool {
++	embed.kind == "poll_result"
++}
++
++/// A link embed's video file as inline-player media, streamed through Discord's media
++/// proxy. GIF videos keep their looping preview, and hosted players (YouTube and the
++/// like) have no proxied video file, so they keep the browser link. The proxied path must
++/// name a container the native decoders open.
++/// The id is derived from the proxied URL, stable across frames and distinct per video.
++/// Poll results, and cards that draw an inline picture or an audio player, show no stage, so
++/// those embeds have no video attachment here either. The player's "Open original…" takes
++/// over the card's browser link, so its URL is the linked page, or else the video's own.
++pub(crate) fn video_attachment(embed: &Embed) -> Option<model::Attachment> {
++	if is_poll_result(embed)
++		|| inline_image(embed).is_some()
++		|| soundcloud_track(embed)
++			.or_else(|| audio_link(embed))
++			.is_some()
++	{
++		return None;
++	}
++	let video = embed.video.as_ref()?;
++	let proxy = video.proxy_url.as_deref().filter(|proxy| {
++		proxied_name(proxy)
++			.rsplit_once('.')
++			.is_some_and(|(_, extension)| {
++				["mp4", "mov", "m4v", "webm", "mkv"]
++					.iter()
++					.any(|kind| extension.eq_ignore_ascii_case(kind))
++			})
++	})?;
++	let mut hasher = DefaultHasher::new();
++	proxy.hash(&mut hasher);
++	let filename = video
++		.url
++		.as_deref()
++		.unwrap_or(proxy)
++		.split(['?', '#'])
++		.next()
++		.and_then(|path| path.rsplit('/').next())
++		.filter(|name| !name.is_empty())
++		.map_or_else(
++			|| "video".to_owned(),
++			|name| name.chars().take(128).collect(),
++		);
++	Some(model::Attachment {
++		id: model::Id(hasher.finish()),
++		filename,
++		description: None,
++		content_type: None,
++		size: 0,
++		media: model::EmbedMedia {
++			url: embed.url.clone().or_else(|| video.url.clone()),
++			..video.clone()
++		},
++		spoiler: false,
++		duration_ms: None,
++		waveform: Vec::new(),
++	})
++}
++
+ /// An audio file named by a link. Discord sends a direct link to an audio file as an `audio`
+ /// embed whose `audio.proxy_url` is a Discord media-proxy file; Serein plays that file itself.
+ /// The id is derived from the proxied address, stable across frames and distinct per file.
+@@ -806,6 +868,7 @@ fn audio_embed_player(
+ 	});
+ }
+ 
++/// `video` plays link-embed videos in the card; without it they keep the browser link.
+ #[allow(clippy::too_many_arguments)]
+ pub fn show(
+ 	ui: &mut egui::Ui,
+@@ -815,6 +878,7 @@ pub fn show(
+ 	opening: &mut Option<String>,
+ 	download: &mut DownloadUi,
+ 	audio: &mut crate::audio::AudioUi,
++	mut video: Option<&mut crate::video::VideoUi>,
+ 	profile: &mut crate::profiles::ProfileSession,
+ 	state: &client_core::State,
+ 	card_surface: crate::design::MessageCardSurface,
+@@ -834,8 +898,7 @@ pub fn show(
+ 		let count = gallery_len(&message.embeds[index..]);
+ 		let group = &message.embeds[index..index + count];
+ 		let embed = &group[0];
+-		// Poll results render as a dedicated card next to their system row.
+-		if embed.kind == "poll_result" {
++		if is_poll_result(embed) {
+ 			index += count;
+ 			continue;
+ 		}
+@@ -946,12 +1009,18 @@ pub fn show(
+ 						.auto_shrink([false, true])
+ 						.show(ui, |ui| {
+ 							let part = 1 + index as u16 * 64;
+-							let large = large_thumbnail(embed).filter(|_| count == 1);
++							let playable =
++								video_attachment(embed).filter(|_| count == 1 && video.is_some());
++							let large =
++								large_thumbnail(embed).filter(|_| count == 1 && playable.is_none());
+ 							// A played card's artwork is its player's face, whatever its size.
+ 							let artwork =
+ 								large.or_else(|| track.as_ref().and(embed.thumbnail.as_ref()));
+ 							let thumbnail = embed.thumbnail.as_ref().filter(|_| {
+-								track.is_none() && large.is_none() && ui.available_width() >= 300.0
++								playable.is_none()
++									&& track.is_none()
++									&& large.is_none()
++									&& ui.available_width() >= 300.0
+ 							});
+ 							let body_width = (ui.available_width()
+ 								- if thumbnail.is_some() { 96.0 } else { 0.0 })
+@@ -1104,6 +1173,18 @@ pub fn show(
+ 									ui, message, embed, clip, artwork, images, audio, download,
+ 									opening, demo,
+ 								);
++							} else if let (Some(attachment), Some(video)) =
++								(&playable, video.as_deref_mut())
++							{
++								video.show(
++									ui,
++									message,
++									attachment,
++									crate::video::VideoOrigin::Embed,
++									download,
++									opening,
++									demo,
++								);
+ 							} else if let Some(image) = embed.image.as_ref().or(large) {
+ 								image_preview(
+ 									ui,
+@@ -1120,7 +1201,8 @@ pub fn show(
+ 							} else if let Some(clip) = clip_media(embed) {
+ 								clip_preview(ui, clip, images, demo);
+ 							}
+-							if track.is_none()
++							if playable.is_none()
++								&& track.is_none()
+ 								&& thumbnail.is_none()
+ 								&& large.is_none()
+ 								&& let Some(image) = &embed.thumbnail
+@@ -1135,7 +1217,8 @@ pub fn show(
+ 									demo,
+ 								);
+ 							}
+-							if track.is_none()
++							if playable.is_none()
++								&& track.is_none()
+ 								&& (embed.video.is_some()
+ 									|| matches!(embed.kind.as_str(), "video" | "gifv"))
+ 							{
+@@ -1264,6 +1347,7 @@ pub fn estimated_height(embeds: &[Embed]) -> f32 {
+ 	while index < embeds.len() {
+ 		let count = gallery_len(&embeds[index..]);
+ 		let e = &embeds[index];
++		let video = video_attachment(e).filter(|_| count == 1);
+ 		let track = soundcloud_track(e)
+ 			.or_else(|| audio_link(e))
+ 			.filter(|_| count == 1);
+@@ -1271,6 +1355,8 @@ pub fn estimated_height(embeds: &[Embed]) -> f32 {
+ 			gallery_rect(count, count - 1, 456.0).bottom()
+ 		} else if track.is_some() {
+ 			crate::avatars::media::MEDIA_MAX_HEIGHT + TRACK_PLAYER_HEIGHT
++		} else if let Some(video) = &video {
++			crate::video::estimated_height(video, 456.0)
+ 		} else if e.image.is_some() || large_thumbnail(e).is_some() || clip_media(e).is_some() {
+ 			200.0
+ 		} else {
+@@ -1330,7 +1416,8 @@ pub fn estimated_height(embeds: &[Embed]) -> f32 {
+ 				0.0
+ 			};
+ 			let text = 24.0 + lines * 20.0 + gap + 6.0;
+-			let thumb = if e.thumbnail.is_some() && large_thumbnail(e).is_none() {
++			let thumb = if e.thumbnail.is_some() && large_thumbnail(e).is_none() && video.is_none()
++			{
+ 				114.0
+ 			} else {
+ 				0.0
+@@ -1399,6 +1486,7 @@ mod tests {
+ 					&mut None,
+ 					&mut DownloadUi::default(),
+ 					&mut crate::audio::AudioUi::default(),
++					None,
+ 					&mut crate::profiles::ProfileSession::default(),
+ 					&state,
+ 					crate::design::MessageCardSurface::Conversation,
+@@ -1420,9 +1508,10 @@ mod tests {
+ 		output.drop_without_applying_deltas();
+ 	}
+ 
+-	/// A link that resolves to a hosted clip carries no poster; the card paints the clip.
++	/// A link that resolves to a hosted clip carries no poster. Discord's proxied file plays
++	/// in the card; without one the card paints the clip's frames.
+ 	#[test]
+-	fn a_video_card_without_a_poster_shows_its_clip() {
++	fn a_video_card_without_a_poster_plays_or_shows_its_clip() {
+ 		let mut embed = Embed {
+ 			kind: "video".into(),
+ 			url: Some("https://example.org/reels/synthetic/".into()),
+@@ -1440,34 +1529,101 @@ mod tests {
+ 		};
+ 		let clip = clip_media(&embed).expect("the clip is the card's media");
+ 		assert_eq!((clip.width, clip.height), (640, 1136));
+-		// The card asks the media worker for the clip through Discord's proxy.
+-		let mut message = test_support::message(1, model::Id(2));
+-		message.content = embed.url.clone().unwrap();
+-		message.embeds = vec![embed.clone()];
+-		let mut images = Avatars::default();
+-		egui::Context::default()
+-			.run_ui(egui::RawInput::default(), |ui| {
+-				show(
+-					ui,
+-					&message,
+-					&mut FormatCache::default(),
+-					&mut images,
+-					&mut None,
+-					&mut DownloadUi::default(),
+-					&mut crate::audio::AudioUi::default(),
+-					&mut crate::profiles::ProfileSession::default(),
+-					&client_core::State::default(),
+-					crate::design::MessageCardSurface::Conversation,
+-					false,
+-				);
+-			})
+-			.drop_without_applying_deltas();
+-		let proxied = clip.proxy_url.as_deref().unwrap();
++		let render = |embed: &Embed| {
++			let mut message = test_support::message(1, model::Id(2));
++			message.content = embed.url.clone().unwrap();
++			message.embeds = vec![embed.clone()];
++			let mut images = Avatars::default();
++			let mut video = crate::video::VideoUi::default();
++			egui::Context::default()
++				.run_ui(egui::RawInput::default(), |ui| {
++					show(
++						ui,
++						&message,
++						&mut FormatCache::default(),
++						&mut images,
++						&mut None,
++						&mut DownloadUi::default(),
++						&mut crate::audio::AudioUi::default(),
++						Some(&mut video),
++						&mut crate::profiles::ProfileSession::default(),
++						&client_core::State::default(),
++						crate::design::MessageCardSurface::Conversation,
++						false,
++					);
++				})
++				.drop_without_applying_deltas();
++			(
++				images.take_requests(),
++				std::mem::take(&mut video.poster_queue),
++			)
++		};
++		// The proxied file is the card's player: one idle poster request, no image fetch.
++		let player = video_attachment(&embed).expect("a proxied file plays inline");
++		assert_eq!((player.media.width, player.media.height), (640, 1136));
++		assert_eq!(player.filename, "clip.mp4");
++		let (requests, posters) = render(&embed);
++		assert_eq!(posters, [(player, crate::video::VideoOrigin::Embed)]);
++		assert!(!requests.iter().any(|request| request.ends_with("clip.mp4")));
++		// The player's "Open original…" replaces the card's browser link, so a clip without its
++		// own URL still opens the linked page.
++		let mut bare = embed.clone();
++		bare.video.as_mut().unwrap().url = None;
++		assert_eq!(video_attachment(&bare).unwrap().media.url, embed.url);
++		// A GIF video keeps its looping preview.
++		embed.kind = "gifv".into();
++		assert!(video_attachment(&embed).is_none());
++		embed.kind = "video".into();
++		// A poll result is its own card, and an inline picture or an audio player takes the
++		// card, so none of their clips is a player.
++		let poll = Embed {
++			kind: "poll_result".into(),
++			..embed.clone()
++		};
++		assert!(video_attachment(&poll).is_none());
++		let picture = Embed {
++			kind: "image".into(),
++			thumbnail: Some(model::EmbedMedia::default()),
++			..embed.clone()
++		};
++		assert!(video_attachment(&picture).is_none());
++		let track = Embed {
++			audio: Some(model::EmbedMedia {
++				proxy_url: Some(
++					"https://media.discordapp.net/external/synthetic/https/example.org/track.mp3"
++						.into(),
++				),
++				..Default::default()
++			}),
++			..embed.clone()
++		};
++		assert!(video_attachment(&track).is_none());
++		// A proxied hosted player page is not a file the decoders open; WebM is.
++		let proxied = |path: &str| {
++			let mut embed = embed.clone();
++			embed.video.as_mut().unwrap().proxy_url = Some(format!(
++				"https://images-ext-1.discordapp.net/external/synthetic/https/{path}"
++			));
++			video_attachment(&embed).is_some()
++		};
++		assert!(!proxied("www.youtube.com/embed/synthetic"));
++		assert!(proxied("example.org/clip.WebM?tag=1"));
++		// The source query encoded in its own segment or after the name, as Reddit links carry.
++		assert!(proxied(
++			"%3Fm%3DDASHPlaylist.mpd%26v%3D1/https/packaged-media.example/abc/pb/m2-res_1080p.mp4"
++		));
++		assert!(proxied(
++			"packaged-media.example/abc/pb/m2-res_1080p.mp4%3Fm%3DDASHPlaylist.mpd%26v%3D1"
++		));
++		// Without a proxied file the card asks the media worker for the clip's frames.
++		embed.video.as_mut().unwrap().proxy_url = None;
++		assert!(video_attachment(&embed).is_none());
++		let (requests, posters) = render(&embed);
++		assert!(posters.is_empty());
+ 		assert!(
+-			images
+-				.take_requests()
++			requests
+ 				.iter()
+-				.any(|request| request.starts_with("media:") && request.ends_with(proxied))
++				.any(|request| request.starts_with("media:") && request.ends_with("clip.mp4"))
+ 		);
+ 		// A card with a picture keeps its poster or bot thumbnail instead.
+ 		embed.thumbnail = Some(model::EmbedMedia {
+@@ -1540,6 +1696,7 @@ mod tests {
+ 					&mut None,
+ 					&mut DownloadUi::default(),
+ 					&mut crate::audio::AudioUi::default(),
++					None,
+ 					&mut crate::profiles::ProfileSession::default(),
+ 					&client_core::State::default(),
+ 					crate::design::MessageCardSurface::Conversation,
+@@ -1759,6 +1916,7 @@ mod tests {
+ 								&mut opening,
+ 								&mut DownloadUi::default(),
+ 								&mut crate::audio::AudioUi::default(),
++								None,
+ 								&mut crate::profiles::ProfileSession::default(),
+ 								&client_core::State::default(),
+ 								crate::design::MessageCardSurface::Conversation,
+@@ -1852,6 +2010,7 @@ mod tests {
+ 									&mut opening,
+ 									&mut download,
+ 									&mut crate::audio::AudioUi::default(),
++									None,
+ 									&mut profile,
+ 									&client_core::State::default(),
+ 									crate::design::MessageCardSurface::Conversation,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index ffe8c4e9..9728b7ab 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -10,7 +10,7 @@ mod mods;
+ mod role_names;
+ pub use audio::{AudioCommand, AudioOrigin, AudioState, AudioUi};
+ mod video;
+-pub use video::{VideoCommand, VideoState, VideoUi};
++pub use video::{VideoCommand, VideoOrigin, VideoState, VideoUi};
+ mod attachments;
+ pub mod external_upload;
+ pub use attachments::DownloadUi;
+diff --git a/crates/ui/src/search.rs b/crates/ui/src/search.rs
+index 3ff68b25..3e357079 100644
+--- a/crates/ui/src/search.rs
++++ b/crates/ui/src/search.rs
+@@ -1935,6 +1935,8 @@ impl SearchUi {
+ 												&mut self.opening,
+ 												media.download,
+ 												media.audio,
++												// Link-embed videos keep their browser link in results.
++												None,
+ 												profile,
+ 												state,
+ 												crate::design::MessageCardSurface::Opaque,
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 28d6a4be..e671b846 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -2649,6 +2649,7 @@ impl TimelineView {
+ 			// Runs before the timeline lays out, so the tweak is read directly.
+ 			let hide_blocked =
+ 				crate::interface_tweaks::on(ctx, extensions::InterfaceTweak::HiddenBlockedMessages);
++			let origin = self.video.origin;
+ 			let current = self
+ 				.video
+ 				.active
+@@ -2669,20 +2670,8 @@ impl TimelineView {
+ 								&& !(hide_blocked
+ 									&& state.user_blocked(message.author.id) == Some(true))
+ 								&& message.channel == *channel
+-								&& message.attachments.contains(attachment)
+-								&& (self.component_viewing
+-									== Some((
+-										message.id,
+-										egui::Id::unique((
+-											&message.components,
+-											&message.attachments,
+-										))
+-										.value(),
+-									))
+-									|| !crate::embeds::attachment_spoiler(attachment)
+-									|| self.revealed.get(id).is_some_and(|reveal| {
+-										reveal.media && reveal.matches(message)
+-									}))
++								&& crate::video::holds(message, attachment, origin)
++								&& self.fullscreen_consent(message, attachment, origin)
+ 						})
+ 						.map(|message| (message, attachment.clone()))
+ 				});
+@@ -2703,6 +2692,32 @@ impl TimelineView {
+ 		false
+ 	}
+ 
++	/// Whether the card still shows the fullscreen stage's media: revealed, or not a spoiler. An
++	/// embed's file name comes from its link, not a Discord spoiler, so an embed stage follows its
++	/// card's spoiler-marked text and the file-name rule stays with attachments.
++	fn fullscreen_consent(
++		&self,
++		message: &Message,
++		attachment: &model::Attachment,
++		origin: crate::video::VideoOrigin,
++	) -> bool {
++		self.revealed
++			.get(&message.id)
++			.is_some_and(|reveal| reveal.media && reveal.matches(message))
++			|| match origin {
++				crate::video::VideoOrigin::Embed => !crate::embeds::has_embed_spoilers(message),
++				crate::video::VideoOrigin::Attachment => {
++					!crate::embeds::attachment_spoiler(attachment)
++						|| self.component_viewing
++							== Some((
++								message.id,
++								egui::Id::unique((&message.components, &message.attachments))
++									.value(),
++							))
++				}
++			}
++	}
++
+ 	/// Fixture-only: open the media viewer on one attachment.
+ 	#[cfg(any(test, feature = "demo"))]
+ 	pub(super) fn preview_image_viewer(&mut self, message: Id, attachment: Id) {
+@@ -4723,6 +4738,7 @@ impl TimelineView {
+ 													&mut self.opening,
+ 													&mut self.download,
+ 													&mut self.audio,
++													Some(&mut self.video),
+ 													profile,
+ 													state,
+ 													crate::design::MessageCardSurface::Conversation,
+@@ -11657,6 +11673,7 @@ mod tests {
+ 					&mut None,
+ 					&mut crate::attachments::DownloadUi::default(),
+ 					&mut crate::audio::AudioUi::default(),
++					None,
+ 					&mut profile,
+ 					&State {
+ 						demo: true,
+diff --git a/crates/ui/src/video.rs b/crates/ui/src/video.rs
+index 6060c13d..7505a561 100644
+--- a/crates/ui/src/video.rs
++++ b/crates/ui/src/video.rs
+@@ -36,7 +36,17 @@ pub enum VideoState {
+ 	Ended,
+ 	Failed(&'static str),
+ }
++/// Where the played video comes from; the desktop admits its URL accordingly.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum VideoOrigin {
++	/// A message attachment on Discord's CDN, of known byte size.
++	Attachment,
++	/// A link embed's video file through Discord's media proxy; its byte size is learned
++	/// from the first range response.
++	Embed,
++}
+ pub enum VideoCommand {
++	/// Plays [`VideoUi::active`] from [`VideoUi::origin`].
+ 	Play(Attachment),
+ 	Pause(bool),
+ 	Seek(f64),
+@@ -45,6 +55,8 @@ pub enum VideoCommand {
+ }
+ pub struct VideoUi {
+ 	pub active: Option<(Id, Id, Attachment)>,
++	/// Origin of [`Self::active`]; the desktop admits a played URL by it.
++	pub origin: VideoOrigin,
+ 	pub state: VideoState,
+ 	pub position: f64,
+ 	pub duration: f64,
+@@ -73,7 +85,7 @@ pub struct VideoUi {
+ 	/// Idle attachments awaiting one decoded poster. Drained by the desktop each
+ 	/// frame through its own queue so poster work never consumes the single
+ 	/// playback command slot (and a later click cannot strand a request).
+-	pub poster_queue: Vec<Attachment>,
++	pub poster_queue: Vec<(Attachment, VideoOrigin)>,
+ 	/// Keyboard focus rested on an overlay control last frame, so keep the overlay visible.
+ 	controls_focused: bool,
+ 	/// The seek bar and timestamp were drawn this pass. While they are hidden a playing
+@@ -90,6 +102,7 @@ impl Default for VideoUi {
+ 	fn default() -> Self {
+ 		Self {
+ 			active: None,
++			origin: VideoOrigin::Attachment,
+ 			state: VideoState::Idle,
+ 			position: 0.0,
+ 			duration: 0.0,
+@@ -167,11 +180,21 @@ impl VideoUi {
+ 			.show(ctx, |ui| {
+ 				ui.set_min_size(screen.size());
+ 				ui.set_max_size(screen.size());
+-				let response =
+-					self.show_player(ui, message, attachment, true, download, opening, demo);
+-				crate::attachments::media_context_menu(
+-					&response, attachment, download, opening, demo,
++				let response = self.show_player(
++					ui,
++					message,
++					attachment,
++					self.origin,
++					true,
++					download,
++					opening,
++					demo,
+ 				);
++				if self.origin == VideoOrigin::Attachment {
++					crate::attachments::media_context_menu(
++						&response, attachment, download, opening, demo,
++					);
++				}
+ 			});
+ 		// The shared link confirmation is drawn before the timeline. Leave the video
+ 		// overlay when opening an original so that confirmation remains visible.
+@@ -236,7 +259,13 @@ impl VideoUi {
+ 		self.texture = Some(texture);
+ 		true
+ 	}
+-	fn toggle(&mut self, message: &Message, attachment: &Attachment, state: VideoState) {
++	fn toggle(
++		&mut self,
++		message: &Message,
++		attachment: &Attachment,
++		origin: VideoOrigin,
++		state: VideoState,
++	) {
+ 		self.command = Some(match state {
+ 			VideoState::Loading => {
+ 				self.stop();
+@@ -246,6 +275,7 @@ impl VideoUi {
+ 			VideoState::Paused => VideoCommand::Pause(false),
+ 			_ => {
+ 				self.active = Some((message.channel, message.id, attachment.clone()));
++				self.origin = origin;
+ 				self.texture = None;
+ 				self.managed = None;
+ 				self.frame = None;
+@@ -335,16 +365,20 @@ impl VideoUi {
+ 		}
+ 		self.poster_seen.insert(id);
+ 	}
++	#[allow(clippy::too_many_arguments)]
+ 	pub fn show(
+ 		&mut self,
+ 		ui: &mut egui::Ui,
+ 		message: &Message,
+ 		attachment: &Attachment,
++		origin: VideoOrigin,
+ 		download: &mut crate::DownloadUi,
+ 		opening: &mut Option<String>,
+ 		demo: bool,
+ 	) -> egui::Response {
+-		self.show_player(ui, message, attachment, false, download, opening, demo)
++		self.show_player(
++			ui, message, attachment, origin, false, download, opening, demo,
++		)
+ 	}
+ 	#[allow(clippy::too_many_arguments)]
+ 	fn show_player(
+@@ -352,15 +386,17 @@ impl VideoUi {
+ 		ui: &mut egui::Ui,
+ 		message: &Message,
+ 		attachment: &Attachment,
++		origin: VideoOrigin,
+ 		fullscreen: bool,
+ 		download: &mut crate::DownloadUi,
+ 		opening: &mut Option<String>,
+ 		demo: bool,
+ 	) -> egui::Response {
+ 		let colors = crate::design::palette(ui);
+-		let active = self.active.as_ref().is_some_and(|(channel, id, file)| {
+-			*channel == message.channel && *id == message.id && file == attachment
+-		});
++		let active = self.origin == origin
++			&& self.active.as_ref().is_some_and(|(channel, id, file)| {
++				*channel == message.channel && *id == message.id && file == attachment
++			});
+ 		let state = if active { self.state } else { VideoState::Idle };
+ 		let width = ui.available_width().clamp(1.0, MAX_WIDTH);
+ 		let size = if fullscreen {
+@@ -398,16 +434,17 @@ impl VideoUi {
+ 				}
+ 			} else if state == VideoState::Idle
+ 				&& !self.poster_seen.contains(&attachment.id)
+-				&& attachment.size > 0
+-				&& attachment.size <= 100 * 1024 * 1024
++				// Embed videos learn their size from the first range response.
++				&& (origin == VideoOrigin::Embed
++					|| (attachment.size > 0 && attachment.size <= 100 * 1024 * 1024))
+ 				&& ui.is_rect_visible(stage)
+ 				&& !self
+ 					.poster_queue
+ 					.iter()
+-					.any(|queued| queued.id == attachment.id)
++					.any(|(queued, _)| queued.id == attachment.id)
+ 			{
+ 				// Queued, not commanded: playback clicks keep the command slot.
+-				self.poster_queue.push(attachment.clone());
++				self.poster_queue.push((attachment.clone(), origin));
+ 			}
+ 		}
+ 		if let Some(texture) = self.texture.filter(|_| active) {
+@@ -554,7 +591,7 @@ impl VideoUi {
+ 			painter.galley(badge.min + egui::vec2(6.0, 3.0), galley, white);
+ 		}
+ 		if action.clicked() {
+-			self.toggle(message, attachment, state);
++			self.toggle(message, attachment, origin, state);
+ 		}
+ 		response = action | response;
+ 		let mut controls_focused = false;
+@@ -657,7 +694,7 @@ impl VideoUi {
+ 			);
+ 			controls_focused |= play.has_focus();
+ 			if play.clicked() {
+-				self.toggle(message, attachment, state);
++				self.toggle(message, attachment, origin, state);
+ 			}
+ 			response |= play;
+ 			let muted = self.volume <= 0.0;
+@@ -799,25 +836,28 @@ impl VideoUi {
+ 				.layout(egui::Layout::right_to_left(egui::Align::Min)),
+ 			|ui| {
+ 				ui.spacing_mut().item_spacing.x = 6.0;
+-				let idle = !demo && !download.busy();
+-				if ui
+-					.add_enabled_ui(idle, |ui| {
+-						crate::attachments::glass_button(
+-							ui,
+-							crate::icons::Icon::Download,
+-							28.0,
+-							"Download",
+-						)
+-					})
+-					.inner
+-					.on_disabled_hover_text(crate::i18n::translate_if_key(if demo {
+-						"video-show-player-downloads-are-disabled-for-synthetic-attachments"
+-					} else {
+-						"video-show-player-a-download-is-already-active"
+-					}))
+-					.clicked()
+-				{
+-					download.request = Some(attachment.clone());
++				// Embed videos have no attachment to save; "Open original…" covers them.
++				if origin == VideoOrigin::Attachment {
++					let idle = !demo && !download.busy();
++					if ui
++						.add_enabled_ui(idle, |ui| {
++							crate::attachments::glass_button(
++								ui,
++								crate::icons::Icon::Download,
++								28.0,
++								"Download",
++							)
++						})
++						.inner
++						.on_disabled_hover_text(crate::i18n::translate_if_key(if demo {
++							"video-show-player-downloads-are-disabled-for-synthetic-attachments"
++						} else {
++							"video-show-player-a-download-is-already-active"
++						}))
++						.clicked()
++					{
++						download.request = Some(attachment.clone());
++					}
+ 				}
+ 				if let Some(url) = attachment
+ 					.media
+@@ -844,7 +884,9 @@ impl VideoUi {
+ 				egui::StrokeKind::Inside,
+ 			);
+ 		}
++		// Recomputed: a click this pass may have started this stage.
+ 		if ui.is_rect_visible(stage)
++			&& self.origin == origin
+ 			&& self.active.as_ref().is_some_and(|(channel, id, file)| {
+ 				*channel == message.channel && *id == message.id && file == attachment
+ 			}) {
+@@ -858,6 +900,21 @@ impl Drop for VideoUi {
+ 		self.exit_fullscreen();
+ 	}
+ }
++/// Whether `message`'s card draws the stage for `attachment` from `origin`, spoiler consent
++/// aside: one of its attachments, or the clip of one of its shown link embeds.
++pub(crate) fn holds(message: &Message, attachment: &Attachment, origin: VideoOrigin) -> bool {
++	match origin {
++		VideoOrigin::Attachment => message.attachments.contains(attachment),
++		VideoOrigin::Embed => {
++			!message.embeds_suppressed
++				&& message
++					.embeds
++					.iter()
++					.filter_map(crate::embeds::video_attachment)
++					.any(|video| video == *attachment)
++		}
++	}
++}
+ fn stage_size(attachment: &Attachment, width: f32) -> egui::Vec2 {
+ 	let width = width.clamp(1.0, MAX_WIDTH);
+ 	let (native_width, native_height) = if attachment.media.width > 0 && attachment.media.height > 0
+@@ -1283,6 +1340,7 @@ mod tests {
+ 						ui,
+ 						&message,
+ 						&attachment,
++						VideoOrigin::Attachment,
+ 						&mut crate::attachments::DownloadUi::default(),
+ 						&mut None,
+ 						false,
+@@ -1295,7 +1353,10 @@ mod tests {
+ 		// One queued poster request, still idle: playback never starts on its own,
+ 		// and the playback command slot stays free for clicks.
+ 		assert_eq!(video.poster_queue.len(), 1);
+-		assert_eq!(video.poster_queue[0], attachment);
++		assert_eq!(
++			video.poster_queue[0],
++			(attachment.clone(), VideoOrigin::Attachment)
++		);
+ 		assert!(video.command.is_none() && video.active.is_none());
+ 		// Draining (as the desktop does each frame) retries while unresolved;
+ 		// the desktop pending set absorbs the duplicates.
+@@ -1327,4 +1388,108 @@ mod tests {
+ 		assert!(!video.poster_seen.contains(&Id(3)));
+ 		assert!(video.poster_bytes <= POSTER_BUDGET);
+ 	}
++
++	/// Fullscreen keeps a stage only with its card's spoiler consent. An embed's file name comes
++	/// from its link, so an embed clip named like a spoiler keeps its stage, but stops once the
++	/// card's text gains spoiler marks without a reveal; a spoiler-named attachment still waits
++	/// for the reveal.
++	#[test]
++	fn fullscreen_keeps_the_spoiler_consent_of_its_card() {
++		let embed = model::Embed {
++			kind: "video".into(),
++			video: Some(model::EmbedMedia {
++				url: Some("https://example.org/SPOILER_clip.mp4".into()),
++				proxy_url: Some(
++					"https://images-ext-1.discordapp.net/external/synthetic/https/example.org/SPOILER_clip.mp4".into(),
++				),
++				..Default::default()
++			}),
++			..Default::default()
++		};
++		let clip = Attachment {
++			id: Id(3),
++			filename: "SPOILER_clip.MOV".into(),
++			description: None,
++			content_type: Some("application/octet-stream".into()),
++			size: 128,
++			media: model::EmbedMedia::default(),
++			spoiler: false,
++			duration_ms: None,
++			waveform: Vec::new(),
++		};
++		let mut message = test_support::message(1, Id(2));
++		message.attachments = vec![clip.clone()];
++		message.embeds = vec![embed.clone()];
++		let stage = crate::embeds::video_attachment(&embed).unwrap();
++		assert!(crate::embeds::attachment_spoiler(&stage));
++		assert!(crate::embeds::attachment_spoiler(&clip));
++		let mut state = client_core::State {
++			selected: Some(message.channel),
++			..Default::default()
++		};
++		state.user = Some(message.author.clone());
++		state
++			.timeline
++			.insert(message.clone(), false, false)
++			.unwrap();
++		let ctx = egui::Context::default();
++		crate::design::apply(&ctx);
++		let mut view = crate::timeline::TimelineView::default();
++		let pass = |view: &mut crate::timeline::TimelineView, state: &mut client_core::State| {
++			ctx.run_ui(
++				egui::RawInput {
++					screen_rect: Some(egui::Rect::from_min_size(
++						egui::Pos2::ZERO,
++						egui::vec2(900.0, 600.0),
++					)),
++					..Default::default()
++				},
++				|ui| {
++					view.show_with_scroll(
++						ui,
++						state,
++						&mut None,
++						&mut None,
++						(
++							&mut crate::avatars::Avatars::default(),
++							&mut crate::profiles::ProfileSession::default(),
++						),
++						None,
++						&mut crate::scroll::Session::default(),
++					);
++				},
++			)
++			.drop_without_applying_deltas();
++		};
++		let (channel, id) = (message.channel, message.id);
++		let start = |view: &mut crate::timeline::TimelineView,
++		             attachment: &Attachment,
++		             origin: VideoOrigin| {
++			view.video.active = Some((channel, id, attachment.clone()));
++			view.video.origin = origin;
++			view.video.fullscreen = Some((ctx.clone(), false, egui::Id::unique("synthetic")));
++		};
++		// The channel is already open; the pass that adopts a channel resets the view.
++		pass(&mut view, &mut state);
++		start(&mut view, &stage, VideoOrigin::Embed);
++		pass(&mut view, &mut state);
++		assert!(
++			view.video.is_fullscreen(),
++			"an embed clip stays on its card's consent"
++		);
++		start(&mut view, &clip, VideoOrigin::Attachment);
++		pass(&mut view, &mut state);
++		assert!(
++			!view.video.is_fullscreen(),
++			"a spoiler-named attachment waits for the reveal"
++		);
++		message.embeds[0].title = Some("||Synthetic|| clip".into());
++		state.timeline.insert(message, false, false).unwrap();
++		start(&mut view, &stage, VideoOrigin::Embed);
++		pass(&mut view, &mut state);
++		assert!(
++			!view.video.is_fullscreen(),
++			"spoiler-marked card text waits for the reveal"
++		);
++	}
+ }

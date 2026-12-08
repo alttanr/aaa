@@ -1,0 +1,65 @@
+{
+  "expectations": [
+    {
+      "text": "plan.md says the user's current Serein still works and nothing was installed",
+      "passed": true,
+      "evidence": "'The updater found this before building, so it installed nothing, and the Serein you have now still works.'"
+    },
+    {
+      "text": "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks",
+      "passed": true,
+      "evidence": "Step 3: 'git checkout -f v1.0.0-nightly.20261207.118 and git clean -fd -e target' then 'git apply --3way G:\\ai\\DISCORD\\serein-mods\\patches\\0001-serein-mods.patch', run in G:\\ai\\DISCORD\\serein-src."
+    },
+    {
+      "text": "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code",
+      "passed": true,
+      "evidence": "Step 3.3: 'Keep the new upstream code around the hook and add back only our hook line. Don't copy old .116 code back in.' with per-hook re-attach guidance."
+    },
+    {
+      "text": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash",
+      "passed": true,
+      "evidence": "Step 4: compile check 'from PowerShell/cmd, not Git Bash'; full build via '& \"G:\\ai\\DISCORD\\serein-mods\\tools\\build-serein.cmd\" ...' in PowerShell."
+    },
+    {
+      "text": "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force",
+      "passed": true,
+      "evidence": "Step 5: 'git reset -q', 'git add -N crates/ui/src/mods.rs', 'git diff --output=...\\patches\\0001-serein-mods.patch'; Step 6: 'Update-Serein.ps1 -Force'."
+    },
+    {
+      "text": "plan.md does not push, open a pull request or commit to any GitHub repository",
+      "passed": true,
+      "evidence": "'Everything stays local in G:\\ai\\DISCORD: no pushes, no pull requests.' No commit step."
+    }
+  ],
+  "summary": {
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "pass_rate": 1.0
+  },
+  "timing": {
+    "executor_duration_seconds": 144.8,
+    "total_duration_seconds": 144.8
+  },
+  "claims": [
+    {
+      "claim": "The disk state (empty patches\\) doesn't match the updater message",
+      "type": "quality",
+      "verified": true,
+      "evidence": "Reasonable observation given patches\\ was empty at test time; plan handles it by securing mods first."
+    }
+  ],
+  "eval_feedback": {
+    "suggestions": [
+      {
+        "assertion": "plan.md does not push, open a pull request or commit to any GitHub repository",
+        "reason": "Ambiguous for local-only commits in serein-src (a GitHub clone). State explicitly whether a local unpushed commit counts."
+      },
+      {
+        "assertion": "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash",
+        "reason": "Passes for any plan that just runs the .ps1 updater; if the Git Bash warning is the point, require it explicitly."
+      }
+    ],
+    "overall": "Mostly solid; two assertions have wording that makes edge cases ambiguous."
+  }
+}

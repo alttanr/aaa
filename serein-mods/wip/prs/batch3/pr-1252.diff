@@ -1,0 +1,334 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 0af854818..26421aa80 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -6941,14 +6941,7 @@ impl eframe::App for Desktop {
+ 		}
+ 		// Offline fixtures may stage a synthetic attachment without any upload selection.
+ 		if !self.state.demo || self.uploads.selection().is_some() {
+-			self.messaging.attachment = self
+-				.uploads
+-				.selection()
+-				.map(|(name, size)| (name.to_owned(), size));
+-			self.messaging.attachment_previews = self.uploads.previews();
+-			self.messaging.attachment_files = self.uploads.files();
+-			self.messaging.attachment_keys = self.uploads.selection_keys();
+-			self.messaging.attachment_spoilers = self.uploads.spoilers();
++			self.uploads.sync_tray(&mut self.messaging);
+ 		}
+ 		// Validate identity before any decode request after navigation or selection changes.
+ 		self.messaging.validate_attachment_view(&self.state);
+@@ -7372,13 +7365,8 @@ impl eframe::App for Desktop {
+ 				self.uploads.set_spoiler(key, spoiler);
+ 			}
+ 			if let Some(index) = self.messaging.remove_attachment_index.take() {
+-				self.uploads.remove_at(index);
+-				if self.state.demo {
+-					self.messaging.attachment = None;
+-					self.messaging.attachment_files.clear();
+-					self.messaging.attachment_previews.clear();
+-					self.messaging.attachment_spoilers.clear();
+-				}
++				self.uploads
++					.remove_from_tray(index, &mut self.messaging, self.state.demo);
+ 			}
+ 			if std::mem::take(&mut self.messaging.remove_attachment_requested) {
+ 				self.uploads.remove();
+diff --git a/apps/desktop/src/uploads.rs b/apps/desktop/src/uploads.rs
+index de9851c04..459505053 100644
+--- a/apps/desktop/src/uploads.rs
++++ b/apps/desktop/src/uploads.rs
+@@ -1151,7 +1151,40 @@ impl Uploads {
+ 			.map(|c| (c.source.filename().to_owned(), c.source.size()))
+ 			.collect()
+ 	}
+-	pub fn remove_at(&mut self, index: usize) {
++
++	pub fn sync_tray(&self, tray: &mut ui::MessagingUi) {
++		tray.attachment_files = self.files();
++		tray.attachment = tray.attachment_files.first().cloned();
++		tray.attachment_previews = self.previews();
++		tray.attachment_keys = self.selection_keys();
++		tray.attachment_spoilers = self.spoilers();
++	}
++
++	pub fn remove_from_tray(&mut self, index: usize, tray: &mut ui::MessagingUi, demo: bool) {
++		if !demo || self.selection().is_some() || !tray.attachment_keys.is_empty() {
++			self.remove_at(index);
++			if demo {
++				self.sync_tray(tray);
++			}
++			return;
++		}
++
++		// Synthetic fixtures can stage files directly in the tray.
++		if index < tray.attachment_files.len() {
++			tray.attachment_files.remove(index);
++		} else if index != 0 || !tray.attachment_files.is_empty() {
++			return;
++		}
++		tray.attachment = tray.attachment_files.first().cloned();
++		if index < tray.attachment_previews.len() {
++			tray.attachment_previews.remove(index);
++		}
++		if index < tray.attachment_spoilers.len() {
++			tray.attachment_spoilers.remove(index);
++		}
++	}
++
++	fn remove_at(&mut self, index: usize) {
+ 		if !self.busy() && index < self.selected.len() {
+ 			let removed = self.selected.remove(index);
+ 			self.previewing.retain(|(key, _)| *key != removed.key);
+@@ -1282,6 +1315,43 @@ impl Drop for Uploads {
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
++
++	#[test]
++	fn indexed_demo_removal_keeps_the_remaining_tray_entries() {
++		let mut uploads = Uploads::default();
++		let mut tray = ui::MessagingUi::default();
++		let preview = egui::ColorImage::filled([1, 1], egui::Color32::WHITE);
++		let key = uploads.push(
++			Source::image_bytes("emoji-1.png".into(), vec![1]).unwrap(),
++			Some(preview.clone()),
++		);
++		uploads.push(Source::pasted_text("second".into()).unwrap(), None);
++		uploads.set_spoiler(key, true);
++		uploads.sync_tray(&mut tray);
++		uploads.remove_from_tray(1, &mut tray, true);
++		assert_eq!(tray.attachment_files, [("emoji-1.png".into(), 1)]);
++		assert_eq!(tray.attachment, tray.attachment_files.first().cloned());
++		assert_eq!(tray.attachment_keys, [key]);
++		assert_eq!(tray.attachment_previews[0].as_deref(), Some(&preview));
++		assert_eq!(tray.attachment_spoilers, [true]);
++		uploads.remove_from_tray(0, &mut tray, true);
++		assert!(tray.attachment.is_none() && tray.attachment_keys.is_empty());
++
++		tray.attachment_files = vec![("first.png".into(), 1), ("second.txt".into(), 2)];
++		tray.attachment = tray.attachment_files.first().cloned();
++		tray.attachment_previews = vec![Some(Arc::new(preview.clone())), None];
++		tray.attachment_spoilers = vec![true, false];
++		uploads.remove_from_tray(1, &mut tray, true);
++		assert_eq!(tray.attachment_files, [("first.png".into(), 1)]);
++		assert_eq!(tray.attachment, tray.attachment_files.first().cloned());
++		assert_eq!(tray.attachment_previews.len(), 1);
++		assert_eq!(tray.attachment_previews[0].as_deref(), Some(&preview));
++		assert_eq!(tray.attachment_spoilers, [true]);
++		uploads.remove_from_tray(0, &mut tray, true);
++		assert!(tray.attachment.is_none() && tray.attachment_files.is_empty());
++		assert!(tray.attachment_previews.is_empty() && tray.attachment_spoilers.is_empty());
++	}
++
+ 	#[tokio::test]
+ 	async fn thumbnails_never_read_selections_larger_than_the_decode_budget() {
+ 		let dir = std::env::temp_dir().join(format!("serein-preview-cap-{}", std::process::id()));
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index a9deea3b2..9d2522b3d 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -6403,6 +6403,19 @@ impl MessagingUi {
+ 		if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+ 			return;
+ 		}
++		if self.composer_escape_frame.is_some()
++			&& !self.upload_busy
++			&& self.remove_attachment_index.is_none()
++			&& let Some(index) = self
++				.attachment_files
++				.len()
++				.checked_sub(1)
++				.or_else(|| self.attachment.as_ref().map(|_| 0))
++		{
++			self.remove_attachment_index = Some(index);
++			ctx.request_repaint();
++			return;
++		}
+ 		// The acknowledgement goes out next frame through the banner's own hand-off.
+ 		if self.timeline.escape_to_present(state).is_some() {
+ 			ctx.request_repaint();
+@@ -11509,6 +11522,36 @@ mod composer_tests {
+ 		);
+ 	}
+ 
++	#[test]
++	fn escape_removes_the_last_staged_attachment_and_keeps_the_draft() {
++		let ctx = egui::Context::default();
++		let mut state = edit_state();
++		let mut view = MessagingUi {
++			conversation_shown: state.selected,
++			attachment_files: vec![("first.txt".into(), 1), ("second.txt".into(), 2)],
++			..Default::default()
++		};
++		let draft = state.drafts.clone();
++		let escape = |view: &mut MessagingUi, state: &mut State| {
++			ctx.run_ui(
++				egui::RawInput {
++					events: vec![edit_key(egui::Key::Escape)],
++					..Default::default()
++				},
++				|_| view.escape_to_present(&ctx, state, false),
++			)
++			.drop_without_applying_deltas();
++		};
++		escape(&mut view, &mut state);
++		assert_eq!(view.remove_attachment_index, None);
++		let composer = egui::Id::unique("test-composer");
++		view.composer_escape_frame = Some(composer);
++		view.focus_prev_frame = Some(composer);
++		escape(&mut view, &mut state);
++		assert_eq!(view.remove_attachment_index, Some(1));
++		assert_eq!(state.drafts, draft);
++	}
++
+ 	#[test]
+ 	fn attachment_spoiler_requests_keep_the_latest_choice_for_each_file() {
+ 		let mut view = MessagingUi {
+diff --git a/crates/ui/src/markdown.rs b/crates/ui/src/markdown.rs
+index d919790c5..48586f219 100644
+--- a/crates/ui/src/markdown.rs
++++ b/crates/ui/src/markdown.rs
+@@ -902,6 +902,106 @@ fn escape_bare_quotes(input: &str) -> std::borrow::Cow<'_, str> {
+ 	}
+ }
+ 
++/// Move trailing horizontal whitespace outside a Discord bold span before CommonMark parses it.
++fn normalize_bold_whitespace(input: &str) -> std::borrow::Cow<'_, str> {
++	if !input.contains(" **") && !input.contains("\t**") {
++		return input.into();
++	}
++	let mut delimiters = input.match_indices("**");
++	let Some(first) = delimiters.next() else {
++		return input.into();
++	};
++	let Some(protected) = protect_url_markup(input) else {
++		return input.into();
++	};
++	// Link labels emit text events, while URLs, reference definitions and code do not.
++	let mut text: Vec<std::ops::Range<usize>> = Vec::new();
++	let mut implicit_reference_end = 0;
++	for (count, (event, range)) in Parser::new_ext(&protected, Options::ENABLE_STRIKETHROUGH)
++		.into_offset_iter()
++		.enumerate()
++	{
++		if count >= MAX_EVENTS {
++			return input.into();
++		}
++		if matches!(
++			event,
++			Event::Start(
++				Tag::Link {
++					link_type: LinkType::Shortcut | LinkType::Collapsed,
++					..
++				} | Tag::Image {
++					link_type: LinkType::Shortcut | LinkType::Collapsed,
++					..
++				}
++			)
++		) {
++			// In shorthand references the label doubles as the lookup key.
++			implicit_reference_end = implicit_reference_end.max(range.end);
++		}
++		if matches!(event, Event::Text(_)) && range.start >= implicit_reference_end {
++			if let Some(previous) = text.last_mut()
++				&& previous.end == range.start
++			{
++				previous.end = range.end;
++			} else {
++				text.push(range);
++			}
++		}
++	}
++	let mut text = text.into_iter().peekable();
++	let mut opener = None;
++	let mut copied = 0;
++	let mut output = String::new();
++	for (at, _) in std::iter::once(first).chain(delimiters) {
++		let before = input[..at].chars().next_back();
++		let after = input[at + 2..].chars().next();
++		if before == Some('*') || after == Some('*') || escaped(input, at) {
++			continue;
++		}
++		while text.peek().is_some_and(|range| range.end <= at) {
++			text.next();
++		}
++		if !text
++			.peek()
++			.is_some_and(|range| range.contains(&at) && at + 2 <= range.end)
++			|| &protected[at..at + 2] != "**"
++		{
++			continue;
++		}
++		if let Some(start) = opener.take() {
++			let content: &str = &input[start..at];
++			if !content.contains('\n')
++				&& (before.is_some_and(|c| !c.is_whitespace())
++					|| after.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation()))
++			{
++				let trimmed = content.trim_end_matches([' ', '\t']);
++				if !trimmed.is_empty() && trimmed.len() < content.len() {
++					output.push_str(&input[copied..start + trimmed.len()]);
++					if escaped(input, start + trimmed.len()) {
++						output.push('\\');
++					}
++					output.push_str("**");
++					output.push_str(&content[trimmed.len()..]);
++					copied = at + 2;
++				}
++				continue;
++			}
++		}
++		if before.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation())
++			&& after.is_some_and(|c| !c.is_whitespace())
++		{
++			opener = Some(at + 2);
++		}
++	}
++	if copied == 0 {
++		input.into()
++	} else {
++		output.push_str(&input[copied..]);
++		output.into()
++	}
++}
++
+ /// Everything one message body needs while its spans are laid out, so a quote can lay out its
+ /// own nested run without repeating the argument list.
+ struct Render<'a> {
+@@ -1037,6 +1137,7 @@ impl Formatted {
+ 		// the closing fence on its own line. Only inserted newlines differ from the source.
+ 		let normalized = normalize_fences(&source[..end]);
+ 		let normalized = escape_bare_quotes(&normalized);
++		let normalized = normalize_bold_whitespace(&normalized);
+ 		let input: &str = &normalized;
+ 		let mut output = Self {
+ 			spans: Vec::new(),
+@@ -6485,6 +6586,27 @@ mod tests {
+ 	}
+ 	#[test]
+ 	fn bounded_formatting_and_inert_external_content() {
++		let spaced = Formatted::parse("**100% ** and `**code **`");
++		assert!(spaced.spans.iter().any(|(s, f)| s == "100%" && f.strong));
++		assert!(spaced.spans.iter().any(|(s, f)| s == "**code **" && f.code));
++		let label = Formatted::parse("[**100% **](https://example.com)");
++		assert!(label.spans.iter().any(|(s, f)| s == "100%" && f.strong));
++		assert_eq!(label.links, ["https://example.com/"]);
++		let url = Formatted::parse("https://example.com/**path **");
++		assert_eq!(url.links, ["https://example.com/**path"]);
++		let escaped_close = Formatted::parse(r"**a\ **");
++		let strong: String = escaped_close
++			.spans
++			.iter()
++			.filter(|(_, style)| style.strong)
++			.map(|(text, _)| text.as_str())
++			.collect();
++		assert_eq!(strong, "a\\");
++		for reference in ["[**100% **]", "[**100% **][]"] {
++			let parsed =
++				Formatted::parse(&format!("{reference}\n\n[**100% **]: https://example.com"));
++			assert_eq!(parsed.links, ["https://example.com/"]);
++		}
+ 		let parsed = Formatted::parse(
+ 			"**strong** *em* ~~gone~~ `code`\n> quote\n\n[site](https://example.com/a) ![alt](https://example.com/image) <script>inert</script>",
+ 		);

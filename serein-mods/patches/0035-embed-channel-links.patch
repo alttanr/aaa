@@ -1,0 +1,289 @@
+diff --git a/crates/ui/src/avatars.rs b/crates/ui/src/avatars.rs
+index 41916daf..066b8f9b 100644
+--- a/crates/ui/src/avatars.rs
++++ b/crates/ui/src/avatars.rs
+@@ -2651,6 +2651,7 @@ mod tests {
+ 					crate::markdown::Formatted::parse(text).show_with_images(
+ 						ui,
+ 						&mut None,
++						&mut None,
+ 						&[],
+ 						None,
+ 						&mut crate::profiles::ProfileSession::default(),
+diff --git a/crates/ui/src/embeds.rs b/crates/ui/src/embeds.rs
+index a223b0fc..c4992a21 100644
+--- a/crates/ui/src/embeds.rs
++++ b/crates/ui/src/embeds.rs
+@@ -113,6 +113,7 @@ fn text(
+ 	part: (u16, &str),
+ 	cache: &mut FormatCache,
+ 	opening: &mut Option<String>,
++	channel: &mut Option<model::Id>,
+ 	profile: &mut crate::profiles::ProfileSession,
+ 	card_surface: crate::design::MessageCardSurface,
+ 	media: (
+@@ -128,6 +129,7 @@ fn text(
+ 	formatted.show_with_images(
+ 		ui,
+ 		opening,
++		channel,
+ 		&message.mentions,
+ 		Some(source),
+ 		profile,
+@@ -876,6 +878,7 @@ pub fn show(
+ 	cache: &mut FormatCache,
+ 	images: &mut Avatars,
+ 	opening: &mut Option<String>,
++	channel: &mut Option<model::Id>,
+ 	download: &mut DownloadUi,
+ 	audio: &mut crate::audio::AudioUi,
+ 	mut video: Option<&mut crate::video::VideoUi>,
+@@ -1082,6 +1085,7 @@ pub fn show(
+ 											(part, description),
+ 											cache,
+ 											opening,
++											channel,
+ 											profile,
+ 											card_surface,
+ 											(images, demo, &state.guilds, &source),
+@@ -1143,6 +1147,7 @@ pub fn show(
+ 														),
+ 														cache,
+ 														opening,
++														channel,
+ 														profile,
+ 														card_surface,
+ 														(images, demo, &state.guilds, &source),
+@@ -1156,6 +1161,7 @@ pub fn show(
+ 												(part + 1 + (field + offset) as u16, &f.value),
+ 												cache,
+ 												opening,
++												channel,
+ 												profile,
+ 												card_surface,
+ 												(images, demo, &state.guilds, &source),
+@@ -1484,6 +1490,7 @@ mod tests {
+ 					&mut FormatCache::default(),
+ 					&mut Avatars::default(),
+ 					&mut None,
++					&mut None,
+ 					&mut DownloadUi::default(),
+ 					&mut crate::audio::AudioUi::default(),
+ 					None,
+@@ -1508,6 +1515,99 @@ mod tests {
+ 		output.drop_without_applying_deltas();
+ 	}
+ 
++	/// A channel mention inside an embed is a real destination, not decoration: clicking
++	/// the pill must reach the caller's channel output just like a mention in the body.
++	#[test]
++	fn channel_mention_in_an_embed_description_reports_its_destination() {
++		fn containing(shape: &egui::Shape, needle: &str) -> Option<egui::Rect> {
++			match shape {
++				egui::Shape::Text(text) if text.galley.job.text.contains(needle) => {
++					Some(text.galley.rect.translate(text.pos.to_vec2()))
++				}
++				egui::Shape::Vec(shapes) => {
++					shapes.iter().find_map(|shape| containing(shape, needle))
++				}
++				_ => None,
++			}
++		}
++
++		let ctx = egui::Context::default();
++		crate::design::apply(&ctx);
++		let mut message = test_support::message(1, model::Id(2));
++		message.content.clear();
++		message.embeds = vec![Embed {
++			kind: "rich".into(),
++			description: Some("Channel: <#20>".into()),
++			..Default::default()
++		}];
++		let state = test_support::demo_state();
++		let mut cache = FormatCache::default();
++		let mut images = Avatars::default();
++		let mut opening = None;
++		let mut channel = None;
++		let mut download = DownloadUi::default();
++		let mut audio = crate::audio::AudioUi::default();
++		let mut profile = crate::profiles::ProfileSession::default();
++		let mut clock = 0.0;
++		let mut draw = |events: Vec<egui::Event>| {
++			clock += 1.0;
++			ctx.run_ui(
++				egui::RawInput {
++					screen_rect: Some(egui::Rect::from_min_size(
++						egui::Pos2::ZERO,
++						egui::vec2(520.0, 460.0),
++					)),
++					time: Some(clock),
++					events,
++					..Default::default()
++				},
++				|ui| {
++					show(
++						ui,
++						&message,
++						&mut cache,
++						&mut images,
++						&mut opening,
++						&mut channel,
++						&mut download,
++						&mut audio,
++						None,
++						&mut profile,
++						&state,
++						crate::design::MessageCardSurface::Conversation,
++						true,
++					);
++				},
++			)
++		};
++		let first = draw(vec![]);
++		let pill = first
++			.shapes
++			.iter()
++			.find_map(|shape| containing(&shape.shape, "getting-started"))
++			.expect("the channel pill renders its name");
++		let click = pill.center();
++		first.drop_without_applying_deltas();
++		let second = draw(vec![
++			egui::Event::PointerMoved(click),
++			egui::Event::PointerButton {
++				pos: click,
++				button: egui::PointerButton::Primary,
++				pressed: true,
++				modifiers: egui::Modifiers::NONE,
++			},
++			egui::Event::PointerButton {
++				pos: click,
++				button: egui::PointerButton::Primary,
++				pressed: false,
++				modifiers: egui::Modifiers::NONE,
++			},
++		]);
++		second.drop_without_applying_deltas();
++		drop(draw);
++		assert_eq!(channel, Some(model::Id(20)));
++	}
++
+ 	/// A link that resolves to a hosted clip carries no poster. Discord's proxied file plays
+ 	/// in the card; without one the card paints the clip's frames.
+ 	#[test]
+@@ -1543,6 +1643,7 @@ mod tests {
+ 						&mut FormatCache::default(),
+ 						&mut images,
+ 						&mut None,
++						&mut None,
+ 						&mut DownloadUi::default(),
+ 						&mut crate::audio::AudioUi::default(),
+ 						Some(&mut video),
+@@ -1694,6 +1795,7 @@ mod tests {
+ 					&mut FormatCache::default(),
+ 					&mut images,
+ 					&mut None,
++					&mut None,
+ 					&mut DownloadUi::default(),
+ 					&mut crate::audio::AudioUi::default(),
+ 					None,
+@@ -1914,6 +2016,7 @@ mod tests {
+ 								&mut cache,
+ 								&mut images,
+ 								&mut opening,
++								&mut None,
+ 								&mut DownloadUi::default(),
+ 								&mut crate::audio::AudioUi::default(),
+ 								None,
+@@ -2008,6 +2111,7 @@ mod tests {
+ 									&mut cache,
+ 									&mut images,
+ 									&mut opening,
++									&mut None,
+ 									&mut download,
+ 									&mut crate::audio::AudioUi::default(),
+ 									None,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index b758e6b0..cc525d1a 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -12905,6 +12905,7 @@ pub fn debug_image_sharing(state: &mut State) -> (Vec<model::ImageShare>, String
+ 				markdown::Formatted::parse(&mixed).show_with_images(
+ 					ui,
+ 					&mut None,
++					&mut None,
+ 					&[],
+ 					None,
+ 					&mut profiles::ProfileSession::default(),
+diff --git a/crates/ui/src/markdown.rs b/crates/ui/src/markdown.rs
+index 1d87be3f..cc40ada9 100644
+--- a/crates/ui/src/markdown.rs
++++ b/crates/ui/src/markdown.rs
+@@ -1705,6 +1705,7 @@ impl Formatted {
+ 		self.show_with_images(
+ 			ui,
+ 			opening,
++			&mut None,
+ 			users,
+ 			None,
+ 			profile,
+@@ -1717,6 +1718,7 @@ impl Formatted {
+ 		&self,
+ 		ui: &mut egui::Ui,
+ 		opening: &mut Option<String>,
++		channel: &mut Option<Id>,
+ 		users: &[model::User],
+ 		source: Option<&crate::mentions::MentionSource<'_>>,
+ 		profile: &mut crate::profiles::ProfileSession,
+@@ -1732,7 +1734,7 @@ impl Formatted {
+ 			users,
+ 			source,
+ 			profile,
+-			(&[], &mut None, guilds, &[]),
++			(&[], channel, guilds, &[]),
+ 			(images, demo, &mut revealed),
+ 			&mut surface,
+ 			card_surface,
+diff --git a/crates/ui/src/profile_edit.rs b/crates/ui/src/profile_edit.rs
+index f63fe80d..c4f0774e 100644
+--- a/crates/ui/src/profile_edit.rs
++++ b/crates/ui/src/profile_edit.rs
+@@ -1652,6 +1652,7 @@ fn preview(
+ 								crate::markdown::Formatted::parse(data.bio).show_with_images(
+ 									ui,
+ 									opening,
++									&mut None,
+ 									&[],
+ 									None,
+ 									&mut mentions,
+diff --git a/crates/ui/src/search.rs b/crates/ui/src/search.rs
+index 3e357079..f22d3723 100644
+--- a/crates/ui/src/search.rs
++++ b/crates/ui/src/search.rs
+@@ -1933,6 +1933,7 @@ impl SearchUi {
+ 												&mut self.formats,
+ 												avatars,
+ 												&mut self.opening,
++												&mut self.channel_reference,
+ 												media.download,
+ 												media.audio,
+ 												// Link-embed videos keep their browser link in results.
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index fdba2800..99ffea3d 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -4817,6 +4817,7 @@ impl TimelineView {
+ 													&mut self.formatted,
+ 													avatars,
+ 													&mut self.opening,
++													&mut self.channel_reference,
+ 													&mut self.download,
+ 													&mut self.audio,
+ 													Some(&mut self.video),
+@@ -11764,6 +11765,7 @@ mod tests {
+ 					&mut FormatCache::default(),
+ 					&mut crate::avatars::Avatars::default(),
+ 					&mut None,
++					&mut None,
+ 					&mut crate::attachments::DownloadUi::default(),
+ 					&mut crate::audio::AudioUi::default(),
+ 					None,

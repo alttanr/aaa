@@ -1,0 +1,1 @@
+Hides all blocked/ignored messages from chat completely

@@ -1,0 +1,148 @@
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index ad9abba5..e49939d8 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -1034,12 +1034,39 @@ impl MessagingUi {
+ 									model::PreferenceEdit::Unchanged => {}
+ 								}
+ 							}
++							self.channel_menu.category_collapsed = collapsed;
+ 							self.channel_menu.context(
+ 								&response,
+ 								state,
+ 								category,
+ 								ShortcutView::new(&self.channel_preferences, shortcuts_available),
+ 							);
++							// Serein Mods: Collapse Category / Collapse All Categories.
++							if let Some(target) = self.channel_menu.collapse_requested.take() {
++								let folds: Vec<(Id, bool)> = match target {
++									Some(id) => vec![(id, !collapsed)],
++									None => state
++										.channels
++										.iter()
++										.filter(|c| c.kind == 4 && c.guild == category.guild)
++										.map(|c| (c.id, true))
++										.collect(),
++								};
++								self.channel_cache.key = None;
++								for (id, fold) in folds {
++									match self.channel_preferences.set_category_collapsed(id, fold)
++									{
++										model::PreferenceEdit::Changed => {
++											self.channel_preferences_changed = true;
++										}
++										model::PreferenceEdit::CapacityReached => {
++											self.channel_menu.report_capacity(state.generation);
++											break;
++										}
++										model::PreferenceEdit::Unchanged => {}
++									}
++								}
++							}
+ 						}
+ 						CachedRow::Channel(channel, slot, nested) => {
+ 							let channel = &state.channels[channel];
+diff --git a/crates/ui/src/channel_menu.rs b/crates/ui/src/channel_menu.rs
+index 0c60902e..708d5599 100644
+--- a/crates/ui/src/channel_menu.rs
++++ b/crates/ui/src/channel_menu.rs
+@@ -62,6 +62,11 @@ pub(super) struct ChannelMenu {
+ 	failure: Option<Id>,
+ 	preference_error: bool,
+ 	generation: u64,
++	/// Serein Mods: whether the category being right-clicked is collapsed, set by the list.
++	pub category_collapsed: bool,
++	/// Serein Mods: Collapse Category (`Some(category)`) or Collapse All Categories
++	/// (`None`) was chosen in a category's menu.
++	pub collapse_requested: Option<Option<Id>>,
+ }
+ 
+ impl ChannelMenu {
+@@ -169,6 +174,29 @@ impl ChannelMenu {
+ 				intent = Some(Intent::Read);
+ 			}
+ 			ui.separator();
++			// Serein Mods: Discord's category menu folds one category or all of them.
++			if channel.kind == 4 {
++				if row(
++					ui,
++					if self.category_collapsed {
++						"Expand Category"
++					} else {
++						"Collapse Category"
++					},
++					true,
++					false,
++				)
++				.clicked()
++				{
++					self.collapse_requested = Some(Some(channel.id));
++					ui.close();
++				}
++				if row(ui, "Collapse All Categories", true, false).clicked() {
++					self.collapse_requested = Some(None);
++					ui.close();
++				}
++				ui.separator();
++			}
+ 			if channel.kind != 4
+ 				&& row(
+ 					ui,
+@@ -207,7 +235,9 @@ impl ChannelMenu {
+ 				}
+ 			}
+ 			ui.separator();
+-			if state.can_create_server_invite(guild, channel.id)
++			// Serein Mods: like Discord, a category offers neither an invite nor a link.
++			if channel.kind != 4
++				&& state.can_create_server_invite(guild, channel.id)
+ 				&& row(
+ 					ui,
+ 					"channel-menu-context-invite-to-channel",
+@@ -220,7 +250,8 @@ impl ChannelMenu {
+ 				self.generation = state.generation;
+ 				ui.close();
+ 			}
+-			if row(ui, "channel-menu-context-copy-link", true, false).clicked() {
++			if channel.kind != 4 && row(ui, "channel-menu-context-copy-link", true, false).clicked()
++			{
+ 				ui.ctx().copy_text(format!(
+ 					"https://discord.com/channels/{guild}/{}",
+ 					channel.id
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index c3003b21..b4a2204a 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -2433,7 +2433,8 @@ impl MessagingUi {
+ 								.find(|(group_id, _)| group_id == id)
+ 								.map(|(_, count)| *count)
+ 								.or_else(|| thread_rows.as_ref().and_then(|rows| rows[index].1))
+-								.map(|count| format!("{name} - {count}"))
++								// Serein Mods: Discord writes "Online — 5".
++								.map(|count| format!("{name} — {count}"))
+ 								.unwrap_or(name);
+ 							let (rect, _) = ui.allocate_exact_size(
+ 								egui::vec2(ui.available_width(), MEMBER_ROW),
+@@ -6423,7 +6424,8 @@ impl MessagingUi {
+ 				egui::Panel::right("people-pane")
+ 					.resizable(false)
+ 					.show_separator_line(!design::has_window_background(ui))
+-					.exact_size(240.0)
++					// Serein Mods: Discord's 264 px member list.
++					.exact_size(264.0)
+ 					.frame(
+ 						egui::Frame::new()
+ 							.fill(design::section_surface(
+@@ -11213,9 +11215,9 @@ mod composer_tests {
+ 			"BOT",
+ 			"APP",
+ 			"WEBHOOK",
+-			"Founders - 2",
+-			"Online - 1",
+-			"Offline - 97",
++			"Founders — 2",
++			"Online — 1",
++			"Offline — 97",
+ 		] {
+ 			assert!(
+ 				text.iter().any(|label| label == heading),

@@ -1,0 +1,1466 @@
+diff --git a/apps/desktop/src/app_settings.rs b/apps/desktop/src/app_settings.rs
+index 35d4185e..5f956520 100644
+--- a/apps/desktop/src/app_settings.rs
++++ b/apps/desktop/src/app_settings.rs
+@@ -86,7 +86,8 @@ impl Settings {
+ 			voice_output: ui.voice_output.clone(),
+ 			input_percent: ui.voice_gain.input_percent,
+ 			output_percent: ui.voice_gain.output_percent,
+-			keybinds: ui.keybinds.clone(),
++			// An unusable chord (Tab newline) is dropped here, not kept to block every save.
++			keybinds: ui.keybinds.clone().repaired(),
+ 			expanded_folders: ui.expanded_folders.clone(),
+ 			user_volumes: ui.voice_user_volume_overrides(),
+ 			muted_users: ui.voice_user_mutes().to_vec(),
+@@ -153,7 +154,7 @@ impl Settings {
+ 		ui.voice_output.clone_from(&value.voice_output);
+ 		ui.voice_gain.input_percent = value.input_percent;
+ 		ui.voice_gain.output_percent = value.output_percent;
+-		ui.keybinds = value.keybinds.clone();
++		ui.keybinds = value.keybinds.clone().repaired();
+ 		ui.expanded_folders.clone_from(&value.expanded_folders);
+ 		ui.set_voice_user_volume_overrides(&value.user_volumes);
+ 		ui.set_voice_user_mutes(&value.muted_users);
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index aa70b49d..20820ad0 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -781,10 +781,13 @@ impl LocalStore {
+ 		let value: Option<String> = self.0.query_row(
+             "SELECT CASE WHEN length(CAST(value AS BLOB))<=16384 THEN value ELSE NULL END FROM app_preferences WHERE singleton=1",
+             [], |row| row.get(0)).optional()?;
+-		let value: AppPreferences = match value {
++		let mut value: AppPreferences = match value {
+ 			Some(value) => serde_json::from_str(&value).map_err(|_| StoreError::Incompatible)?,
+ 			None => AppPreferences::default(),
+ 		};
++		// A key this build cannot use (a legacy Tab newline) is unassigned on its own; the
++		// rest of the saved preferences still loads.
++		value.keybinds = value.keybinds.repaired();
+ 		if !value.is_valid() {
+ 			return Err(StoreError::Incompatible);
+ 		}
+@@ -2468,6 +2471,47 @@ mod tests {
+ 		}
+ 		std::fs::remove_dir_all(root).unwrap();
+ 	}
++
++	#[test]
++	fn unassigned_builtin_keybind_persists_across_reopen() {
++		let root =
++			std::env::temp_dir().join(format!("serein-unassigned-keybinds-{}", std::process::id()));
++		std::fs::create_dir(&root).unwrap();
++		let path = root.join("preferences.sqlite3");
++		let custom = model::CustomBinding {
++			action: model::KeybindAction::Strikethrough,
++			chord: model::KeyChord::new("F8", 0),
++		};
++		let preferences = AppPreferences {
++			language: Some("cs".into()),
++			keybinds: model::Keybinds {
++				strikethrough: model::KeyChord::new("", 0),
++				custom: vec![custom.clone()],
++				..Default::default()
++			},
++			..Default::default()
++		};
++		{
++			let store = LocalStore::open(&path).unwrap();
++			store.save_app_preferences(&preferences).unwrap();
++		}
++
++		let store = LocalStore::open(&path).unwrap();
++		let restored = store.app_preferences().unwrap();
++		assert_eq!(restored.language, preferences.language);
++		assert_eq!(restored.keybinds.strikethrough, model::KeyChord::new("", 0));
++		assert_eq!(restored.keybinds.custom, vec![custom.clone()]);
++		assert_eq!(
++			restored
++				.keybinds
++				.chords(model::KeybindAction::Strikethrough)
++				.cloned()
++				.collect::<Vec<_>>(),
++			vec![custom.chord]
++		);
++		drop(store);
++		std::fs::remove_dir_all(root).unwrap();
++	}
+ 	#[test]
+ 	fn app_preferences_round_trip_and_reject_invalid_replacement() {
+ 		let store = LocalStore::initialize(Connection::open_in_memory().unwrap()).unwrap();
+@@ -2559,6 +2603,34 @@ mod tests {
+ 			store.app_preferences().unwrap().keybinds.custom,
+ 			saved.keybinds.custom
+ 		);
++		// A build that allowed a Tab newline saved it; loading keeps every other setting and
++		// only unassigns that binding.
++		let mut legacy = saved.clone();
++		legacy.language = Some("cs".into());
++		legacy.keybinds.insert_new_line = model::KeyChord::new("Tab", 0);
++		legacy.keybinds.custom.push(model::CustomBinding {
++			action: model::KeybindAction::InsertNewLine,
++			chord: model::KeyChord::new("Tab", 0),
++		});
++		let raw = serde_json::to_string(&legacy).unwrap();
++		store
++			.0
++			.execute(
++				"INSERT INTO app_preferences VALUES(1,?1)
++				ON CONFLICT(singleton) DO UPDATE SET value=excluded.value",
++				[raw],
++			)
++			.unwrap();
++		let loaded = store.app_preferences().unwrap();
++		assert_eq!(loaded.language, Some("cs".into()));
++		assert!(loaded.keybinds.insert_new_line.key.is_empty());
++		assert_eq!(
++			loaded.keybinds.custom[0].action,
++			model::KeybindAction::ToggleDeafen
++		);
++		// The legacy row stays, unassigned, so the user can record another chord.
++		assert_eq!(loaded.keybinds.custom.len(), 2);
++		assert!(loaded.keybinds.custom[1].chord.key.is_empty());
+ 		let mut value = AppPreferences {
+ 			language: Some("cs".into()),
+ 			notifications_enabled: true,
+diff --git a/crates/model/src/keybinds.rs b/crates/model/src/keybinds.rs
+index aa87f1ca..ec06f5b5 100644
+--- a/crates/model/src/keybinds.rs
++++ b/crates/model/src/keybinds.rs
+@@ -39,6 +39,12 @@ impl KeyChord {
+ 			&& self.key.bytes().all(|byte| byte.is_ascii_alphanumeric())
+ 			&& self.modifiers & !(PRIMARY | SHIFT | ALT | CTRL) == 0
+ 	}
++
++	/// Valid as saved, and usable for `action`. An empty chord is an unassigned row.
++	fn is_usable(&self, action: KeybindAction) -> bool {
++		let unassigned = self.key.is_empty() && self.modifiers == 0;
++		(self.is_valid() || unassigned) && !(action.reserves_tab() && self.key == "Tab")
++	}
+ }
+ 
+ /// Mouse buttons a binding may use. Left and right click stay reserved for ordinary pointing.
+@@ -179,23 +185,18 @@ impl KeybindAction {
+ 		}
+ 	}
+ 
+-	/// Actions that may stay unassigned, stored as an empty key.
+-	pub const fn is_optional(self) -> bool {
+-		matches!(
+-			self,
+-			Self::PushToMute
+-				| Self::CopyIssueDiagnostics
+-				| Self::OpenEmojiPicker
+-				| Self::ToggleServerList
+-		)
+-	}
+-
+ 	pub const fn is_global(self) -> bool {
+ 		matches!(
+ 			self,
+ 			Self::PushToTalk | Self::PushToMute | Self::ToggleMute | Self::ToggleDeafen
+ 		)
+ 	}
++
++	/// `Tab` moves focus before a focused widget reads it unless the widget locks the key, so
++	/// an action consumed from ordinary key events cannot use it.
++	pub const fn reserves_tab(self) -> bool {
++		matches!(self, Self::InsertNewLine)
++	}
+ }
+ 
+ /// `remote = "Self"` keeps the derived code as inherent functions, so the trait impls below can
+@@ -239,7 +240,7 @@ pub struct Keybinds {
+ 	pub push_to_mute: KeyChord,
+ 	pub toggle_mute: KeyChord,
+ 	pub toggle_deafen: KeyChord,
+-	/// Unassigned by default; the empty key is valid only for optional actions.
++	/// Unassigned by default.
+ 	pub copy_issue_diagnostics: KeyChord,
+ 	/// How long push-to-talk keeps transmitting after its key is released, so the end of a
+ 	/// word is not cut off. Clamped to [`MAX_PUSH_TO_TALK_RELEASE_MS`] where it is used.
+@@ -508,16 +509,31 @@ impl Keybinds {
+ 	}
+ 
+ 	pub fn is_valid(&self) -> bool {
+-		KeybindAction::ALL.into_iter().all(|action| {
+-			let chord = self.chord(action);
+-			chord.is_valid()
+-				|| (action.is_optional() && chord.key.is_empty() && chord.modifiers == 0)
+-		}) && self.custom.len() <= MAX_CUSTOM_BINDINGS
+-			&& self.custom.iter().all(|binding| {
+-				// A row the user added but has not recorded yet is not an invalid preference.
+-				binding.chord.is_valid()
+-					|| (binding.chord.key.is_empty() && binding.chord.modifiers == 0)
+-			})
++		KeybindAction::ALL
++			.into_iter()
++			.all(|action| self.chord(action).is_usable(action))
++			&& self.custom.len() <= MAX_CUSTOM_BINDINGS
++			&& self
++				.custom
++				.iter()
++				.all(|binding| binding.chord.is_usable(binding.action))
++	}
++
++	/// Makes a loaded preference valid by unassigning rows the user cannot use, such as a
++	/// legacy `Tab` newline, instead of rejecting every other saved setting with it.
++	pub fn repaired(mut self) -> Self {
++		for binding in &mut self.custom {
++			if !binding.chord.is_usable(binding.action) {
++				binding.chord = KeyChord::new("", 0);
++			}
++		}
++		for action in KeybindAction::ALL {
++			let chord = self.chord_mut(action);
++			if !chord.is_usable(action) {
++				*chord = KeyChord::new("", 0);
++			}
++		}
++		self
+ 	}
+ }
+ 
+@@ -525,7 +541,7 @@ impl Keybinds {
+ mod tests {
+ 	use super::*;
+ 	#[test]
+-	fn diagnostics_is_optional_without_relaxing_other_binding_validation() {
++	fn builtin_bindings_can_be_unassigned_without_relaxing_chord_validation() {
+ 		let mut bindings = Keybinds::default();
+ 		assert!(bindings.is_valid());
+ 		assert!(bindings.copy_issue_diagnostics.key.is_empty());
+@@ -538,6 +554,9 @@ mod tests {
+ 		bindings.copy_issue_diagnostics = KeyChord::new("D", CTRL | SHIFT);
+ 		assert!(bindings.is_valid());
+ 		bindings.send_message = KeyChord::new("", 0);
++		assert!(bindings.is_valid());
++		assert!(!bindings.send_message.is_valid());
++		bindings.send_message.modifiers = CTRL;
+ 		assert!(!bindings.is_valid());
+ 	}
+ 
+@@ -592,4 +611,49 @@ mod tests {
+ 			.collect();
+ 		assert!(!bindings.is_valid());
+ 	}
++
++	#[test]
++	fn newline_rejects_tab_which_focus_takes_first() {
++		let mut bindings = Keybinds {
++			insert_new_line: KeyChord::new("Tab", 0),
++			..Default::default()
++		};
++		assert!(!bindings.is_valid());
++		bindings.insert_new_line = KeyChord::new("Enter", SHIFT);
++		assert!(bindings.is_valid());
++	}
++
++	#[test]
++	fn repair_unassigns_only_unusable_rows() {
++		let bindings = Keybinds {
++			insert_new_line: KeyChord::new("Tab", 0),
++			switch_conversation: KeyChord::new("K", PRIMARY),
++			custom: vec![
++				CustomBinding {
++					action: KeybindAction::InsertNewLine,
++					chord: KeyChord::new("Tab", 0),
++				},
++				CustomBinding {
++					action: KeybindAction::ShowShortcuts,
++					chord: KeyChord::new("Tab", 0),
++				},
++				CustomBinding {
++					action: KeybindAction::Bold,
++					chord: KeyChord::new("", 0),
++				},
++			],
++			..Default::default()
++		};
++		let repaired = bindings.repaired();
++		assert!(repaired.is_valid());
++		assert!(repaired.insert_new_line.key.is_empty());
++		assert_eq!(repaired.switch_conversation, KeyChord::new("K", PRIMARY));
++		// Every row stays; Tab stays for actions that do not reserve it, and an unrecorded
++		// row is untouched.
++		assert_eq!(repaired.custom.len(), 3);
++		assert_eq!(repaired.custom[0].chord, KeyChord::new("", 0));
++		assert_eq!(repaired.custom[1].action, KeybindAction::ShowShortcuts);
++		assert_eq!(repaired.custom[1].chord, KeyChord::new("Tab", 0));
++		assert_eq!(repaired.custom[2].chord, KeyChord::new("", 0));
++	}
+ }
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index a1dd5009..1e887aa0 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -1652,6 +1652,18 @@ keybinds-row-global = GLOBÁLNÍ
+ keybinds-side-modifier-needs-global = Chcete-li použít tuto klávesu, zapněte Povolit globální klávesové zkratky.
+ # Context: row
+ keybinds-row-reset = Resetovat
++# Context: row
++keybinds-row-unbind = Zrušit přiřazení
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Zkratka
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Nahrávání zkratky
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Nepřiřazená zkratka
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Stiskněte klávesy…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Nepřiřazeno
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Povolit globální klávesové zkratky
+ # Context: show_voice
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 2cc029e9..50e0e2aa 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -1642,6 +1642,18 @@ keybinds-row-global = GLOBAL
+ keybinds-side-modifier-needs-global = Aktivieren Sie „Globale Tastenkombinationen aktivieren“, um diese Taste zu verwenden.
+ # Context: row
+ keybinds-row-reset = Zurücksetzen
++# Context: row
++keybinds-row-unbind = Belegung aufheben
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Tastenkombination
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Tastenkombination wird aufgezeichnet
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Nicht zugewiesene Tastenkombination
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Tasten drücken…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Nicht zugewiesen
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Aktivieren Sie globale Tastenkombinationen
+ # Context: show_voice
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 4a3345e2..8f598518 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -1691,6 +1691,18 @@ keybinds-row-global = GLOBAL
+ keybinds-side-modifier-needs-global = Turn on Enable global keybinds to use this key.
+ # Context: row
+ keybinds-row-reset = Reset
++# Context: row
++keybinds-row-unbind = Unbind
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Shortcut
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Recording shortcut
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Unassigned shortcut
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Press keys…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Unassigned
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Enable global keybinds
+ # Context: show_voice
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index 972b1d48..13f7ba49 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -1642,6 +1642,18 @@ keybinds-row-global = GLOBAL
+ keybinds-side-modifier-needs-global = Activa «Habilitar combinaciones de teclas globales» para usar esta tecla.
+ # Context: row
+ keybinds-row-reset = Reiniciar
++# Context: row
++keybinds-row-unbind = Desasignar
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Atajo
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Grabando atajo
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Atajo sin asignar
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Pulsa las teclas…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Sin asignar
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Habilitar combinaciones de teclas globales
+ # Context: show_voice
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index ee0ff2c1..797f1646 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -1642,6 +1642,18 @@ keybinds-row-global = MONDIAL
+ keybinds-side-modifier-needs-global = Activez « Activer les raccourcis clavier globaux » pour utiliser cette touche.
+ # Context: row
+ keybinds-row-reset = Réinitialiser
++# Context: row
++keybinds-row-unbind = Dissocier
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Raccourci
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Enregistrement du raccourci
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Raccourci non attribué
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Appuyez sur des touches…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Non attribué
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Activer les raccourcis clavier globaux
+ # Context: show_voice
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index d6c25d5d..15ab9045 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -1642,6 +1642,18 @@ keybinds-row-global = GLOBALE
+ keybinds-side-modifier-needs-global = Attiva Abilita le combinazioni di tasti globali per usare questo tasto.
+ # Context: row
+ keybinds-row-reset = Reset
++# Context: row
++keybinds-row-unbind = Rimuovi assegnazione
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Scorciatoia
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Registrazione della scorciatoia
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Scorciatoia non assegnata
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Premi i tasti…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Non assegnata
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Abilita le combinazioni di tasti globali
+ # Context: show_voice
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 15714a72..19ab8955 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -1576,6 +1576,18 @@ keybinds-custom-section-custom-bindings = カスタムショートカット
+ keybinds-row-global = グローバル
+ # Context: row
+ keybinds-row-reset = リセット
++# Context: row
++keybinds-row-unbind = 割り当て解除
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = ショートカット
++# Context: shortcut_button
++keybinds-shortcut-button-recording = ショートカットを記録中
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = 未割り当てのショートカット
++# Context: shortcut_button
++keybinds-shortcut-label-recording = キーを押してください…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = 未割り当て
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = グローバルキーバインドを有効にする
+ # Context: show_voice
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index ce767ed3..9286055d 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -1613,6 +1613,18 @@ keybinds-row-global = 전역
+ keybinds-side-modifier-needs-global = 이 키를 사용하려면 전역 단축키 활성화를 켜세요.
+ # Context: row
+ keybinds-row-reset = 초기화
++# Context: row
++keybinds-row-unbind = 단축키 해제
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = 단축키
++# Context: shortcut_button
++keybinds-shortcut-button-recording = 단축키 입력 중
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = 미지정 단축키
++# Context: shortcut_button
++keybinds-shortcut-label-recording = 키를 누르세요…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = 미지정
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = 전역 단축키 활성화
+ # Context: show_voice
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 38a71598..ef4fd639 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -1578,6 +1578,18 @@ keybinds-custom-section-custom-bindings = Własne skróty
+ keybinds-row-global = GLOBALNY
+ # Context: row
+ keybinds-row-reset = Przywróć domyślny
++# Context: row
++keybinds-row-unbind = Usuń przypisanie
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Skrót
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Nagrywanie skrótu
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Nieprzypisany skrót
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Naciśnij klawisze…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Nie przypisano
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Włącz globalne skróty klawiszowe
+ # Context: show_voice
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index 79418a55..6e4bf9c7 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -1642,6 +1642,18 @@ keybinds-row-global = GLOBAL
+ keybinds-side-modifier-needs-global = Ative Habilitar atalhos de teclado globais para usar esta tecla.
+ # Context: row
+ keybinds-row-reset = Reiniciar
++# Context: row
++keybinds-row-unbind = Remover atalho
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Atalho
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Gravando atalho
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Atalho não atribuído
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Pressione as teclas…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Não atribuído
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Habilitar atalhos de teclado globais
+ # Context: show_voice
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 36feb7ed..72f279a7 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -1667,6 +1667,18 @@ keybinds-row-global = ГЛОБАЛЬНОЕ
+ keybinds-side-modifier-needs-global = Чтобы использовать эту клавишу, включите «Включить глобальные сочетания клавиш».
+ # Context: row
+ keybinds-row-reset = Сбросить
++# Context: row
++keybinds-row-unbind = Отвязать
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Сочетание клавиш
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Запись сочетания
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Сочетание не назначено
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Нажмите клавиши…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Не назначено
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Включить глобальные сочетания клавиш
+ # Context: show_voice
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 670b85b0..ff153a0d 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -1643,6 +1643,18 @@ keybinds-row-global = KÜRESEL
+ keybinds-side-modifier-needs-global = Bu tuşu kullanmak için Genel tuş bağlantılarını etkinleştir seçeneğini açın.
+ # Context: row
+ keybinds-row-reset = Sıfırla
++# Context: row
++keybinds-row-unbind = Atamayı kaldır
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Kısayol
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Kısayol kaydediliyor
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Atanmamış kısayol
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Tuşlara basın…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Atanmamış
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Genel tuş bağlantılarını etkinleştir
+ # Context: show_voice
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index a949a8bc..7bc92387 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -1691,6 +1691,18 @@ keybinds-row-global = TOÀN CẦU
+ keybinds-side-modifier-needs-global = Bật Kích hoạt tổ hợp phím chung để dùng phím này.
+ # Context: row
+ keybinds-row-reset = Đặt lại
++# Context: row
++keybinds-row-unbind = Bỏ gán
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = Phím tắt
++# Context: shortcut_button
++keybinds-shortcut-button-recording = Đang ghi phím tắt
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = Chưa gán phím tắt
++# Context: shortcut_button
++keybinds-shortcut-label-recording = Nhấn phím…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = Chưa gán
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = Kích hoạt tổ hợp phím chung
+ # Context: show_voice
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index b0bbc151..4d63bd69 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -1649,6 +1649,18 @@ keybinds-row-global = 全局
+ keybinds-side-modifier-needs-global = 请先开启“启用全局快捷键”才能使用此按键。
+ # Context: row
+ keybinds-row-reset = 重置
++# Context: row
++keybinds-row-unbind = 取消绑定
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = 快捷键
++# Context: shortcut_button
++keybinds-shortcut-button-recording = 正在录制快捷键
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = 未分配快捷键
++# Context: shortcut_button
++keybinds-shortcut-label-recording = 请按下按键…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = 未分配
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = 启用全局快捷键
+ # Context: show_voice
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index 32b60e00..3ace1de7 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -1649,6 +1649,18 @@ keybinds-row-global = 全域
+ keybinds-side-modifier-needs-global = 請開啟「啟用全域快捷鍵」才能使用這個按鍵。
+ # Context: row
+ keybinds-row-reset = 重設
++# Context: row
++keybinds-row-unbind = 取消綁定
++# Context: shortcut_button
++keybinds-shortcut-button-assigned = 快捷鍵
++# Context: shortcut_button
++keybinds-shortcut-button-recording = 正在錄製快捷鍵
++# Context: shortcut_button
++keybinds-shortcut-button-unassigned = 未綁定的快捷鍵
++# Context: shortcut_button
++keybinds-shortcut-label-recording = 請按下按鍵…
++# Context: shortcut_button
++keybinds-shortcut-label-unassigned = 未綁定
+ # Context: show_voice
+ keybinds-show-voice-enable-global-keybinds = 啟用全域快捷鍵
+ # Context: show_voice
+diff --git a/crates/ui/src/keybinds.rs b/crates/ui/src/keybinds.rs
+index 1659dd8c..3315737d 100644
+--- a/crates/ui/src/keybinds.rs
++++ b/crates/ui/src/keybinds.rs
+@@ -320,7 +320,9 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
+ 			} if !is_side_key(key) => {
+ 				if key == Key::Escape {
+ 					cancelled = true;
+-				} else if let Some(name) = key_name(key) {
++				} else if let Some(name) = key_name(key)
++					&& !(action.is_some_and(KeybindAction::reserves_tab) && key == Key::Tab)
++				{
+ 					captured = Some(KeyChord::new(name, modifier_bits(modifiers)));
+ 				}
+ 				// A key with no binding name is ignored, and later events still update side
+@@ -402,11 +404,74 @@ fn section(
+ 	design::group(ui, title, |ui| {
+ 		design::hint(ui, description);
+ 		ui.add_space(4.0);
++		let controls_width = row_controls_width(ui);
+ 		for (index, action) in actions.iter().copied().enumerate() {
+ 			if index > 0 {
+ 				design::card_divider(ui);
+ 			}
+-			row(ui, action, bindings, capturing);
++			row(ui, action, bindings, capturing, controls_width);
++		}
++	});
++}
++
++fn clear_row_edit_state(
++	ui: &mut egui::Ui,
++	capturing: &mut Option<CaptureTarget>,
++	target: CaptureTarget,
++) {
++	if *capturing == Some(target) {
++		*capturing = None;
++	}
++	ui.data_mut(|data| {
++		data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
++	});
++}
++
++fn row_controls_width(ui: &egui::Ui) -> f32 {
++	let font = egui::FontId::new(13.0, design::medium_family(ui.ctx()));
++	let text_action_width = |key: &str| {
++		ui.painter()
++			.layout_no_wrap(
++				crate::i18n::translate(key),
++				font.clone(),
++				ui.visuals().text_color(),
++			)
++			.size()
++			.x
++			+ 12.0
++	};
++	text_action_width("keybinds-row-reset")
++		+ 152.0
++		+ text_action_width("keybinds-row-unbind")
++		+ 2.0 * ui.spacing().item_spacing.x
++}
++
++fn row_controls(
++	ui: &mut egui::Ui,
++	action: KeybindAction,
++	bindings: &mut Keybinds,
++	capturing: &mut Option<CaptureTarget>,
++	active: bool,
++	blink_factor: f32,
++) {
++	let target = CaptureTarget::BuiltIn(action);
++	ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
++		if design::text_action(ui, &crate::i18n::translate("keybinds-row-reset")).clicked() {
++			*bindings.chord_mut(action) = Keybinds::default().chord(action).clone();
++			clear_row_edit_state(ui, capturing, target);
++		}
++		if shortcut_button(ui, bindings.chord(action), active, blink_factor).clicked() {
++			*capturing = Some(target);
++			ui.data_mut(|data| {
++				data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
++				data.insert_temp(capture_started_id(), CaptureStarted);
++			});
++		}
++		if !bindings.chord(action).key.is_empty()
++			&& design::text_action(ui, &crate::i18n::translate("keybinds-row-unbind")).clicked()
++		{
++			*bindings.chord_mut(action) = KeyChord::new("", 0);
++			clear_row_edit_state(ui, capturing, target);
+ 		}
+ 	});
+ }
+@@ -416,53 +481,78 @@ fn row(
+ 	action: KeybindAction,
+ 	bindings: &mut Keybinds,
+ 	capturing: &mut Option<CaptureTarget>,
++	controls_width: f32,
+ ) {
+ 	let colors = design::palette(ui);
+ 	let target = CaptureTarget::BuiltIn(action);
+ 	let active = *capturing == Some(target);
+ 	let (blink_factor, fade_alpha, conflict_text) = conflict_visual(ui, target);
+ 
+-	ui.horizontal(|ui| {
+-		ui.set_min_height(46.0);
+-		ui.allocate_ui_with_layout(
+-			egui::vec2((ui.available_width() - 210.0).max(0.0), 46.0),
+-			egui::Layout::left_to_right(egui::Align::Center),
+-			|ui| {
+-				ui.label(action.label());
+-				if action.is_global() && bindings.global_enabled {
+-					ui.label(
+-						RichText::new(crate::i18n::translate("keybinds-row-global"))
+-							.size(10.0)
+-							.color(colors.accent),
+-					);
+-				}
+-				side_needs_global_hint(ui, action, bindings.chord(action), bindings.global_enabled);
+-				if let Some(msg) = &conflict_text {
+-					let text_color = colors.danger.gamma_multiply(fade_alpha);
+-					ui.add_space(6.0);
+-					ui.label(RichText::new(msg).size(11.0).color(text_color));
+-				}
+-			},
+-		);
+-		ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-			if design::text_action(ui, &crate::i18n::translate("keybinds-row-reset")).clicked() {
+-				*bindings.chord_mut(action) = Keybinds::default().chord(action).clone();
+-				if *capturing == Some(target) {
+-					*capturing = None;
+-				}
+-				ui.data_mut(|data| {
+-					data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+-				});
++	let available_width = ui.available_width();
++	let action_label = ui.painter().layout_no_wrap(
++		action.label().to_owned(),
++		egui::TextStyle::Body.resolve(ui.style()),
++		ui.visuals().text_color(),
++	);
++	let compact = available_width < 460.0
++		|| available_width < controls_width + action_label.size().x + ui.spacing().item_spacing.x;
++
++	let render_label_and_notices = |ui: &mut egui::Ui, bindings: &Keybinds, compact: bool| {
++		let chord = bindings.chord(action);
++		let global_enabled = bindings.global_enabled;
++		let label = |ui: &mut egui::Ui| {
++			if compact {
++				ui.add(egui::Label::new(action.label()).wrap());
++			} else {
++				ui.add(egui::Label::new(action_label.clone()));
+ 			}
+-			if shortcut_button(ui, bindings.chord(action), active, blink_factor).clicked() {
+-				*capturing = Some(target);
+-				ui.data_mut(|data| {
+-					data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+-					data.insert_temp(capture_started_id(), CaptureStarted);
+-				});
++			if action.is_global() && global_enabled {
++				ui.label(
++					RichText::new(crate::i18n::translate("keybinds-row-global"))
++						.size(10.0)
++						.color(colors.accent),
++				);
+ 			}
++		};
++		if compact {
++			ui.horizontal(label);
++		} else {
++			label(ui);
++		}
++
++		side_needs_global_hint(ui, action, chord, global_enabled);
++		if let Some(msg) = conflict_text.as_deref() {
++			if !compact {
++				ui.add_space(6.0);
++			}
++			let text_color = colors.danger.gamma_multiply(fade_alpha);
++			ui.label(RichText::new(msg).size(11.0).color(text_color));
++		}
++	};
++
++	if compact {
++		ui.vertical(|ui| {
++			render_label_and_notices(ui, bindings, true);
++			ui.allocate_ui_with_layout(
++				egui::vec2(ui.available_width(), 34.0),
++				egui::Layout::right_to_left(egui::Align::Center),
++				|ui| row_controls(ui, action, bindings, capturing, active, blink_factor),
++			);
+ 		});
+-	});
++	} else {
++		ui.horizontal(|ui| {
++			ui.set_min_height(46.0);
++			ui.allocate_ui_with_layout(
++				egui::vec2(
++					available_width - controls_width - ui.spacing().item_spacing.x,
++					46.0,
++				),
++				egui::Layout::left_to_right(egui::Align::Center),
++				|ui| render_label_and_notices(ui, bindings, false),
++			);
++			row_controls(ui, action, bindings, capturing, active, blink_factor);
++		});
++	}
+ }
+ 
+ /// Lone side modifiers are read only by the global key poller.
+@@ -578,10 +668,12 @@ fn custom_row(
+ 							);
+ 						}
+ 					});
+-				// A lone side modifier only works on voice actions.
++				// A lone side modifier only works on voice actions, and Tab only where focus
++				// does not take it first.
+ 				let binding = &mut bindings.custom[index];
+-				if !binding.action.is_global()
+-					&& model::keybinds::is_side_modifier(&binding.chord.key)
++				if (!binding.action.is_global()
++					&& model::keybinds::is_side_modifier(&binding.chord.key))
++					|| (binding.action.reserves_tab() && binding.chord.key == "Tab")
+ 				{
+ 					binding.chord = KeyChord::new("", 0);
+ 				}
+@@ -707,19 +799,90 @@ pub(crate) fn pressed(input: &mut InputState, chord: &KeyChord) -> bool {
+ }
+ 
+ pub(crate) fn pressed_exact(input: &mut InputState, chord: &KeyChord) -> bool {
++	pressed_in(input, chord)
++		&& match button_from_name(&chord.key) {
++			Some(button) => consume_button(input, button, |_| true),
++			None => key_name_to_egui(&chord.key)
++				.is_some_and(|key| input.consume_key(egui_modifiers(chord.modifiers), key)),
++		}
++}
++
++/// Whether an exact press of `chord` is in this frame's events, without consuming it.
++pub(crate) fn pressed_in(input: &InputState, chord: &KeyChord) -> bool {
+ 	if let Some(button) = button_from_name(&chord.key) {
+-		return consume_button(input, button, |modifiers| {
+-			modifier_bits(modifiers) == chord.modifiers
++		return input.events.iter().any(|event| {
++			matches!(event, Event::PointerButton { button: event_button, pressed: true, modifiers, .. }
++				if *event_button == button && modifier_bits(*modifiers) == chord.modifiers)
+ 		});
+ 	}
+ 	let Some(key) = key_name_to_egui(&chord.key) else {
+ 		return false;
+ 	};
+-	let matched = input.events.iter().any(|event| {
++	input.events.iter().any(|event| {
+ 		matches!(event, Event::Key { key: event_key, pressed: true, repeat: false, modifiers, .. }
+ 			if *event_key == key && modifier_bits(*modifiers) == chord.modifiers)
++	})
++}
++
++// Printable keys have one-byte symbols, except these named or non-ASCII key symbols.
++fn key_can_generate_text(key: Key) -> bool {
++	matches!(
++		key,
++		Key::Space | Key::Minus | Key::Quote | Key::IntlBackslash
++	) || key.symbol_or_name().len() == 1
++}
++
++pub(crate) fn rewrite_newline_shortcuts(input: &mut InputState, bindings: &Keybinds) {
++	let mut suppress_text = false;
++	input.events.retain_mut(|event| {
++		if suppress_text {
++			suppress_text = false;
++			if matches!(event, Event::Text(_)) {
++				return false;
++			}
++		}
++		// egui-winit appends a printable Event::Text immediately after Event::Key in the same
++		// on_keyboard_input branch; only that adjacent, possible companion text is suppressed.
++		if let Event::Key {
++			key,
++			pressed: true,
++			repeat,
++			modifiers,
++			..
++		} = event
++		{
++			let bound = bindings.chords(KeybindAction::InsertNewLine).any(|chord| {
++				chord.modifiers == modifier_bits(*modifiers)
++					&& key_name_to_egui(&chord.key) == Some(*key)
++			});
++			if bound {
++				suppress_text = key_can_generate_text(*key)
++					&& !modifiers.ctrl
++					&& !modifiers.command
++					&& !modifiers.mac_cmd;
++				if *repeat {
++					// A held key: the repeat belongs to the shortcut, so the editor must not
++					// see it (Backspace would delete the newline), and it adds no newline.
++					return false;
++				}
++				*event = Event::Paste("\n".to_owned());
++				return true;
++			}
++		}
++		if let Event::PointerButton {
++			button,
++			pressed: true,
++			modifiers,
++			..
++		} = event
++			&& bindings.chords(KeybindAction::InsertNewLine).any(|chord| {
++				chord.modifiers == modifier_bits(*modifiers)
++					&& button_from_name(&chord.key) == Some(*button)
++			}) {
++			*event = Event::Paste("\n".to_owned());
++		}
++		true
+ 	});
+-	matched && input.consume_key(egui_modifiers(chord.modifiers), key)
+ }
+ 
+ /// Removes this frame's presses of `button` when one matches, like `consume_key`.
+@@ -819,6 +982,28 @@ fn shortcut_button(
+ ) -> egui::Response {
+ 	let colors = design::palette(ui);
+ 	let (rect, response) = ui.allocate_exact_size(egui::vec2(152.0, 34.0), egui::Sense::click());
++	let key_parts = if active || chord.key.is_empty() {
++		None
++	} else {
++		Some(chord_parts(chord))
++	};
++	response.widget_info(|| {
++		let accessible_label = if active {
++			crate::i18n::translate("keybinds-shortcut-button-recording")
++		} else if chord.key.is_empty() {
++			crate::i18n::translate("keybinds-shortcut-button-unassigned")
++		} else {
++			let parts = key_parts
++				.as_ref()
++				.expect("assigned shortcuts have key parts");
++			format!(
++				"{}: {}",
++				crate::i18n::translate("keybinds-shortcut-button-assigned"),
++				parts.join(" + ")
++			)
++		};
++		egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &accessible_label)
++	});
+ 	let fill = if active {
+ 		colors.accent.gamma_multiply(0.18)
+ 	} else if blink > 0.0 {
+@@ -847,7 +1032,7 @@ fn shortcut_button(
+ 		ui.painter().text(
+ 			rect.center(),
+ 			egui::Align2::CENTER_CENTER,
+-			"Press keys…",
++			crate::i18n::translate("keybinds-shortcut-label-recording"),
+ 			egui::FontId::new(12.0, design::medium_family(ui.ctx())),
+ 			colors.text_strong,
+ 		);
+@@ -855,7 +1040,11 @@ fn shortcut_button(
+ 	}
+ 
+ 	let font = egui::FontId::new(11.0, design::medium_family(ui.ctx()));
+-	let labels = chord_parts(chord);
++	let labels = if let Some(parts) = key_parts {
++		parts
++	} else {
++		vec![crate::i18n::translate("keybinds-shortcut-label-unassigned")]
++	};
+ 	let widths: Vec<f32> = labels
+ 		.iter()
+ 		.map(|label| {
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index cc525d1a..084c0e49 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -4594,10 +4594,31 @@ impl MessagingUi {
+ 			None
+ 		};
+ 		let demo = state.demo;
+-		let enter = keyboard_enabled
++		let composer_shortcuts = keyboard_enabled
+ 			&& !self.ime_active
+ 			&& !ime_this_frame
+-			&& ctx.memory(|m| m.has_focus(composer_id))
++			&& ctx.memory(|m| m.has_focus(composer_id));
++		// Tab moves focus before a focused widget reads it, so a newline bound to Tab must lock
++		// it here; the rewrite below turns it into the newline.
++		let newline_on_tab = composer_shortcuts
++			&& self
++				.keybinds
++				.chords(model::KeybindAction::InsertNewLine)
++				.any(|chord| chord.key == "Tab");
++		if newline_on_tab {
++			ctx.memory_mut(|m| {
++				m.set_focus_lock_filter(
++					composer_id,
++					egui::EventFilter {
++						tab: true,
++						horizontal_arrows: true,
++						vertical_arrows: true,
++						escape: editing_here,
++					},
++				)
++			});
++		}
++		let enter = composer_shortcuts
+ 			&& ctx.input_mut(|i| {
+ 				self.keybinds
+ 					.chords(model::KeybindAction::SendMessage)
+@@ -4627,6 +4648,13 @@ impl MessagingUi {
+ 		let can_create_poll =
+ 			!editing_here && self.slash_commands.active.is_none() && state.can_create_poll(channel);
+ 		let application_command = !editing_here && self.slash_commands.active.is_some();
++		if composer_shortcuts && !application_command {
++			// Claim exact chords before formatting and editing shortcuts match modifiers loosely;
++			// bound repeats are dropped here too, so a held key cannot act twice.
++			ctx.input_mut(|input| {
++				crate::keybinds::rewrite_newline_shortcuts(input, &self.keybinds);
++			});
++		}
+ 		let can_send = if let Some((edit_channel, message)) = editing_key {
+ 			state.freshness == Freshness::Fresh
+ 				&& state.can_edit(edit_channel, message)
+@@ -4974,7 +5002,8 @@ impl MessagingUi {
+                             rich_layout.select_deleted_inline(ctx, composer_id);
+                         }
+                         let selection = text_menu::selection_for_menu(ctx, composer_id);
+-                        let char_limit = max_content + if editing_here { 0 } else { model::message_options::PREFIX_ALLOWANCE };
++						let char_limit = max_content
++							+ if editing_here { 0 } else { model::message_options::PREFIX_ALLOWANCE };
+                         if keyboard_enabled && !self.ime_active && !ime_this_frame {
+                             composer_text::paste_link_on_selection(ctx, composer_id, draft, char_limit);
+                         }
+@@ -5049,6 +5078,7 @@ impl MessagingUi {
+                                         ..Default::default()
+                                     })
+                                     .char_limit(char_limit)
++                                    .return_key(None)
+                                     .desired_rows(1)
+                                     .desired_width(f32::INFINITY)
+                                     // Horizontal layouts reserve the interaction height, including around icons.
+@@ -12248,6 +12278,214 @@ mod composer_tests {
+ 		}
+ 	}
+ 
++	#[test]
++	fn composer_unbound_return_and_custom_newline_preserve_text_input() {
++		let ctx = egui::Context::default();
++		let mut state = edit_state();
++		let channel = state.selected.unwrap();
++		state.drafts.insert(channel, "draft".into());
++		let mut view = MessagingUi::default();
++		view.keybinds.custom.push(model::CustomBinding {
++			action: model::KeybindAction::InsertNewLine,
++			chord: model::KeyChord::new("L", model::keybinds::CTRL),
++		});
++		view.keybinds.custom.push(model::CustomBinding {
++			action: model::KeybindAction::InsertNewLine,
++			chord: model::KeyChord::new("J", 0),
++		});
++		let mut commands = vec![];
++		let mut editor = egui::Id::NULL;
++		ctx.run_ui(Default::default(), |ui| {
++			editor = ui.make_persistent_id("message-input");
++			view.composer(ui, &mut state, channel, &ctx, &mut commands);
++		})
++		.drop_without_applying_deltas();
++		ctx.memory_mut(|memory| memory.request_focus(editor));
++		let key = |key, modifiers| egui::Event::Key {
++			key,
++			physical_key: None,
++			pressed: true,
++			repeat: false,
++			modifiers,
++		};
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![
++				key(egui::Key::Enter, egui::Modifiers::SHIFT),
++				egui::Event::Text(" after".into()),
++			],
++		);
++		assert_eq!(
++			state.drafts[&channel], "draft\n after",
++			"Default Shift+Enter precedes following text in the same frame"
++		);
++		view.keybinds.insert_new_line = model::KeyChord::new("", 0);
++
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![key(egui::Key::Enter, egui::Modifiers::SHIFT)],
++		);
++		assert_eq!(
++			state.drafts[&channel], "draft\n after",
++			"Unbound Shift+Enter is inert"
++		);
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![egui::Event::Text(" typed".into())],
++		);
++		assert!(ctx.memory(|memory| memory.has_focus(editor)));
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![egui::Event::Paste(" pasted\ntext".into())],
++		);
++		let clipboard = view
++			.attachment_paste_requested
++			.take()
++			.expect("ordinary paste enters the clipboard worker");
++		assert_eq!(clipboard.target, editor);
++		let pasted = clipboard.text.expect("clipboard text is retained");
++		view.upload_busy = false;
++		view.pasted_text = Some((channel, editor, pasted));
++		edit_frame(&ctx, &mut view, &mut state, vec![]);
++		let text = state.drafts[&channel].clone();
++		assert_eq!(text, "draft\n after typed pasted\ntext");
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![key(
++				egui::Key::L,
++				egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
++			)],
++		);
++		assert_eq!(state.drafts[&channel], text, "Chord matching is exact");
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![key(egui::Key::L, egui::Modifiers::CTRL)],
++		);
++		assert_eq!(state.drafts[&channel], format!("{text}\n"));
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![
++				key(egui::Key::J, egui::Modifiers::NONE),
++				egui::Event::Text("j".into()),
++				key(egui::Key::K, egui::Modifiers::NONE),
++				egui::Event::Text("k".into()),
++			],
++		);
++		assert_eq!(
++			state.drafts[&channel],
++			format!("{text}\n\nk"),
++			"A newline binding suppresses only its companion text and keeps later text ordered"
++		);
++		view.keybinds.custom.push(model::CustomBinding {
++			action: model::KeybindAction::InsertNewLine,
++			chord: model::KeyChord::new("B", model::keybinds::PRIMARY | model::keybinds::SHIFT),
++		});
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![key(
++				egui::Key::B,
++				egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
++			)],
++		);
++		assert_eq!(
++			state.drafts[&channel],
++			format!("{text}\n\nk\n"),
++			"The exact newline chord takes precedence over a permissive Bold match"
++		);
++		// A Send press in the same frame does not swallow the other newline events.
++		let before_send = state.drafts[&channel].clone();
++		let commands = edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![
++				key(egui::Key::J, egui::Modifiers::NONE),
++				key(egui::Key::Enter, egui::Modifiers::NONE),
++			],
++		);
++		let sent = commands
++			.iter()
++			.find_map(|command| match command {
++				Command::Send { content, .. } => Some(content.clone()),
++				_ => None,
++			})
++			.expect("The Send press still sends");
++		assert_eq!(
++			sent,
++			format!("{before_send}\n"),
++			"The newline press beside Send is rewritten, not skipped"
++		);
++		// A held key auto-repeats; each repeat must not insert another newline.
++		state.drafts.insert(channel, "held".into());
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![
++				key(egui::Key::J, egui::Modifiers::NONE),
++				egui::Event::Text("j".into()),
++				{
++					let mut repeat = key(egui::Key::J, egui::Modifiers::NONE);
++					if let egui::Event::Key { repeat: flag, .. } = &mut repeat {
++						*flag = true;
++					}
++					repeat
++				},
++				egui::Event::Text("j".into()),
++			],
++		);
++		assert_eq!(
++			state.drafts[&channel]
++				.chars()
++				.filter(|c| *c == '\n')
++				.count(),
++			1,
++			"A held key inserts one newline"
++		);
++		assert_eq!(
++			state.drafts[&channel].replace('\n', ""),
++			"held",
++			"A repeat's text is suppressed with its newline"
++		);
++		// A repeat of a bound key is the shortcut's, not the editor's: held Backspace must not
++		// delete the newline it just inserted.
++		state.drafts.insert(channel, "kept".into());
++		view.keybinds.insert_new_line = model::KeyChord::new("Backspace", 0);
++		ctx.input_mut(|i| i.keys_down.insert(egui::Key::Backspace));
++		edit_frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![{
++				let mut repeat = key(egui::Key::Backspace, egui::Modifiers::NONE);
++				if let egui::Event::Key { repeat: flag, .. } = &mut repeat {
++					*flag = true;
++				}
++				repeat
++			}],
++		);
++		assert_eq!(
++			state.drafts[&channel], "kept",
++			"A held bound key deletes nothing"
++		);
++	}
++
+ 	#[test]
+ 	fn rendering_does_not_hide_saved_drafts_and_clears_survive_hydration() {
+ 		let mut state = State {
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index d1fe6f23..e741d7a6 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -1,5 +1,5 @@
+ //! User settings modal in Discord's layout: a sidebar of pages on the left, the selected page
+-//! on the right, and a round close control with its Escape hint.
++//! on the right, and a round close control with an Escape hint when its close shortcut is Escape.
+ use crate::{MessagingUi, design, i18n::Language, icons};
+ use client_core::State;
+ use egui::RichText;
+@@ -425,6 +425,11 @@ impl MessagingUi {
+ 		let width = size.x.clamp(280.0, 1100.0);
+ 		let height = size.y.clamp(240.0, 820.0);
+ 		let wide = width >= 620.0;
++		let previous_page = self.settings.page;
++		if !matches!(previous_page, Page::Keybinds | Page::Voice) {
++			self.keybind_capture = None;
++		}
++		let keybind_capture_was_active = self.keybind_capture.is_some();
+ 		let modal = egui::Modal::new(egui::Id::unique("user-settings"))
+ 			.backdrop_color(egui::Color32::from_black_alpha(180))
+ 			.frame(
+@@ -479,6 +484,10 @@ impl MessagingUi {
+ 						} else {
+ 							self.settings.page.description(self.language)
+ 						};
++						let close_on_escape = self
++							.keybinds
++							.chords(model::KeybindAction::CloseOverlay)
++							.any(|chord| chord.key == "Escape" && chord.modifiers == 0);
+ 						ui.horizontal_top(|ui| {
+ 							ui.vertical(|ui| {
+ 								ui.spacing_mut().item_spacing.y = 2.0;
+@@ -490,7 +499,7 @@ impl MessagingUi {
+ 								);
+ 							});
+ 							ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+-								if close_control(ui).clicked() {
++								if close_control_with_hint(ui, close_on_escape).clicked() {
+ 									self.settings.open = false;
+ 								}
+ 							});
+@@ -544,6 +553,9 @@ impl MessagingUi {
+ 								};
+ 								ui.set_width((ui.available_width() - scroll_padding).min(720.0));
+ 								ui.spacing_mut().item_spacing.y = 12.0;
++								if self.settings.page != previous_page {
++									self.keybind_capture = None;
++								}
+ 								let query = self.settings.query.to_lowercase();
+ 								if !Page::ALL.into_iter().any(|p| {
+ 									p.offered(signed_out) && p.matches(&query, self.language)
+@@ -557,6 +569,7 @@ impl MessagingUi {
+ 										.color(colors.text_strong),
+ 									);
+ 									ui.weak(self.language.text("search-suggestion"));
++									self.keybind_capture = None;
+ 									return;
+ 								}
+ 								match self.settings.page {
+@@ -609,10 +622,13 @@ impl MessagingUi {
+ 							});
+ 					});
+ 			});
+-		if modal.should_close() {
++		if modal.backdrop_response.clicked() || modal.response.should_close() {
+ 			self.settings.open = false;
+ 		}
+-		if self.keybind_capture.is_none()
++		if !keybind_capture_was_active
++			&& self.keybind_capture.is_none()
++			&& modal.is_top_modal
++			&& !modal.any_popup_open
+ 			&& ctx.input_mut(|input| {
+ 				self.keybinds
+ 					.chords(model::KeybindAction::CloseOverlay)
+@@ -621,6 +637,7 @@ impl MessagingUi {
+ 			self.settings.open = false;
+ 		}
+ 		if !self.settings.open {
++			self.keybind_capture = None;
+ 			self.settings.messaging_permissions.requested = false;
+ 		}
+ 	}
+@@ -1858,13 +1875,23 @@ pub(super) fn nav_item(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::
+ 
+ /// Discord's round close button with the "ESC" hint underneath.
+ pub(super) fn close_control(ui: &mut egui::Ui) -> egui::Response {
++	close_control_with_hint(ui, true)
++}
++
++fn close_control_with_hint(ui: &mut egui::Ui, show_escape_hint: bool) -> egui::Response {
+ 	let colors = design::palette(ui);
+-	let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, 56.0), egui::Sense::click());
++	let height = if show_escape_hint { 56.0 } else { 36.0 };
++	let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, height), egui::Sense::click());
++	let title = if show_escape_hint {
++		"settings-close-control-close-settings-esc"
++	} else {
++		"channel-menu-show-close"
++	};
+ 	response.widget_info(|| {
+ 		egui::WidgetInfo::labeled(
+ 			egui::Role::Button,
+ 			ui.is_enabled(),
+-			crate::i18n::translate("settings-close-control-close-settings-esc"),
++			crate::i18n::translate(title),
+ 		)
+ 	});
+ 	let hot = response.hovered() || response.has_focus();
+@@ -1889,16 +1916,16 @@ pub(super) fn close_control(ui: &mut egui::Ui) -> egui::Response {
+ 			colors.muted
+ 		},
+ 	);
+-	ui.painter().text(
+-		egui::pos2(rect.center().x, rect.bottom() - 6.0),
+-		egui::Align2::CENTER_CENTER,
+-		"ESC",
+-		egui::FontId::new(11.0, design::semibold_family(ui.ctx())),
+-		colors.muted,
+-	);
+-	response.on_hover_text(crate::i18n::translate(
+-		"settings-close-control-close-settings-esc",
+-	))
++	if show_escape_hint {
++		ui.painter().text(
++			egui::pos2(rect.center().x, rect.bottom() - 6.0),
++			egui::Align2::CENTER_CENTER,
++			"ESC",
++			egui::FontId::new(11.0, design::semibold_family(ui.ctx())),
++			colors.muted,
++		);
++	}
++	response.on_hover_text(crate::i18n::translate(title))
+ }
+ 
+ /// Dark, light or system cards with a miniature of each palette and a radio marker.
+@@ -2233,4 +2260,35 @@ mod keybind_tests {
+ 			}
+ 		}
+ 	}
++
++	#[test]
++	fn stale_keybind_capture_does_not_block_settings_escape() {
++		let ctx = egui::Context::default();
++		let mut state = State::default();
++		let mut view = MessagingUi::default();
++		view.settings.open = true;
++		view.settings.page = Page::Keybinds;
++		ctx.run_ui(egui::RawInput::default(), |ui| {
++			view.show_settings(ui.ctx(), &mut state, &mut vec![]);
++		})
++		.drop_without_applying_deltas();
++		view.keybind_capture = Some(crate::keybinds::CaptureTarget::Custom(0));
++		view.settings.page = Page::General;
++		ctx.run_ui(
++			egui::RawInput {
++				events: vec![egui::Event::Key {
++					key: egui::Key::Escape,
++					physical_key: None,
++					pressed: true,
++					repeat: false,
++					modifiers: egui::Modifiers::NONE,
++				}],
++				..Default::default()
++			},
++			|ui| view.show_settings(ui.ctx(), &mut state, &mut vec![]),
++		)
++		.drop_without_applying_deltas();
++		assert!(!view.settings.open);
++		assert!(view.keybind_capture.is_none());
++	}
+ }

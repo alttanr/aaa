@@ -1,0 +1,898 @@
+diff --git a/apps/desktop/src/app_settings.rs b/apps/desktop/src/app_settings.rs
+index da9555c1a..8e8d21e34 100644
+--- a/apps/desktop/src/app_settings.rs
++++ b/apps/desktop/src/app_settings.rs
+@@ -56,6 +56,8 @@ impl Settings {
+ 			convert_emoticons: ui.convert_emoticons,
+ 			hide_blocked_messages: ui.hide_blocked_messages,
+ 			hide_ignored_messages: ui.hide_ignored_messages,
++			silent_typing: ui.silent_typing.clone(),
++			prefer_friend_nickname: ui.prefer_friend_nickname,
+ 			preload_on_hover: ui.preload_on_hover,
+ 			auto_idle: ui.auto_idle,
+ 			hide_title_bar: ui.hide_title_bar,
+@@ -113,6 +115,10 @@ impl Settings {
+ 		ui.convert_emoticons = value.convert_emoticons;
+ 		ui.hide_blocked_messages = value.hide_blocked_messages;
+ 		ui.hide_ignored_messages = value.hide_ignored_messages;
++		ui.silent_typing = value.silent_typing.clone();
++		ui.silent_typing_locations = value.silent_typing.locations_text();
++		ui.silent_typing_locations_error = false;
++		ui.prefer_friend_nickname = value.prefer_friend_nickname;
+ 		ui.preload_on_hover = value.preload_on_hover;
+ 		ui.auto_idle = value.auto_idle;
+ 		ui.hide_title_bar = value.hide_title_bar;
+@@ -577,6 +583,34 @@ mod tests {
+ 		assert!(settings.state.dirty);
+ 	}
+ 
++	#[test]
++	fn silent_typing_and_friend_nickname_restore_and_track_user_changes() {
++		let mut settings = Settings {
++			loaded: true,
++			..Default::default()
++		};
++		settings.current.silent_typing = model::SilentTyping {
++			enabled: true,
++			default_hidden: true,
++			locations: vec![model::Id(20), model::Id(10)],
++		};
++		settings.current.prefer_friend_nickname = true;
++		let mut ui = ui::MessagingUi::default();
++		settings.apply(&mut ui);
++		assert_eq!(ui.silent_typing, settings.current.silent_typing);
++		assert_eq!(ui.silent_typing_locations, "20,10");
++		assert!(ui.prefer_friend_nickname);
++		settings.observe(&ui);
++		assert!(!settings.state.dirty);
++
++		ui.silent_typing.enabled = false;
++		ui.prefer_friend_nickname = false;
++		settings.observe(&ui);
++		assert!(!settings.current.silent_typing.enabled);
++		assert!(!settings.current.prefer_friend_nickname);
++		assert!(settings.state.dirty);
++	}
++
+ 	#[test]
+ 	fn legacy_preferences_without_voice_settings_keep_suppression_disabled() {
+ 		let current: AppPreferences = serde_json::from_str("{}").unwrap();
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index 39150e0a2..001779046 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -833,6 +833,8 @@ pub struct State {
+ 	pub profile_cache: profile::ProfileCache,
+ 	/// Device preference for which profile cosmetics are shown and loaded.
+ 	pub profile_cosmetics: model::CosmeticPreferences,
++	/// Device preference: a confirmed friend's private nickname wins over a server nickname.
++	pub prefer_friend_nickname: bool,
+ 	pub own_profile: profile::OwnProfile,
+ 	pub badge_editor: profile::BadgeEditor,
+ 	pub invites: invites::Cache,
+@@ -1072,6 +1074,7 @@ impl Default for State {
+ 			profile_request: 0,
+ 			profile_cache: Default::default(),
+ 			profile_cosmetics: Default::default(),
++			prefer_friend_nickname: false,
+ 			own_profile: Default::default(),
+ 			badge_editor: Default::default(),
+ 			invites: Default::default(),
+diff --git a/crates/client-core/src/permissions_tests.rs b/crates/client-core/src/permissions_tests.rs
+index a8758e967..2030d9449 100644
+--- a/crates/client-core/src/permissions_tests.rs
++++ b/crates/client-core/src/permissions_tests.rs
+@@ -1719,6 +1719,76 @@ fn history_freshness_does_not_disable_authorized_sending() {
+ 	assert!(!state.can_send(Id(20)) && !state.can_attach(Id(20)));
+ }
+ 
++#[test]
++fn a_friend_nickname_applies_only_to_message_rendering() {
++	let mut state = state();
++	let mut message = state.timeline.get(Id(100)).unwrap().clone();
++	message.author.id = Id(3);
++	message.author.name = "Synthetic friend".into();
++	message.author_nick = Some("Server nick".into());
++	state
++		.apply_user_action(crate::user_actions::Event::Friends(Some(vec![(
++			message.author.clone(),
++			"synthetic.handle".into(),
++		)])))
++		.unwrap();
++	state
++		.apply_user_action(crate::user_actions::Event::Nickname {
++			user: message.author.id,
++			text: "Private name".into(),
++		})
++		.unwrap();
++	// Rendering prefers the nickname only once the owner turns the preference on.
++	assert_eq!(state.message_render_name(&message), "Server nick");
++	state.set_prefer_friend_nickname(true);
++	assert_eq!(state.message_render_name(&message), "Private name");
++	// The shared resolver is unchanged, so typing pills and notification senders keep the
++	// names they showed before this preference existed.
++	assert_eq!(state.message_author_name(&message), "Server nick");
++	message.author.webhook = true;
++	assert_eq!(state.message_render_name(&message), "Synthetic friend");
++	assert_eq!(state.message_author_name(&message), "Synthetic friend");
++	message.author.webhook = false;
++
++	// A later friend snapshot that omits this user ends the friendship, so the private
++	// nickname must stop applying instead of outliving it.
++	state
++		.apply_user_action(crate::user_actions::Event::Friends(Some(Vec::new())))
++		.unwrap();
++	assert_eq!(state.friend_nickname(message.author.id), None);
++	assert_eq!(state.message_render_name(&message), "Server nick");
++
++	// The same holds when the friendship becomes unknown: that empties the friend set but
++	// cannot prune the nickname, so applying it would name a user who is no longer a friend.
++	state
++		.apply_user_action(crate::user_actions::Event::Friends(Some(vec![(
++			message.author.clone(),
++			"synthetic.handle".into(),
++		)])))
++		.unwrap();
++	state
++		.apply_user_action(crate::user_actions::Event::Nickname {
++			user: message.author.id,
++			text: "Private name".into(),
++		})
++		.unwrap();
++	assert_eq!(state.message_render_name(&message), "Private name");
++	state
++		.apply_user_action(crate::user_actions::Event::Friends(None))
++		.unwrap();
++	assert_eq!(
++		state.friend_nickname(message.author.id),
++		Some("Private name")
++	);
++	assert_eq!(
++		state.message_render_name(&message),
++		"Server nick",
++		"an unknown friendship never applies a retained nickname"
++	);
++	// The shared resolver ignores the preference entirely, so it never sees the nickname.
++	assert_eq!(state.message_author_name(&message), "Server nick");
++}
++
+ #[test]
+ fn optimistic_edits_and_pins_roll_back_without_overwriting_newer_content() {
+ 	let mut state = state();
+diff --git a/crates/client-core/src/typing.rs b/crates/client-core/src/typing.rs
+index c644ed8f5..82b756e48 100644
+--- a/crates/client-core/src/typing.rs
++++ b/crates/client-core/src/typing.rs
+@@ -208,12 +208,20 @@ impl State {
+ 			.min()
+ 	}
+ 	/// This account's typing indicator for `channel`, at most once per `TYPING_RESEND`, and
+-	/// only while it could send a message there.
+-	pub fn prepare_typing(&mut self, channel: Id, now: Instant) -> Option<crate::Command> {
++	/// only while it could send a message there and the local preference allows it.
++	pub fn prepare_typing(
++		&mut self,
++		channel: Id,
++		now: Instant,
++		silent: &model::SilentTyping,
++	) -> Option<crate::Command> {
+ 		if !self.gateway_connected
+ 			|| self.freshness == Freshness::Unavailable
+ 			|| !self.can_send(channel)
+-		{
++			|| !silent.allows(
++				channel,
++				self.channel(channel).and_then(|channel| channel.guild),
++			) {
+ 			return None;
+ 		}
+ 		for slot in &mut self.typing.sent {
+@@ -409,32 +417,52 @@ mod tests {
+ 		let mut state = state();
+ 		let now = Instant::now();
+ 		assert!(matches!(
+-			state.prepare_typing(Id(10), now),
++			state.prepare_typing(Id(10), now, &model::SilentTyping::default()),
+ 			Some(crate::Command::Typing { channel: Id(10) })
+ 		));
+ 		assert!(
+ 			state
+-				.prepare_typing(Id(10), now + Duration::from_secs(7))
++				.prepare_typing(
++					Id(10),
++					now + Duration::from_secs(7),
++					&model::SilentTyping::default(),
++				)
+ 				.is_none()
+ 		);
+-		assert!(state.prepare_typing(Id(10), now + TYPING_RESEND).is_some());
++		assert!(
++			state
++				.prepare_typing(Id(10), now + TYPING_RESEND, &model::SilentTyping::default(),)
++				.is_some()
++		);
+ 		// Sending a message ends the indicator, so the next keystroke starts a new one.
+ 		state.typing_message(&message(1, 10));
+ 		assert!(
+ 			state
+-				.prepare_typing(Id(10), now + Duration::from_secs(9))
++				.prepare_typing(
++					Id(10),
++					now + Duration::from_secs(9),
++					&model::SilentTyping::default(),
++				)
+ 				.is_some()
+ 		);
+ 		// Only for the open conversation, and only while connected.
+ 		assert!(
+ 			state
+-				.prepare_typing(Id(11), now + Duration::from_secs(30))
++				.prepare_typing(
++					Id(11),
++					now + Duration::from_secs(30),
++					&model::SilentTyping::default(),
++				)
+ 				.is_none()
+ 		);
+ 		state.gateway_connected = false;
+ 		assert!(
+ 			state
+-				.prepare_typing(Id(10), now + Duration::from_secs(60))
++				.prepare_typing(
++					Id(10),
++					now + Duration::from_secs(60),
++					&model::SilentTyping::default(),
++				)
+ 				.is_none()
+ 		);
+ 	}
+@@ -443,13 +471,21 @@ mod tests {
+ 	fn switching_drafts_keeps_each_channels_outgoing_throttle() {
+ 		let mut state = state();
+ 		let now = Instant::now();
+-		assert!(state.prepare_typing(Id(10), now).is_some());
++		assert!(
++			state
++				.prepare_typing(Id(10), now, &model::SilentTyping::default())
++				.is_some()
++		);
+ 		state.select(Id(11)).unwrap();
+ 		state.freshness = Freshness::Fresh;
+ 		state.history_pending = false;
+ 		assert!(
+ 			state
+-				.prepare_typing(Id(11), now + Duration::from_secs(1))
++				.prepare_typing(
++					Id(11),
++					now + Duration::from_secs(1),
++					&model::SilentTyping::default(),
++				)
+ 				.is_some()
+ 		);
+ 		state.select(Id(10)).unwrap();
+@@ -457,19 +493,39 @@ mod tests {
+ 		state.history_pending = false;
+ 		assert!(
+ 			state
+-				.prepare_typing(Id(10), now + Duration::from_secs(2))
++				.prepare_typing(
++					Id(10),
++					now + Duration::from_secs(2),
++					&model::SilentTyping::default(),
++				)
+ 				.is_none()
+ 		);
+-		assert!(state.prepare_typing(Id(10), now + TYPING_RESEND).is_some());
++		assert!(
++			state
++				.prepare_typing(Id(10), now + TYPING_RESEND, &model::SilentTyping::default(),)
++				.is_some()
++		);
+ 		// Only the channel whose own message arrived gets a fresh indicator immediately.
+ 		state.typing_message(&message(1, 11));
+ 		state.select(Id(11)).unwrap();
+ 		state.freshness = Freshness::Fresh;
+ 		state.history_pending = false;
+-		assert!(state.prepare_typing(Id(11), now + TYPING_RESEND).is_some());
++		assert!(
++			state
++				.prepare_typing(Id(11), now + TYPING_RESEND, &model::SilentTyping::default(),)
++				.is_some()
++		);
+ 		state.typing.sent = [Some((Id(99), now)); SENT_TYPING];
+-		assert!(state.prepare_typing(Id(11), now).is_none());
+-		assert!(state.prepare_typing(Id(11), now + TYPING_RESEND).is_some());
++		assert!(
++			state
++				.prepare_typing(Id(11), now, &model::SilentTyping::default())
++				.is_none()
++		);
++		assert!(
++			state
++				.prepare_typing(Id(11), now + TYPING_RESEND, &model::SilentTyping::default(),)
++				.is_some()
++		);
+ 	}
+ 
+ 	#[test]
+@@ -634,4 +690,49 @@ mod tests {
+ 			assert_eq!(state.typing_users(now).collect::<Vec<_>>(), vec![Id(3)]);
+ 		}
+ 	}
++
++	#[test]
++	fn silent_typing_blocks_only_listed_locations_and_never_consumes_the_throttle() {
++		let mut state = state();
++		state.freshness = Freshness::Fresh;
++		state.history_pending = false;
++		let now = Instant::now();
++		let mut silent = model::SilentTyping {
++			enabled: true,
++			default_hidden: true,
++			..model::SilentTyping::default()
++		};
++		assert!(silent.set_locations_text("11"));
++		assert!(
++			state.prepare_typing(Id(10), now, &silent).is_none(),
++			"a hidden location produces no outbound indicator"
++		);
++		state.select(Id(11)).unwrap();
++		state.freshness = Freshness::Fresh;
++		state.history_pending = false;
++		assert!(
++			state.prepare_typing(Id(11), now, &silent).is_some(),
++			"an allowed location keeps typing"
++		);
++		// The hidden channel was not charged, so enabling it takes effect immediately.
++		state.select(Id(10)).unwrap();
++		state.freshness = Freshness::Fresh;
++		state.history_pending = false;
++		silent.enabled = false;
++		assert!(state.prepare_typing(Id(10), now, &silent).is_some());
++		// With the reverse default, only listed locations are hidden.
++		silent.enabled = true;
++		silent.default_hidden = false;
++		assert!(
++			state
++				.prepare_typing(Id(10), now + TYPING_RESEND, &silent)
++				.is_some()
++		);
++		assert!(silent.set_locations_text("10"));
++		assert!(
++			state
++				.prepare_typing(Id(10), now + TYPING_RESEND * 2, &silent)
++				.is_none()
++		);
++	}
+ }
+diff --git a/crates/client-core/src/user_actions.rs b/crates/client-core/src/user_actions.rs
+index fc5b14f52..015cc22fa 100644
+--- a/crates/client-core/src/user_actions.rs
++++ b/crates/client-core/src/user_actions.rs
+@@ -301,6 +301,30 @@ impl State {
+ 	pub fn user_display_name<'a>(&'a self, user: &'a model::User) -> &'a str {
+ 		self.friend_nickname(user.id).unwrap_or(&user.name)
+ 	}
++	/// Device preference: a confirmed friend's private nickname wins over a server nickname.
++	pub fn set_prefer_friend_nickname(&mut self, prefer: bool) {
++		self.prefer_friend_nickname = prefer;
++	}
++	/// The author label message rendering shows. The friend-nickname preference applies only
++	/// here, so typing pills, notifications and every other caller of the shared resolver
++	/// keep the names they showed before this preference existed.
++	pub fn message_render_name<'a>(&'a self, message: &'a model::Message) -> &'a str {
++		if message.author.webhook {
++			return &message.author.name;
++		}
++		if self.prefer_friend_nickname
++			// A nickname only describes a current friendship. The friend set is authoritative
++			// even when block state is unknown, so this does not go through `friend()`.
++			&& self
++				.user_actions
++				.friends
++				.contains_key(&message.author.id)
++			&& let Some(nick) = self.friend_nickname(message.author.id)
++		{
++			return nick;
++		}
++		self.message_author_name(message)
++	}
+ 	pub fn message_author_name<'a>(&'a self, message: &'a model::Message) -> &'a str {
+ 		if message.author.webhook {
+ 			return &message.author.name;
+@@ -709,6 +733,17 @@ impl State {
+ 				}
+ 			}
+ 			self.user_actions.friends_known = true;
++			// A snapshot is authoritative for who is a friend, so a private nickname or a
++			// friendship start only survives while the friendship does: drop entries for
++			// users it no longer lists.
++			let Actions {
++				friends,
++				nicknames,
++				friends_since,
++				..
++			} = &mut self.user_actions;
++			nicknames.retain(|user, _| friends.contains_key(user));
++			friends_since.retain(|user, _| friends.contains_key(user));
+ 		}
+ 		Ok(())
+ 	}
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index e82442a98..888bc763e 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -110,6 +110,10 @@ pub struct AppPreferences {
+ 	/// First-run setup finished or skipped; absent in older preferences, so existing installs
+ 	/// see it once too.
+ 	pub setup_done: bool,
++	/// This account's outbound typing indicators; local only, never sent to Discord.
++	pub silent_typing: model::SilentTyping,
++	/// Show a confirmed friend's private nickname before a server nickname where both exist.
++	pub prefer_friend_nickname: bool,
+ }
+ impl Default for AppPreferences {
+ 	fn default() -> Self {
+@@ -157,6 +161,8 @@ impl Default for AppPreferences {
+ 			time_format: Default::default(),
+ 			diagnostics_log: diagnostics::Level::Off,
+ 			setup_done: false,
++			silent_typing: Default::default(),
++			prefer_friend_nickname: false,
+ 		}
+ 	}
+ }
+@@ -182,6 +188,7 @@ impl AppPreferences {
+ 			&& self.muted_users.len() <= 64
+ 			&& self.keybinds.is_valid()
+ 			&& self.image_cache.is_valid()
++			&& self.silent_typing.is_valid()
+ 			&& [&self.voice_input, &self.voice_output]
+ 				.into_iter()
+ 				.all(|value| value.as_ref().is_none_or(|value| value.len() <= 1024))
+@@ -2193,6 +2200,15 @@ mod tests {
+ 	fn app_preferences_round_trip_and_reject_invalid_replacement() {
+ 		let store = LocalStore::initialize(Connection::open_in_memory().unwrap()).unwrap();
+ 		assert_eq!(store.app_preferences().unwrap(), AppPreferences::default());
++		let mut silent = AppPreferences::default();
++		silent.silent_typing.locations = vec![Id(7), Id(7)];
++		assert!(!silent.is_valid());
++		silent.silent_typing.locations = (1..=model::SilentTyping::MAX_LOCATIONS as u64)
++			.map(Id)
++			.collect();
++		assert!(silent.is_valid());
++		silent.silent_typing.locations.push(Id(65));
++		assert!(!silent.is_valid());
+ 		let legacy: AppPreferences =
+ 			serde_json::from_str(r#"{"voice_noise_suppression":true}"#).unwrap();
+ 		assert!(legacy.voice_processing.is_none());
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 8c9b2e344..9d36860ea 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -34,6 +34,131 @@ pub mod server_roles;
+ pub mod server_settings;
+ pub use reading_preferences::ReadingPreferences;
+ mod cache_preferences;
++/// Device-local suppression of this account's outbound typing indicators. `locations` holds
++/// channel or guild IDs whose behaviour differs from `default_hidden`; the list is capped and
++/// duplicate-free so one preference cannot grow without bound.
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct SilentTyping {
++	pub enabled: bool,
++	/// Suppress unless a listed channel or guild is typing; otherwise suppress only listed ones.
++	pub default_hidden: bool,
++	pub locations: Vec<Id>,
++}
++impl SilentTyping {
++	pub const MAX_LOCATIONS: usize = 64;
++	pub const MAX_LOCATIONS_TEXT: usize = 1024;
++
++	pub fn is_valid(&self) -> bool {
++		self.locations.len() <= Self::MAX_LOCATIONS
++			&& self.locations.iter().all(|id| id.0 != 0)
++			&& self
++				.locations
++				.iter()
++				.enumerate()
++				.all(|(index, id)| !self.locations[..index].contains(id))
++	}
++
++	/// Whether this account may send a typing indicator in `channel`.
++	pub fn allows(&self, channel: Id, guild: Option<Id>) -> bool {
++		if !self.enabled {
++			return true;
++		}
++		let listed = self.locations.contains(&channel)
++			|| guild.is_some_and(|guild| self.locations.contains(&guild));
++		if self.default_hidden { listed } else { !listed }
++	}
++
++	/// Parse comma- or whitespace-separated location IDs. Any invalid, duplicate or oversized
++	/// value rejects the entire edit and leaves the previous preference untouched.
++	pub fn set_locations_text(&mut self, text: &str) -> bool {
++		if text.len() > Self::MAX_LOCATIONS_TEXT {
++			return false;
++		}
++		let mut locations = Vec::new();
++		for token in text.split(|c: char| c == ',' || c.is_whitespace()) {
++			let token = token.trim();
++			if token.is_empty() {
++				continue;
++			}
++			let Ok(id) = token.parse::<Id>() else {
++				return false;
++			};
++			if locations.len() >= Self::MAX_LOCATIONS || locations.contains(&id) {
++				return false;
++			}
++			locations.push(id);
++		}
++		self.locations = locations;
++		true
++	}
++
++	pub fn locations_text(&self) -> String {
++		// Join without spaces: the formatter must produce text the same parser accepts, so a
++		// list that fits the byte limit cannot grow past it and get rejected on the next edit.
++		self.locations
++			.iter()
++			.map(Id::to_string)
++			.collect::<Vec<_>>()
++			.join(",")
++	}
++}
++#[cfg(test)]
++mod silent_typing_tests {
++	use super::*;
++	#[test]
++	fn quiet_locations_parse_whole_edits_and_respect_the_default() {
++		let mut quiet = SilentTyping {
++			enabled: true,
++			default_hidden: true,
++			..SilentTyping::default()
++		};
++		assert!(!quiet.allows(Id(10), Some(Id(20))));
++		assert!(quiet.set_locations_text("10, 20\n30"));
++		assert!(quiet.allows(Id(10), Some(Id(20))) && quiet.allows(Id(30), None));
++		assert!(!quiet.allows(Id(11), Some(Id(22))));
++		assert_eq!(quiet.locations_text(), "10,20,30");
++		// Invalid, duplicate or oversized edits keep the previous list.
++		let oversized = "1,".repeat(SilentTyping::MAX_LOCATIONS);
++		for text in ["10, nope", "10, 10", "0", oversized.as_str()] {
++			assert!(!quiet.set_locations_text(text));
++			assert_eq!(quiet.locations, vec![Id(10), Id(20), Id(30)]);
++		}
++		quiet.default_hidden = false;
++		assert!(quiet.allows(Id(11), Some(Id(22))));
++		assert!(!quiet.allows(Id(11), Some(Id(20))));
++		quiet.enabled = false;
++		assert!(quiet.allows(Id(10), Some(Id(20))));
++	}
++
++	/// The editor shows `locations_text`, so formatting the largest accepted edit must still
++	/// parse back or every later keystroke is silently rejected.
++	#[test]
++	fn formatted_locations_stay_within_the_accepted_limit() {
++		let mut quiet = SilentTyping::default();
++		// 18-digit IDs are the longest realistic values; fill to the byte ceiling.
++		let mut text = String::new();
++		let mut next = 100_000_000_000_000_000u64;
++		while text.len() + 19 <= SilentTyping::MAX_LOCATIONS_TEXT {
++			if !text.is_empty() {
++				text.push(',');
++			}
++			text.push_str(&next.to_string());
++			next += 1;
++		}
++		assert!(quiet.set_locations_text(&text));
++		assert!(quiet.locations.len() > 40, "a wide list is exercised");
++		let formatted = quiet.locations_text();
++		assert!(
++			formatted.len() <= SilentTyping::MAX_LOCATIONS_TEXT,
++			"formatted {} bytes exceed the parser limit",
++			formatted.len()
++		);
++		let mut restored = SilentTyping::default();
++		assert!(restored.set_locations_text(&formatted));
++		assert_eq!(restored.locations, quiet.locations);
++	}
++}
+ pub use cache_preferences::*;
+ pub mod badges;
+ mod cosmetics;
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index d41ff3600..f13b038d5 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -4775,6 +4775,17 @@ member-in-voice = In voice
+ settings-chat-box = Chat Box
+ settings-convert-emoticons = Automatically convert emoticons in your messages to emoji
+ settings-convert-emoticons-description = Convert standalone emoticons such as :) to 🙂 when sending or editing messages. Code and links stay unchanged.
++settings-silent-typing = Silent typing
++settings-silent-typing-enabled = Suppress my typing indicators
++settings-silent-typing-enabled-description = This device stops sending typing indicators where configured below. Incoming indicators from other people are unchanged and no message content or account setting is sent.
++settings-silent-typing-default-hidden = Hide unless a location is listed
++settings-silent-typing-default-hidden-description = On: typing is hidden everywhere except the listed channels and servers. Off: typing is shown except in the listed channels and servers.
++settings-silent-typing-locations-description = Comma-separated channel or server IDs, at most 64 distinct IDs. Invalid, duplicate or oversized edits keep the previous list.
++settings-silent-typing-locations-hint = 123456789012345678, 987654321098765432
++settings-silent-typing-locations-rejected = That edit was rejected. The previous location list is still active; fix the IDs and try again.
++settings-name-display = Name display
++settings-prefer-friend-nickname = Prefer friend nicknames
++settings-prefer-friend-nickname-description = Where you have set a private nickname for a confirmed friend, show it instead of their server nickname. Other name surfaces stay native.
+ settings-preload-on-hover = Preload on hover
+ settings-preload-on-hover-description = Load a conversation, a profile or the GIF picker while the pointer rests on it, so it opens instantly. Uses the same requests as opening it, at most 12 per minute for each kind.
+ settings-auto-idle = Go idle when away
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index be21b8e12..26962ba5a 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -5152,4 +5152,25 @@ reading-chat-reading-settings-hide-blocked-messages-description = 이 기기의
+ reading-chat-reading-settings-hide-ignored-messages = 무시한 사용자의 메시지도 숨기기
+ # Context: reading_chat
+ reading-chat-reading-settings-hide-ignored-messages-description = 무시한 작성자도 로컬 필터에 포함합니다. 관계 상태를 알 수 없으면 메시지를 숨기지 않습니다.
++# Context: chat_settings
++settings-silent-typing = 조용한 입력 중 표시
++# Context: chat_settings
++settings-silent-typing-enabled = 내 입력 중 표시 숨기기
++# Context: chat_settings
++settings-silent-typing-enabled-description = 이 기기는 아래에서 설정한 곳에서 입력 중 표시를 보내지 않습니다. 다른 사람의 입력 중 표시는 그대로이며 메시지 내용이나 계정 설정은 전송되지 않습니다.
++# Context: chat_settings
++settings-silent-typing-default-hidden = 목록에 없는 곳에서는 숨기기
++# Context: chat_settings
++settings-silent-typing-default-hidden-description = 켜면 나열된 채널과 서버를 제외한 모든 곳에서 입력 중 표시를 숨깁니다. 끄면 나열된 채널과 서버를 제외한 모든 곳에서 표시합니다.
++# Context: chat_settings
++settings-silent-typing-locations-description = 쉼표로 구분한 채널 또는 서버 ID이며, 서로 다른 ID를 최대 64개까지 지정할 수 있습니다. 잘못되었거나 중복되었거나 너무 긴 편집은 이전 목록을 유지합니다.
++# Context: chat_settings
++settings-silent-typing-locations-hint = 123456789012345678, 987654321098765432
++settings-silent-typing-locations-rejected = 해당 편집은 거부되었습니다. 이전 위치 목록이 계속 적용됩니다. ID를 수정한 뒤 다시 시도하세요.
++# Context: chat_settings
++settings-name-display = 이름 표시
++# Context: chat_settings
++settings-prefer-friend-nickname = 친구 별명 우선
++# Context: chat_settings
++settings-prefer-friend-nickname-description = 확인된 친구에게 비공개 별명을 지정한 경우 서버 별명 대신 해당 별명을 표시합니다. 다른 이름 표시는 그대로 유지됩니다.
+ 
+diff --git a/crates/ui/src/archives.rs b/crates/ui/src/archives.rs
+index db9f2f885..5e4e456a8 100644
+--- a/crates/ui/src/archives.rs
++++ b/crates/ui/src/archives.rs
+@@ -343,7 +343,7 @@ fn thread_card(
+ 						ui.add(
+ 							egui::Label::new(crate::role_names::galley(
+ 								ui,
+-								state.message_author_name(starter),
++								state.message_render_name(starter),
+ 								egui::FontId::new(12.5, crate::design::medium_family(ui.ctx())),
+ 								state.message_author_colors(starter),
+ 								colors.raised,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 84beffd3c..71d5d0235 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -286,6 +286,14 @@ pub struct MessagingUi {
+ 	pub language: i18n::Language,
+ 	forwarding: forwarding::ForwardDialog,
+ 	pub convert_emoticons: bool,
++	/// Device preference: suppress this account's outbound typing indicators where configured.
++	pub silent_typing: model::SilentTyping,
++	/// Editable comma-separated channel/guild IDs backing `silent_typing`.
++	pub silent_typing_locations: String,
++	/// The last edit was rejected, so the field no longer matches the active exception list.
++	pub silent_typing_locations_error: bool,
++	/// Device preference: a confirmed friend's private nickname wins over a server nickname.
++	pub prefer_friend_nickname: bool,
+ 	/// Device preference: request a conversation's page while the pointer rests on it.
+ 	pub preload_on_hover: bool,
+ 	preload: preload::Preload,
+@@ -4347,8 +4355,11 @@ impl MessagingUi {
+                                 self.draft_changes.push(channel);
+                                 // Tell the conversation, as the official client does.
+                                 if edit.changed()
+-                                    && let Some(command) =
+-                                        state.prepare_typing(channel, std::time::Instant::now())
++                                    && let Some(command) = state.prepare_typing(
++                                        channel,
++                                        std::time::Instant::now(),
++                                        &self.silent_typing,
++                                    )
+                                 {
+                                     commands.push(command);
+                                 }
+@@ -4882,6 +4893,7 @@ impl MessagingUi {
+ 			state.user.as_ref().map(|user| user.id),
+ 			state.selected,
+ 		);
++		state.set_prefer_friend_nickname(self.prefer_friend_nickname);
+ 		self.avatars.cosmetics = self.cosmetics;
+ 		name_styles::set_enabled(self.cosmetics.name_styles);
+ 		role_names::set_gradients(!self.cosmetics.solid_names);
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index 6f8ac181d..1e2ec5417 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -139,7 +139,7 @@ impl Page {
+ 				"appearance customization font typography import ttf otf primary accent hex window effects transparency blur gradient names cosmetics decorations theme dark light system mode zoom scale layout sidebar width people members member list reset colour color preset"
+ 			}
+ 			Self::Chat => {
+-				"chat messages media reading animate animated gifs autoplay hide image links confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert"
++				"chat messages media reading animate animated gifs autoplay hide image links confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert typing indicator silent privacy nickname friend server display name"
+ 			}
+ 			Self::MessagingPermissions => {
+ 				"messaging permissions spam filters direct messages dm friend requests personalized connected games"
+@@ -1192,6 +1192,57 @@ impl MessagingUi {
+ 				&mut self.convert_emoticons,
+ 			);
+ 		});
++		design::group(
++			ui,
++			&crate::i18n::translate("settings-silent-typing"),
++			|ui| {
++				design::switch(
++					ui,
++					"settings-silent-typing-enabled",
++					Some("settings-silent-typing-enabled-description"),
++					&mut self.silent_typing.enabled,
++				);
++				design::card_divider(ui);
++				design::switch(
++					ui,
++					"settings-silent-typing-default-hidden",
++					Some("settings-silent-typing-default-hidden-description"),
++					&mut self.silent_typing.default_hidden,
++				);
++				design::hint(
++					ui,
++					&crate::i18n::translate("settings-silent-typing-locations-description"),
++				);
++				let response = design::input(
++					ui,
++					egui::TextEdit::singleline(&mut self.silent_typing_locations).hint_text(
++						crate::i18n::translate("settings-silent-typing-locations-hint"),
++					),
++				);
++				if response.changed() {
++					let mut candidate = self.silent_typing.clone();
++					self.silent_typing_locations_error =
++						!candidate.set_locations_text(&self.silent_typing_locations);
++					if !self.silent_typing_locations_error {
++						self.silent_typing = candidate;
++					}
++				}
++				if self.silent_typing_locations_error {
++					design::hint(
++						ui,
++						&crate::i18n::translate("settings-silent-typing-locations-rejected"),
++					);
++				}
++			},
++		);
++		design::group(ui, &crate::i18n::translate("settings-name-display"), |ui| {
++			design::switch(
++				ui,
++				"settings-prefer-friend-nickname",
++				Some("settings-prefer-friend-nickname-description"),
++				&mut self.prefer_friend_nickname,
++			);
++		});
+ 		design::group(
+ 			ui,
+ 			&crate::i18n::translate("settings-chat-settings-channel-list"),
+@@ -1976,4 +2027,58 @@ mod keybind_tests {
+ 			}
+ 		}
+ 	}
++
++	/// A rejected edit keeps the active list and says so; the next valid edit clears the notice.
++	#[test]
++	fn rejected_location_edit_keeps_the_active_list_and_reports_it() {
++		let ctx = egui::Context::default();
++		let mut view = MessagingUi::default();
++		view.silent_typing.locations = vec![model::Id(10)];
++		view.silent_typing_locations = "10".into();
++
++		// A rejected edit leaves both the active list and the displayed text untouched.
++		let mut rejected = view.silent_typing.clone();
++		assert!(!rejected.set_locations_text("123456789012345678, typo"));
++		view.silent_typing_locations_error = true;
++		assert_eq!(view.silent_typing.locations, vec![model::Id(10)]);
++		assert_eq!(view.silent_typing_locations, "10");
++
++		// The rendered settings page states that the previous list remains active.
++		let mut labels = Vec::new();
++		let output = ctx.run_ui(
++			egui::RawInput {
++				screen_rect: Some(egui::Rect::from_min_size(
++					egui::Pos2::ZERO,
++					egui::vec2(720.0, 1400.0),
++				)),
++				focused: true,
++				..Default::default()
++			},
++			|ui| {
++				view.chat_settings(ui, false);
++			},
++		);
++		for shape in &output.shapes {
++			if let egui::Shape::Text(text) = &shape.shape {
++				labels.push(text.galley.job.text.clone());
++			}
++		}
++		output.drop_without_applying_deltas();
++		assert!(
++			labels.iter().any(|label| label
++				== &crate::i18n::translate("settings-silent-typing-locations-rejected"))
++		);
++
++		// A valid edit applies and clears the notice.
++		view.silent_typing_locations = "20,30".into();
++		let mut candidate = view.silent_typing.clone();
++		view.silent_typing_locations_error =
++			!candidate.set_locations_text(&view.silent_typing_locations);
++		assert!(!view.silent_typing_locations_error);
++		view.silent_typing = candidate;
++		assert_eq!(
++			view.silent_typing.locations,
++			vec![model::Id(20), model::Id(30)]
++		);
++	}
+ }
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 74cb1e510..efec33859 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -754,7 +754,7 @@ fn thread_card(
+ 					crate::design::role_name_color(role.primary, colors.chat, colors.text_strong)
+ 				});
+ 			let author = egui::WidgetText::from(
+-				crate::design::medium(ui, state.message_author_name(message), 12.5).color(color),
++				crate::design::medium(ui, state.message_render_name(message), 12.5).color(color),
+ 			)
+ 			.into_galley(
+ 				ui,
+@@ -858,7 +858,7 @@ fn thread_card(
+ 		named.push(thread_count(count));
+ 	}
+ 	if let (Some(last), Some(text)) = (card.last, card.text) {
+-		named.push(format!("{}: {text}", state.message_author_name(last)));
++		named.push(format!("{}: {text}", state.message_render_name(last)));
+ 	}
+ 	if let Some(latest) = card.latest {
+ 		named.push(crate::local_time::ago(timestamp(latest)));
+@@ -906,7 +906,7 @@ fn starter_row(
+ 							crate::account_badge::name(
+ 								ui,
+ 								&message.author,
+-								state.message_author_name(message),
++								state.message_render_name(message),
+ 								15.5,
+ 								(
+ 									colors.text_strong,
+@@ -3486,7 +3486,7 @@ impl TimelineView {
+ 														preview.append(
+ 															&format!(
+ 																"@{}  ",
+-																state.message_author_name(original)
++																state.message_render_name(original)
+ 															),
+ 															0.0,
+ 															egui::TextFormat {
+@@ -3734,7 +3734,7 @@ impl TimelineView {
+ 													crate::account_badge::name(
+ 														ui,
+ 														&message.author,
+-														state.message_author_name(message),
++														state.message_render_name(message),
+ 														15.5,
+ 														(
+ 															colors.text_strong,
+@@ -3812,7 +3812,7 @@ impl TimelineView {
+ 														crate::account_badge::name(
+ 															ui,
+ 															&message.author,
+-															state.message_author_name(message),
++															state.message_render_name(message),
+ 															15.5,
+ 															(
+ 																colors.text_strong,

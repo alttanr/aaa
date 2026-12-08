@@ -1,0 +1,399 @@
+diff --git a/crates/ui/src/account_menu.rs b/crates/ui/src/account_menu.rs
+index 66614b3b..9b1e66d6 100644
+--- a/crates/ui/src/account_menu.rs
++++ b/crates/ui/src/account_menu.rs
+@@ -377,7 +377,7 @@ impl MessagingUi {
+ 				menu_card(ui, colors.base, |ui| {
+ 					ui.spacing_mut().item_spacing.y = 0.0;
+ 					self.account_switch_entry(ui, state);
+-					if state.user.is_some() {
++					if state.user.is_some() && crate::developer_mode::on() {
+ 						row_divider(ui);
+ 					}
+ 					self.copy_user_id_row(ui, state);
+@@ -479,7 +479,8 @@ impl MessagingUi {
+ 
+ 	/// Serein Mods: Discord's "Copy User ID" row.
+ 	fn copy_user_id_row(&mut self, ui: &mut egui::Ui, state: &State) {
+-		let Some(user) = state.user.as_ref() else {
++		// Serein Mods: only in Developer Mode, as in Discord.
++		let Some(user) = state.user.as_ref().filter(|_| crate::developer_mode::on()) else {
+ 			return;
+ 		};
+ 		let colors = design::palette(ui);
+diff --git a/crates/ui/src/channel_menu.rs b/crates/ui/src/channel_menu.rs
+index ea2842ef..4c71e502 100644
+--- a/crates/ui/src/channel_menu.rs
++++ b/crates/ui/src/channel_menu.rs
+@@ -323,8 +323,13 @@ impl ChannelMenu {
+ 					guild_id: Some(guild.to_string()),
+ 				}],
+ 			);
+-			ui.separator();
+-			if row(ui, "channel-menu-context-copy-channel-id", true, false).clicked() {
++			// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++			if crate::developer_mode::on() {
++				ui.separator();
++			}
++			if crate::developer_mode::on()
++				&& row(ui, "channel-menu-context-copy-channel-id", true, false).clicked()
++			{
+ 				ui.ctx().copy_text(channel.id.to_string());
+ 				ui.close();
+ 			}
+diff --git a/crates/ui/src/developer_mode.rs b/crates/ui/src/developer_mode.rs
+new file mode 100644
+index 00000000..3a929770
+--- /dev/null
++++ b/crates/ui/src/developer_mode.rs
+@@ -0,0 +1,69 @@
++//! Serein Mods: Discord's Developer Mode. While it is off, menus leave out their "Copy … ID"
++//! entries, as Discord does. Kept in `%LOCALAPPDATA%\Serein\serein-mods\developer-mode.txt`.
++use std::sync::atomic::{AtomicU8, Ordering};
++
++/// 0 = not read from disk yet, 1 = off, 2 = on.
++static STATE: AtomicU8 = AtomicU8::new(0);
++
++fn settings_file() -> Option<std::path::PathBuf> {
++	let base = std::env::var_os("LOCALAPPDATA")
++		.map(std::path::PathBuf::from)
++		.or_else(|| {
++			std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".local/share"))
++		})?;
++	Some(
++		base.join("Serein")
++			.join("serein-mods")
++			.join("developer-mode.txt"),
++	)
++}
++
++/// Whether Developer Mode is on. Unit tests always see it on, so every menu entry stays
++/// reachable there.
++pub(crate) fn on() -> bool {
++	if cfg!(test) {
++		return true;
++	}
++	match STATE.load(Ordering::Relaxed) {
++		0 => {
++			let on = settings_file()
++				.and_then(|path| std::fs::read_to_string(path).ok())
++				.is_some_and(|text| text.trim() == "1");
++			STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
++			on
++		}
++		value => value == 2,
++	}
++}
++
++/// Turns Developer Mode on or off and remembers it.
++pub(crate) fn set(on: bool) {
++	STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
++	if cfg!(test) {
++		return;
++	}
++	let Some(path) = settings_file() else {
++		return;
++	};
++	if let Some(parent) = path.parent() {
++		let _ = std::fs::create_dir_all(parent);
++	}
++	let _ = std::fs::write(path, if on { "1\n" } else { "0\n" });
++}
++
++/// The settings switch, on Settings › General under "Advanced".
++pub(crate) fn switch(ui: &mut egui::Ui) {
++	let mut value = on();
++	crate::design::switch(
++		ui,
++		"Developer Mode",
++		Some(
++			"Shows Copy ID entries in menus for messages, people, channels, servers and roles, \
++			 as in Discord.",
++		),
++		&mut value,
++	);
++	if value != on() {
++		set(value);
++	}
++}
+diff --git a/crates/ui/src/group_menu.rs b/crates/ui/src/group_menu.rs
+index 463137c4..1253e3ab 100644
+--- a/crates/ui/src/group_menu.rs
++++ b/crates/ui/src/group_menu.rs
+@@ -129,8 +129,13 @@ impl GroupMenu {
+ 			}],
+ 		);
+ 		// Copying an ID is local, so it stays available while group actions are disabled.
+-		ui.separator();
+-		if row(ui, "channel-menu-context-copy-channel-id", colors.text).clicked() {
++		// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++		if crate::developer_mode::on() {
++			ui.separator();
++		}
++		if crate::developer_mode::on()
++			&& row(ui, "channel-menu-context-copy-channel-id", colors.text).clicked()
++		{
+ 			ui.ctx().copy_text(channel.id.to_string());
+ 			ui.close();
+ 		}
+diff --git a/crates/ui/src/guild_folders.rs b/crates/ui/src/guild_folders.rs
+index c2d6820d..edc6d080 100644
+--- a/crates/ui/src/guild_folders.rs
++++ b/crates/ui/src/guild_folders.rs
+@@ -830,7 +830,9 @@ impl MessagingUi {
+ 								);
+ 							}
+ 						});
+-						if let Item::Server(id) = item {
++						if let Item::Server(id) = item
++							&& crate::developer_mode::on()
++						{
+ 							ui.separator();
+ 							self.server_menu.copy_id_item(ui, id);
+ 						}
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index de1632a6..c3003b21 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -11,6 +11,7 @@ mod mods;
+ mod role_icons;
+ pub mod streamer_mode;
+ mod active_now;
++mod developer_mode;
+ mod role_names;
+ pub use audio::{AudioCommand, AudioOrigin, AudioState, AudioUi};
+ mod video;
+diff --git a/crates/ui/src/profiles.rs b/crates/ui/src/profiles.rs
+index 9d991143..cca4a219 100644
+--- a/crates/ui/src/profiles.rs
++++ b/crates/ui/src/profiles.rs
+@@ -1209,7 +1209,7 @@ fn more_menu(
+ 				ui.close();
+ 			}
+ 		}
+-		if !user.webhook {
++		if !user.webhook && crate::developer_mode::on() {
+ 			ui.separator();
+ 			copy_user_id_button(ui, user);
+ 		}
+@@ -1328,11 +1328,13 @@ fn more_menu(
+ }
+ 
+ fn copy_user_id_button(ui: &mut egui::Ui, user: &User) {
+-	if ui
+-		.button(crate::i18n::translate(
+-			"server-admin-member-menu-copy-user-id",
+-		))
+-		.clicked()
++	// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++	if crate::developer_mode::on()
++		&& ui
++			.button(crate::i18n::translate(
++				"server-admin-member-menu-copy-user-id",
++			))
++			.clicked()
+ 	{
+ 		ui.ctx().copy_text(user.id.to_string());
+ 		ui.close();
+diff --git a/crates/ui/src/search.rs b/crates/ui/src/search.rs
+index 6b99dfba..04ab3c60 100644
+--- a/crates/ui/src/search.rs
++++ b/crates/ui/src/search.rs
+@@ -1742,11 +1742,13 @@ impl SearchUi {
+ 				ui.ctx().copy_text(link);
+ 				ui.close();
+ 			}
+-			if ui
+-				.button(crate::i18n::translate(
+-					"timeline-message-actions-copy-message-id",
+-				))
+-				.clicked()
++			// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++			if crate::developer_mode::on()
++				&& ui
++					.button(crate::i18n::translate(
++						"timeline-message-actions-copy-message-id",
++					))
++					.clicked()
+ 			{
+ 				ui.ctx().copy_text(hit.id.to_string());
+ 				ui.close();
+diff --git a/crates/ui/src/server_admin.rs b/crates/ui/src/server_admin.rs
+index 4aaf972e..07ae0f71 100644
+--- a/crates/ui/src/server_admin.rs
++++ b/crates/ui/src/server_admin.rs
+@@ -1112,12 +1112,16 @@ impl Admin {
+ 			});
+ 			ui.close();
+ 		}
+-		ui.separator();
+-		if ui
+-			.button(crate::i18n::translate(
+-				"server-admin-member-menu-copy-user-id",
+-			))
+-			.clicked()
++		// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++		if crate::developer_mode::on() {
++			ui.separator();
++		}
++		if crate::developer_mode::on()
++			&& ui
++				.button(crate::i18n::translate(
++					"server-admin-member-menu-copy-user-id",
++				))
++				.clicked()
+ 		{
+ 			ui.ctx().copy_text(member.user.id.to_string());
+ 			ui.close();
+diff --git a/crates/ui/src/server_menu.rs b/crates/ui/src/server_menu.rs
+index cf1e31e2..7cecd45c 100644
+--- a/crates/ui/src/server_menu.rs
++++ b/crates/ui/src/server_menu.rs
+@@ -253,13 +253,15 @@ impl ServerMenu {
+ 	}
+ 	/// Copies the server's raw ID, the last row of a server menu.
+ 	pub fn copy_id_item(&mut self, ui: &mut egui::Ui, guild: Id) {
+-		if menu_row(
+-			ui,
+-			icons::Icon::Copy,
+-			&crate::i18n::translate("server-menu-copy-id-item-copy-server-id"),
+-			design::palette(ui).text,
+-		)
+-		.clicked()
++		// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++		if crate::developer_mode::on()
++			&& menu_row(
++				ui,
++				icons::Icon::Copy,
++				&crate::i18n::translate("server-menu-copy-id-item-copy-server-id"),
++				design::palette(ui).text,
++			)
++			.clicked()
+ 		{
+ 			ui.ctx().copy_text(guild.to_string());
+ 			ui.close();
+@@ -422,7 +424,7 @@ impl ServerMenu {
+ 					ui.separator();
+ 					self.leave_item(ui, state, guild);
+ 					// Leave draws nothing for the owner, whose menu already ends in a separator.
+-					if state.leave_server_reason(guild).is_none() {
++					if state.leave_server_reason(guild).is_none() && crate::developer_mode::on() {
+ 						ui.separator();
+ 					}
+ 					self.copy_id_item(ui, guild);
+diff --git a/crates/ui/src/server_roles.rs b/crates/ui/src/server_roles.rs
+index a5c9bde0..e4fadc2f 100644
+--- a/crates/ui/src/server_roles.rs
++++ b/crates/ui/src/server_roles.rs
+@@ -582,10 +582,16 @@ impl RolesUi {
+ 								self.delete = Some(role.id);
+ 								ui.close();
+ 							}
+-							ui.separator();
+-							if ui
+-								.button(crate::i18n::translate("server-roles-list-copy-role-id"))
+-								.clicked()
++							// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++							if crate::developer_mode::on() {
++								ui.separator();
++							}
++							if crate::developer_mode::on()
++								&& ui
++									.button(crate::i18n::translate(
++										"server-roles-list-copy-role-id",
++									))
++									.clicked()
+ 							{
+ 								ui.ctx().copy_text(role.id.to_string());
+ 								ui.close();
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index 9114b5da..483aaf1f 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -1150,6 +1150,8 @@ impl MessagingUi {
+ 				&mut self.steady_refresh_rate,
+ 			);
+ 		});
++		// Serein Mods: Discord keeps Developer Mode under Advanced.
++		design::group(ui, "Advanced", crate::developer_mode::switch);
+ 		// The setup walkthrough runs inside the signed-in app.
+ 		if !signed_out {
+ 			design::card(ui, |ui| {
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index c2d44bf0..29dbbbe2 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -5539,13 +5539,14 @@ impl TimelineView {
+ 								.filter(|a| a.slot == Some(extensions::Placement::Toolbar))
+ 								.count();
+ 							let translate = translatable(message);
++							let developer = crate::developer_mode::on();
+ 							let can_thread = state.can_create_thread(message.channel)
+ 								&& state.thread_of(message).is_none();
+ 							// Serein Mods: Discord's 32 px toolbar buttons (`big`); quick reactions, Add
+ 							// Reaction, copy and plugin buttons stay 28 px (`small`).
+ 							let (small, big) = if shift {
+ 								(
+-									2 + usize::from(link.is_some()),
++									1 + usize::from(developer) + usize::from(link.is_some()),
+ 									2 + usize::from(can_mark_unread)
+ 										+ usize::from(can_pin)
+ 										+ usize::from(translate)
+@@ -5583,14 +5584,16 @@ impl TimelineView {
+ 								egui::StrokeKind::Inside,
+ 							);
+ 							if shift {
+-								copy_action_button(
+-									&mut toolbar,
+-									crate::icons::Icon::Hash,
+-									"timeline-message-actions-copy-message-id",
+-									egui::Id::unique(("copy-id", state.generation, id)),
+-									&mut self.copy_feedback,
+-									|| id.to_string(),
+-								);
++								if developer {
++									copy_action_button(
++										&mut toolbar,
++										crate::icons::Icon::Hash,
++										"timeline-message-actions-copy-message-id",
++										egui::Id::unique(("copy-id", state.generation, id)),
++										&mut self.copy_feedback,
++										|| id.to_string(),
++									);
++								}
+ 								if let Some(link) = &link {
+ 									copy_action_button(
+ 										&mut toolbar,
+diff --git a/crates/ui/src/user_menu.rs b/crates/ui/src/user_menu.rs
+index 7de653fe..c3dc8296 100644
+--- a/crates/ui/src/user_menu.rs
++++ b/crates/ui/src/user_menu.rs
+@@ -256,7 +256,7 @@ pub(super) fn contents(
+ 	}
+ 	if user.webhook || state.user.as_ref().is_some_and(|own| own.id == user.id) {
+ 		// A webhook's id is not a user id, so only the own account gets the copy row.
+-		if !user.webhook {
++		if !user.webhook && crate::developer_mode::on() {
+ 			ui.separator();
+ 			copy_ids(ui, state, user, place);
+ 		}
+@@ -498,12 +498,18 @@ pub(super) fn contents(
+ 	{
+ 		moderation_menu(ui, state, guild, user, action);
+ 	}
+-	ui.separator();
++	if crate::developer_mode::on() {
++		ui.separator();
++	}
+ 	copy_ids(ui, state, user, place);
+ }
+ 
+ /// Copies the user's ID and, on a one-to-one DM row, that DM's own channel ID.
+ fn copy_ids(ui: &mut egui::Ui, state: &State, user: &User, place: Place) {
++	// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
++	if !crate::developer_mode::on() {
++		return;
++	}
+ 	if ui
+ 		.button(crate::i18n::translate(
+ 			"server-admin-member-menu-copy-user-id",

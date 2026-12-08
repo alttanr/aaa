@@ -1,0 +1,224 @@
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index e49939d8..16d06f23 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -1361,8 +1361,15 @@ impl MessagingUi {
+ 							});
+ 							let can_settings =
+ 								tool_guild.is_some() && state.can_open_channel_settings(channel.id);
++							// Serein Mods: Discord's X to close a direct message, on hover.
++							let close_dm = dm_list
++								&& channel.kind == 1
++								&& hovered
++								&& !request
++								&& external.is_none();
+ 							let trailing = trailing
+-								+ 22.0 * f32::from(u8::from(can_invite) + u8::from(can_settings));
++								+ 22.0 * f32::from(u8::from(can_invite) + u8::from(can_settings))
++								+ if close_dm { 30.0 } else { 0.0 };
+ 							let content = egui::Rect::from_min_max(
+ 								egui::pos2(highlight.left() + 8.0, row.top()),
+ 								egui::pos2(row.right() - 8.0 - trailing, row.bottom()),
+@@ -1651,6 +1658,28 @@ impl MessagingUi {
+ 										});
+ 								}
+ 							}
++							if close_dm {
++								let mut close = ui.new_child(
++									egui::UiBuilder::new()
++										.max_rect(egui::Rect::from_center_size(
++											row.right_center() - egui::vec2(18.0 + lane, 0.0),
++											egui::Vec2::splat(24.0),
++										))
++										.layout(egui::Layout::left_to_right(egui::Align::Center)),
++								);
++								let label = crate::i18n::translate("user-menu-contents-close-dm");
++								if crate::icons::button(
++									&mut close,
++									crate::icons::Icon::Close,
++									24.0,
++									&label,
++								)
++								.clicked()
++								{
++									self.user_action =
++										Some(crate::user_menu::Action::CloseDm(channel.id));
++								}
++							}
+ 							if can_invite || can_settings {
+ 								let mut right =
+ 									row.right() - 8.0 - lane - if count > 0 { 30.0 } else { 0.0 };
+@@ -1705,7 +1734,7 @@ impl MessagingUi {
+ 									row.right_center()
+ 										- egui::vec2(
+ 											20.0 + lane
+-												+ if external.is_some() || request {
++												+ if external.is_some() || request || close_dm {
+ 													30.0
+ 												} else {
+ 													0.0
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index b4a2204a..47912215 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -2872,77 +2872,95 @@ impl MessagingUi {
+ 			.show(ui, |ui| {
+ 				let ctx = ui.ctx().clone();
+ 				if self.guild.is_none() {
+-					// Search and Friends share one row at the control height; Friends is the square beside it.
+-					ui.horizontal(|ui| {
+-						ui.spacing_mut().item_spacing.x = 6.0;
+-						let side = ui.spacing().interact_size.y.max(30.0);
+-						let find = ui
+-							.add_enabled_ui(
+-								!self.ime_active
+-									&& !ctx
+-										.input(|input| input.events.iter().any(ime_updates_text)),
+-								|ui| {
+-									// The label centres itself, so without vertical padding the
+-									// button is exactly `side` tall, like the Friends square.
+-									ui.spacing_mut().button_padding.y = 0.0;
+-									ui.add_sized(
+-										[(ui.available_width() - side - 6.0).max(60.0), side],
+-										egui::Button::new(language.text("find-conversation"))
+-											.truncate(),
++					// Serein Mods: Discord's full-width "Find or start a conversation" bar, then a
++					// full-width Friends row above the direct messages.
++					let enabled = !self.ime_active
++						&& !ctx.input(|input| input.events.iter().any(ime_updates_text));
++					let find = ui
++						.add_enabled_ui(enabled, |ui| {
++							let width = ui.available_width();
++							ui.spacing_mut().button_padding = egui::vec2(8.0, 0.0);
++							ui.add(
++								egui::Button::new(())
++									.left_text(
++										egui::RichText::new(language.text("find-conversation"))
++											.size(13.0)
++											.color(colors.muted),
+ 									)
+-								},
++									.fill(colors.base)
++									.stroke(egui::Stroke::NONE)
++									.corner_radius(8)
++									.min_size(egui::vec2(width, 30.0)),
+ 							)
+-							.inner
+-							.on_hover_text(language.text("find-conversation-tooltip"));
+-						find.widget_info(|| {
+-							egui::WidgetInfo::labeled(
+-								egui::Role::Button,
+-								ui.is_enabled(),
+-								language.text("find-conversation"),
+-							)
+-						});
+-						if find.clicked() {
+-							self.switcher.open(&ctx);
+-						}
+-						let friends = state.selected.is_none();
+-						let (rect, response) =
+-							ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+-						let hovered = response.hovered() || response.has_focus();
+-						if friends || hovered {
+-							ui.painter().rect_filled(
+-								rect,
+-								ui.visuals().widgets.inactive.corner_radius,
+-								if friends {
+-									colors.selected
+-								} else {
+-									colors.hover
+-								},
+-							);
+-						}
+-						icons::paint(
+-							ui.painter(),
+-							icons::Icon::People,
+-							rect.shrink(side * (7.0 / 30.0)),
+-							if friends || hovered {
+-								colors.text_strong
++						})
++						.inner
++						.on_hover_text(language.text("find-conversation-tooltip"));
++					find.widget_info(|| {
++						egui::WidgetInfo::labeled(
++							egui::Role::Button,
++							enabled,
++							language.text("find-conversation"),
++						)
++					});
++					if find.clicked() {
++						self.switcher.open(&ctx);
++					}
++					ui.add_space(8.0);
++					let friends = state.selected.is_none();
++					let (rect, response) = ui.allocate_exact_size(
++						egui::vec2(ui.available_width(), 42.0),
++						egui::Sense::click(),
++					);
++					let hovered = response.hovered() || response.has_focus();
++					if friends || hovered {
++						ui.painter().rect_filled(
++							rect,
++							8,
++							if friends {
++								colors.selected
+ 							} else {
+-								colors.muted
++								colors.hover
+ 							},
+ 						);
+-						response.widget_info(|| {
+-							egui::WidgetInfo::selected(
+-								egui::Role::Button,
+-								true,
+-								friends,
+-								language.text("friends"),
+-							)
+-						});
+-						if response.on_hover_text(language.text("friends")).clicked() {
+-							state.open_home();
+-							self.guild = None;
+-							self.search.open = false;
+-						}
++					}
++					let strong = friends || hovered;
++					icons::paint(
++						ui.painter(),
++						icons::Icon::People,
++						egui::Rect::from_center_size(
++							egui::pos2(rect.left() + 24.0, rect.center().y),
++							egui::Vec2::splat(22.0),
++						),
++						if strong {
++							colors.text_strong
++						} else {
++							colors.muted
++						},
++					);
++					ui.painter().text(
++						egui::pos2(rect.left() + 48.0, rect.center().y),
++						egui::Align2::LEFT_CENTER,
++						language.text("friends"),
++						egui::FontId::new(16.0, design::medium_family(ui.ctx())),
++						if strong {
++							colors.text_strong
++						} else {
++							colors.muted
++						},
++					);
++					response.widget_info(|| {
++						egui::WidgetInfo::selected(
++							egui::Role::Button,
++							true,
++							friends,
++							language.text("friends"),
++						)
+ 					});
++					if response.clicked() {
++						state.open_home();
++						self.guild = None;
++						self.search.open = false;
++					}
+ 					ui.add_space(8.0);
+ 				}
+ 				if let Some(guild) = self.guild

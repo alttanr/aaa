@@ -1,0 +1,141 @@
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index e6b5f860..0a7a857d 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -351,7 +351,14 @@ fn default_data_dir() -> Option<PathBuf> {
+ 	}
+ 	#[cfg(not(feature = "development-data"))]
+ 	{
+-		dirs::data_local_dir().map(|root| root.join("serein"))
++		// Serein Mods: the `aaa` build (`SEREIN_MODS_AAA` set) keeps its own data folder.
++		dirs::data_local_dir().map(|root| {
++			root.join(if option_env!("SEREIN_MODS_AAA").is_some() {
++				"aaa"
++			} else {
++				"serein"
++			})
++		})
+ 	}
+ }
+ 
+diff --git a/crates/platform/src/lib.rs b/crates/platform/src/lib.rs
+index cf2de277..f3e18661 100644
+--- a/crates/platform/src/lib.rs
++++ b/crates/platform/src/lib.rs
+@@ -47,7 +47,12 @@ pub use login_linux::LoginView;
+ 
+ /// Logical height of the native header the desktop app draws above the login webview.
+ pub const LOGIN_HEADER_HEIGHT: f32 = 56.0;
+-const SERVICE: &str = "cz.viceverse.serein";
++// Serein Mods: the `aaa` build (`SEREIN_MODS_AAA` set) keeps its own saved login.
++const SERVICE: &str = if option_env!("SEREIN_MODS_AAA").is_some() {
++	"cz.viceverse.serein.aaa"
++} else {
++	"cz.viceverse.serein"
++};
+ #[cfg(not(feature = "development-data"))]
+ const ACCOUNT: &str = "discord-session";
+ #[cfg(feature = "development-data")]
+diff --git a/crates/platform/src/single_instance.rs b/crates/platform/src/single_instance.rs
+index cf4f39a7..75d2669b 100644
+--- a/crates/platform/src/single_instance.rs
++++ b/crates/platform/src/single_instance.rs
+@@ -11,7 +11,12 @@ use std::sync::{
+ 	any(target_os = "windows", target_os = "linux"),
+ 	not(feature = "development-data")
+ ))]
+-const NAME: &str = "cz.viceverse.serein";
++// Serein Mods: the `aaa` build (`SEREIN_MODS_AAA` set) runs beside an installed Serein.
++const NAME: &str = if option_env!("SEREIN_MODS_AAA").is_some() {
++	"cz.viceverse.serein.aaa"
++} else {
++	"cz.viceverse.serein"
++};
+ #[cfg(all(
+ 	any(target_os = "windows", target_os = "linux"),
+ 	feature = "development-data"
+diff --git a/crates/platform/src/startup.rs b/crates/platform/src/startup.rs
+index 165612e1..f03cdcb8 100644
+--- a/crates/platform/src/startup.rs
++++ b/crates/platform/src/startup.rs
+@@ -46,7 +46,12 @@ mod native {
+ 	};
+ 
+ 	const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+-	const VALUE: PCWSTR = w!("Serein");
++	// Serein Mods: the `aaa` build (`SEREIN_MODS_AAA` set) has its own startup entry.
++	const VALUE: PCWSTR = if option_env!("SEREIN_MODS_AAA").is_some() {
++		w!("aaa")
++	} else {
++		w!("Serein")
++	};
+ 	// Windows documents a 260-character limit for Run commands, excluding the terminator.
+ 	const MAX_COMMAND: usize = 260;
+ 	const READ_ERROR: &str = "Could not read the Windows startup setting.";
+diff --git a/crates/ui/src/developer_mode.rs b/crates/ui/src/developer_mode.rs
+index 3a929770..3f71677d 100644
+--- a/crates/ui/src/developer_mode.rs
++++ b/crates/ui/src/developer_mode.rs
+@@ -12,7 +12,7 @@ fn settings_file() -> Option<std::path::PathBuf> {
+ 			std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".local/share"))
+ 		})?;
+ 	Some(
+-		base.join("Serein")
++		base.join(crate::mods::APP_FOLDER)
+ 			.join("serein-mods")
+ 			.join("developer-mode.txt"),
+ 	)
+diff --git a/crates/ui/src/mods.rs b/crates/ui/src/mods.rs
+index 91b63dc4..ce2d3f04 100644
+--- a/crates/ui/src/mods.rs
++++ b/crates/ui/src/mods.rs
+@@ -7,6 +7,14 @@ use std::time::{Duration, Instant};
+ use egui::{Color32, Rect, Sense, pos2, vec2};
+ use extensions::InterfaceTweak;
+ 
++/// Serein Mods: the folder under `%LOCALAPPDATA%` for the mods' own settings files. The `aaa`
++/// build (made with `SEREIN_MODS_AAA` set) keeps everything apart from an installed Serein.
++pub(crate) const APP_FOLDER: &str = if option_env!("SEREIN_MODS_AAA").is_some() {
++	"aaa"
++} else {
++	"Serein"
++};
++
+ const ICON: f32 = 14.0;
+ const ICON_GAP: f32 = 2.0;
+ 
+@@ -569,7 +577,7 @@ fn sessions_file(account: Option<model::Id>) -> Option<std::path::PathBuf> {
+ 	let base = std::env::var_os("LOCALAPPDATA")
+ 		.map(std::path::PathBuf::from)
+ 		.or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".local/share")))?;
+-	Some(base.join("Serein").join("serein-mods").join(format!("sessions-{}.txt", account.0)))
++	Some(base.join(crate::mods::APP_FOLDER).join("serein-mods").join(format!("sessions-{}.txt", account.0)))
+ }
+ 
+ /// Known device hashes and the names given to them, one per line.
+diff --git a/crates/ui/src/screen.rs b/crates/ui/src/screen.rs
+index 84396583..7fe83c4e 100644
+--- a/crates/ui/src/screen.rs
++++ b/crates/ui/src/screen.rs
+@@ -997,7 +997,7 @@ impl Remembered {
+ 					.map(|home| std::path::Path::new(&home).join(".local/share"))
+ 			})?;
+ 		Some(
+-			base.join("Serein")
++			base.join(crate::mods::APP_FOLDER)
+ 				.join("serein-mods")
+ 				.join("screen-share.txt"),
+ 		)
+diff --git a/crates/ui/src/streamer_mode.rs b/crates/ui/src/streamer_mode.rs
+index ce0e44cf..21dfd14c 100644
+--- a/crates/ui/src/streamer_mode.rs
++++ b/crates/ui/src/streamer_mode.rs
+@@ -241,7 +241,7 @@ fn settings_file() -> Option<std::path::PathBuf> {
+ 			std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".local/share"))
+ 		})?;
+ 	Some(
+-		base.join("Serein")
++		base.join(crate::mods::APP_FOLDER)
+ 			.join("serein-mods")
+ 			.join("streamer-mode.txt"),
+ 	)

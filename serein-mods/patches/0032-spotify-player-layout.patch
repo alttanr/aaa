@@ -1,0 +1,191 @@
+diff --git a/crates/ui/src/mods.rs b/crates/ui/src/mods.rs
+index 7d0842da..91b63dc4 100644
+--- a/crates/ui/src/mods.rs
++++ b/crates/ui/src/mods.rs
+@@ -708,6 +708,75 @@ fn clock(ms: u64) -> String {
+ 	format!("{}:{:02}", seconds / 60, seconds % 60)
+ }
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum PlayerButton {
++	Shuffle,
++	Previous,
++	PlayPause,
++	Next,
++	Repeat,
++}
++
++/// Player glyphs drawn from shapes, so they never depend on a font having media symbols.
++fn paint_player_icon(
++	painter: &egui::Painter,
++	button: PlayerButton,
++	r: Rect,
++	color: Color32,
++	playing: bool,
++	repeat: Repeat,
++) {
++	let stroke = egui::Stroke::new(1.6, color);
++	let triangle = |points: Vec<egui::Pos2>| {
++		painter.add(egui::Shape::convex_polygon(points, color, egui::Stroke::NONE));
++	};
++	match button {
++		PlayerButton::PlayPause if playing => {
++			let w = r.width() * 0.3;
++			painter.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), 1, color);
++			painter.rect_filled(
++				Rect::from_min_size(pos2(r.right() - w, r.top()), vec2(w, r.height())),
++				1,
++				color,
++			);
++		}
++		PlayerButton::PlayPause => {
++			triangle(vec![r.left_top() + vec2(1.5, 0.0), r.left_bottom() + vec2(1.5, 0.0), r.right_center()]);
++		}
++		PlayerButton::Previous => {
++			painter.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0, color);
++			triangle(vec![r.right_top(), r.right_bottom(), pos2(r.left() + 2.0, r.center().y)]);
++		}
++		PlayerButton::Next => {
++			triangle(vec![r.left_top(), pos2(r.right() - 2.0, r.center().y), r.left_bottom()]);
++			painter.rect_filled(Rect::from_min_size(pos2(r.right() - 2.0, r.top()), vec2(2.0, r.height())), 0, color);
++		}
++		PlayerButton::Shuffle => {
++			painter.line_segment([r.left_bottom(), r.right_top()], stroke);
++			painter.line_segment([r.left_top(), r.right_bottom()], stroke);
++			for (tip, dy) in [(r.right_top(), 1.0), (r.right_bottom(), -1.0)] {
++				painter.line_segment([tip, tip + vec2(-4.0, 0.0)], stroke);
++				painter.line_segment([tip, tip + vec2(0.0, 4.0 * dy)], stroke);
++			}
++		}
++		PlayerButton::Repeat => {
++			let loop_rect = r.shrink2(vec2(0.0, 2.0));
++			painter.rect_stroke(loop_rect, 3, stroke, egui::StrokeKind::Middle);
++			let tip = loop_rect.right_top() + vec2(-3.0, 0.0);
++			triangle(vec![tip + vec2(-3.5, -3.0), tip + vec2(-3.5, 3.0), tip + vec2(1.0, 0.0)]);
++			if repeat == Repeat::Track {
++				painter.text(
++					loop_rect.center(),
++					egui::Align2::CENTER_CENTER,
++					"1",
++					egui::FontId::proportional(8.0),
++					color,
++				);
++			}
++		}
++	}
++}
++
+ /// A small player above the account panel while something plays on the linked Spotify account.
+ pub(crate) fn spotify_player(ui: &mut egui::Ui) {
+ 	if !tweak(ui.ctx(), InterfaceTweak::SpotifyControls) {
+@@ -794,45 +863,74 @@ pub(crate) fn spotify_player(ui: &mut egui::Ui) {
+ 				let at = ((pointer.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+ 				command = Some(SpotifyCommand::Seek((at * playback.duration_ms as f32) as u64));
+ 			}
+-			ui.horizontal(|ui| {
+-				ui.label(
+-					egui::RichText::new(format!("{} / {}", clock(position), clock(playback.duration_ms)))
+-						.size(11.0)
+-						.color(colors.muted),
+-				);
+-				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-					let repeat = match playback.repeat {
+-						Repeat::Off => "Repeat",
+-						Repeat::Context => "Repeat all",
+-						Repeat::Track => "Repeat one",
+-					};
+-					if ui.small_button(repeat).clicked() {
+-						command = Some(SpotifyCommand::Repeat(match playback.repeat {
++			// Discord/Vencord player: times under the seek bar, then five evenly spaced icons.
++			// Fixed sizes, so the row never widens the account panel.
++			let (times, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
++			let painter = ui.painter().clone();
++			let small = egui::FontId::proportional(11.0);
++			painter.text(times.left_center(), egui::Align2::LEFT_CENTER, clock(position), small.clone(), colors.muted);
++			painter.text(
++				times.right_center(),
++				egui::Align2::RIGHT_CENTER,
++				clock(playback.duration_ms),
++				small,
++				colors.muted,
++			);
++			let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
++			let slot = row.width() / 5.0;
++			let buttons = [
++				(PlayerButton::Shuffle, "Shuffle"),
++				(PlayerButton::Previous, "Previous"),
++				(PlayerButton::PlayPause, if playback.playing { "Pause" } else { "Play" }),
++				(PlayerButton::Next, "Next"),
++				(PlayerButton::Repeat, match playback.repeat {
++					Repeat::Off => "Enable repeat",
++					Repeat::Context => "Enable repeat one",
++					Repeat::Track => "Disable repeat",
++				}),
++			];
++			for (index, (button, label)) in buttons.into_iter().enumerate() {
++				let center = pos2(row.left() + slot * (index as f32 + 0.5), row.center().y);
++				let rect = Rect::from_center_size(center, vec2(28.0, 28.0));
++				let response = ui
++					.interact(rect, ui.id().with(("serein-mods-spotify", index)), Sense::click())
++					.on_hover_text(label);
++				if response.hovered() {
++					painter.rect_filled(rect, 6, colors.hover);
++				}
++				let active = match button {
++					PlayerButton::Shuffle => playback.shuffle,
++					PlayerButton::Repeat => playback.repeat != Repeat::Off,
++					_ => false,
++				};
++				let color = if active {
++					colors.positive
++				} else if response.hovered() || button == PlayerButton::PlayPause {
++					colors.text_strong
++				} else {
++					colors.muted
++				};
++				paint_player_icon(&painter, button, rect.shrink(7.0), color, playback.playing, playback.repeat);
++				if response.clicked() {
++					command = Some(match button {
++						PlayerButton::Shuffle => SpotifyCommand::Shuffle(!playback.shuffle),
++						PlayerButton::Previous => SpotifyCommand::Previous,
++						PlayerButton::PlayPause => {
++							if playback.playing {
++								SpotifyCommand::Pause
++							} else {
++								SpotifyCommand::Play
++							}
++						}
++						PlayerButton::Next => SpotifyCommand::Next,
++						PlayerButton::Repeat => SpotifyCommand::Repeat(match playback.repeat {
+ 							Repeat::Off => Repeat::Context,
+ 							Repeat::Context => Repeat::Track,
+ 							Repeat::Track => Repeat::Off,
+-						}));
+-					}
+-					if ui.small_button("Next").clicked() {
+-						command = Some(SpotifyCommand::Next);
+-					}
+-					if ui
+-						.small_button(if playback.playing { "Pause" } else { "Play" })
+-						.clicked()
+-					{
+-						command = Some(if playback.playing { SpotifyCommand::Pause } else { SpotifyCommand::Play });
+-					}
+-					if ui.small_button("Prev").clicked() {
+-						command = Some(SpotifyCommand::Previous);
+-					}
+-					if ui
+-						.selectable_label(playback.shuffle, "Shuffle")
+-						.clicked()
+-					{
+-						command = Some(SpotifyCommand::Shuffle(!playback.shuffle));
+-					}
+-				});
+-			});
++						}),
++					});
++				}
++			}
+ 		});
+ 	let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+ 	ui.painter().rect_filled(line, 0, colors.border);

@@ -1,0 +1,272 @@
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 74eb162a..24b425d2 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -1892,6 +1892,11 @@ fn action_button(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str) -> eg
+ 	crate::icons::button_immediate(ui, icon, 28.0, label)
+ }
+ 
++/// Serein Mods: a button on the message hover toolbar, at Discord's 32 px.
++fn toolbar_button(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str) -> egui::Response {
++	crate::icons::button_immediate(ui, icon, 32.0, label)
++}
++
+ /// Whether Translate has text to send. The URL itself is built only when Translate is
+ /// clicked, so hovering a message never serializes its text.
+ fn translatable(message: &Message) -> bool {
+@@ -5259,11 +5264,11 @@ impl TimelineView {
+ 					let rect = row.response.rect;
+ 					// A group start's toolbar rises into the gap above it but stops short of the
+ 					// previous message, as in Discord.
+-					let toolbar_top = rect.top() - if compact { 10.0 } else { 12.0 };
++					let toolbar_top = rect.top() - if compact { 12.0 } else { 16.0 };
+ 					// Right-aligned RTL text starts under the toolbar on a headerless row,
+ 					// so the toolbar sits fully above it there.
+ 					let toolbar_top = if compact && starts_rtl(&message.content) {
+-						(rect.top() - 27.0)
++						(rect.top() - 31.0)
+ 							.max(ui.clip_rect().top())
+ 							.min(toolbar_top)
+ 					} else {
+@@ -5517,26 +5522,29 @@ impl TimelineView {
+ 								.filter(|a| a.slot == Some(extensions::Placement::Toolbar))
+ 								.count();
+ 							let translate = translatable(message);
+-							let buttons = if shift {
+-								4 + usize::from(link.is_some())
+-									+ usize::from(can_mark_unread)
+-									+ usize::from(can_pin)
+-									+ usize::from(translate)
+-									+ usize::from(own)
+-									+ usize::from(can_delete)
++							let can_thread = state.can_create_thread(message.channel)
++								&& state.thread_of(message).is_none();
++							// Serein Mods: Discord's 32 px toolbar buttons (`big`); quick reactions, Add
++							// Reaction, copy and plugin buttons stay 28 px (`small`).
++							let (small, big) = if shift {
++								(
++									2 + usize::from(link.is_some()),
++									2 + usize::from(can_mark_unread)
++										+ usize::from(can_pin)
++										+ usize::from(translate)
++										+ usize::from(own)
++										+ usize::from(can_delete),
++								)
+ 							} else {
+-								(if react { 4 } else { 1 })
+-									+ 2
+-									+ usize::from(translate)
+-									+ usize::from(own)
+-							} + plugin_buttons;
+-							let width = buttons as f32 * 30.0;
++								(if react { 4 } else { 1 }, 3 + usize::from(can_thread))
++							};
++							let width = (small + plugin_buttons) as f32 * 30.0 + big as f32 * 34.0;
+ 							let toolbar_rect = egui::Rect::from_min_size(
+ 								egui::pos2(
+ 									(rect.right() - 16.0 - width).max(rect.left()),
+ 									toolbar_top,
+ 								),
+-								egui::vec2(width, 28.0),
++								egui::vec2(width, 32.0),
+ 							);
+ 							// A child overlay keeps hover from changing wrapping or cached row heights.
+ 							let mut toolbar = ui.new_child(
+@@ -5547,7 +5555,7 @@ impl TimelineView {
+ 							);
+ 							toolbar.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+ 							toolbar.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
+-							toolbar.spacing_mut().interact_size.y = 28.0;
++							toolbar.spacing_mut().interact_size.y = 32.0;
+ 							toolbar
+ 								.painter()
+ 								.rect_filled(toolbar_rect, 6.0, colors.raised);
+@@ -5577,7 +5585,7 @@ impl TimelineView {
+ 									);
+ 								}
+ 								if can_mark_unread
+-									&& action_button(
++									&& toolbar_button(
+ 										&mut toolbar,
+ 										crate::icons::Icon::Inbox,
+ 										"timeline-message-actions-mark-unread",
+@@ -5588,7 +5596,7 @@ impl TimelineView {
+ 								}
+ 								let pinned = state.is_pinned(message.channel, id);
+ 								if can_pin
+-									&& action_button(
++									&& toolbar_button(
+ 										&mut toolbar,
+ 										crate::icons::Icon::Pin,
+ 										if pinned {
+@@ -5605,7 +5613,7 @@ impl TimelineView {
+ 									.add_enabled_ui(
+ 										state.can_send(message.channel) && !message.ephemeral,
+ 										|ui| {
+-											action_button(
++											toolbar_button(
+ 												ui,
+ 												crate::icons::Icon::Reply,
+ 												"timeline-message-actions-reply",
+@@ -5618,7 +5626,7 @@ impl TimelineView {
+ 									selected_reply = Some(id);
+ 								}
+ 								if translate
+-									&& action_button(
++									&& toolbar_button(
+ 										&mut toolbar,
+ 										crate::icons::Icon::Globe,
+ 										"timeline-message-actions-translate",
+@@ -5661,19 +5669,6 @@ impl TimelineView {
+ 									egui::Stroke::new(1.0, colors.border),
+ 								);
+ 							}
+-							if !shift
+-								&& translate
+-								&& action_button(
+-									&mut toolbar,
+-									crate::icons::Icon::Globe,
+-									"timeline-message-actions-translate",
+-								)
+-								.clicked()
+-								&& let Some((url, truncated)) = translation_url(message)
+-							{
+-								self.truncated_translation = truncated.then(|| url.clone());
+-								self.browser_opening = Some(url);
+-							}
+ 							if let Some((anchor, trigger)) = crate::reactions::add_button(
+ 								&mut toolbar,
+ 								react,
+@@ -5687,7 +5682,7 @@ impl TimelineView {
+ 							if own
+ 								&& toolbar
+ 									.add_enabled_ui(can_edit, |ui| {
+-										action_button(
++										toolbar_button(
+ 											ui,
+ 											crate::icons::Icon::Pencil,
+ 											"timeline-message-actions-edit-message",
+@@ -5699,24 +5694,13 @@ impl TimelineView {
+ 								*editing = Some((message.channel, id, message.content.clone()));
+ 								self.edit_started = true;
+ 							}
+-							if shift
+-								&& toolbar
+-									.add_enabled_ui(state.can_forward(id), |ui| {
+-										action_button(
+-											ui,
+-											crate::icons::Icon::Forward,
+-											"timeline-message-actions-forward",
+-										)
+-									})
+-									.inner
+-									.clicked()
+-							{
+-								self.forward_request = Some(id);
+-							}
++							// Serein Mods: Discord's order: Edit on your own messages or Reply on others',
++							// then Forward and Create Thread.
+ 							if !shift
++								&& !own
+ 								&& toolbar
+ 									.add_enabled_ui(can_reply, |ui| {
+-										action_button(
++										toolbar_button(
+ 											ui,
+ 											crate::icons::Icon::Reply,
+ 											"timeline-message-actions-reply",
+@@ -5727,6 +5711,30 @@ impl TimelineView {
+ 							{
+ 								selected_reply = Some(id);
+ 							}
++							if toolbar
++								.add_enabled_ui(state.can_forward(id), |ui| {
++									toolbar_button(
++										ui,
++										crate::icons::Icon::Forward,
++										"timeline-message-actions-forward",
++									)
++								})
++								.inner
++								.clicked()
++							{
++								self.forward_request = Some(id);
++							}
++							if !shift
++								&& can_thread
++								&& toolbar_button(
++									&mut toolbar,
++									crate::icons::Icon::Thread,
++									"timeline-message-actions-create-thread",
++								)
++								.clicked()
++							{
++								self.thread_request = Some((message.channel, id));
++							}
+ 							// Plugin buttons placed in the toolbar, after Reply as in Discord.
+ 							for action in self
+ 								.extension_actions
+@@ -5757,7 +5765,7 @@ impl TimelineView {
+ 								&& shift
+ 								&& toolbar
+ 									.push_id("quick-delete", |ui| {
+-										action_button(
++										toolbar_button(
+ 											ui,
+ 											crate::icons::Icon::Trash,
+ 											"timeline-message-actions-delete-message",
+@@ -5778,7 +5786,7 @@ impl TimelineView {
+ 							}
+ 							// Shift hides the More icon; right-click and Shift+F10 still use the row anchor.
+ 							let more = (!shift).then(|| {
+-								action_button(
++								toolbar_button(
+ 									&mut toolbar,
+ 									crate::icons::Icon::More,
+ 									"profiles-show-more",
+@@ -9153,7 +9161,10 @@ mod tests {
+ 			none,
+ 		);
+ 		let toolbar = view.toolbar.unwrap().1;
+-		assert_eq!(toolbar.width(), 240.0);
++		// Serein Mods: three quick reactions and Add Reaction (28 px), then Edit, Forward,
++		// Create Thread where allowed, and More (32 px).
++		let thread = f32::from(u8::from(state.can_create_thread(Id(20))));
++		assert_eq!(toolbar.width(), 4.0 * 30.0 + (3.0 + thread) * 34.0);
+ 		// The first quick reaction toggles through the shared reaction path.
+ 		for events in click(toolbar.left_center() + egui::vec2(14.0, 0.0), none) {
+ 			render(&mut view, &mut state, events, none);
+@@ -9165,18 +9176,12 @@ mod tests {
+ 		assert_eq!(view.reaction.take(), Some((id, Some(rocket.clone()))));
+ 		assert_eq!(view.quick_reaction_used.take(), Some("🚀"));
+ 
+-		// Translate follows the three quick reactions and precedes Add Reaction.
+-		for events in click(toolbar.left_center() + egui::vec2(104.0, 0.0), none) {
++		// Serein Mods: like Discord, Forward follows Edit without holding Shift.
++		for events in click(toolbar.left_center() + egui::vec2(171.0, 0.0), none) {
+ 			render(&mut view, &mut state, events, none);
+ 		}
+-		let translate = view.browser_opening.take().expect("translation proposal");
+-		let translate = url::Url::parse(&translate).unwrap();
+-		assert_eq!(translate.host_str(), Some("translate.google.com"));
+-		assert!(
+-			translate
+-				.query_pairs()
+-				.any(|(key, value)| key == "text" && value == "Short")
+-		);
++		assert_eq!(view.forward_request.take(), Some(id));
++		assert!(view.browser_opening.is_none());
+ 
+ 		// Shift hides quick reactions and More, adds direct utilities, and keeps Delete last.
+ 		let shift = egui::Modifiers::SHIFT;
+@@ -9188,7 +9193,9 @@ mod tests {
+ 		);
+ 		let toolbar = view.toolbar.unwrap().1;
+ 		// This fixture grants link/edit/forward/delete, but not optional pin/mark-unread actions.
+-		assert_eq!(toolbar.width(), 240.0);
++		// Copy ID, Copy Link and Add Reaction are 28 px; Reply, Translate, Edit, Forward and
++		// Delete are 32 px.
++		assert_eq!(toolbar.width(), 3.0 * 30.0 + 5.0 * 34.0);
+ 		let mut copied = vec![];
+ 		for events in click(toolbar.left_center() + egui::vec2(14.0, 0.0), shift) {
+ 			copied.extend(render(&mut view, &mut state, events, shift).1);

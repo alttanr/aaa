@@ -1,0 +1,1361 @@
+diff --git a/crates/discord-api/src/activity_sharing.rs b/crates/discord-api/src/activity_sharing.rs
+index b964338d..0d0372dc 100644
+--- a/crates/discord-api/src/activity_sharing.rs
++++ b/crates/discord-api/src/activity_sharing.rs
+@@ -111,7 +111,7 @@ impl DiscordApi {
+ 		let existing =
+ 			activity_sharing::account_presence(&current).map_err(|_| Failure::Protocol)?;
+ 		if existing.status == presence.status
+-			&& existing.custom_status == presence.custom_status
++			&& model::same_custom_status(&existing.custom_status, &presence.custom_status)
+ 			&& existing.expires_at_ms == presence.expires_at_ms
+ 		{
+ 			return Ok(());
+@@ -132,7 +132,9 @@ impl DiscordApi {
+ 		let confirmed = activity_sharing::account_presence(&saved).map_err(|_| {
+ 			Failure::ProtocolAt("Discord status was not confirmed; refresh before retrying")
+ 		})?;
+-		if confirmed.status != presence.status || confirmed.custom_status != presence.custom_status
++		// Discord may decline a server emoji (Nitro); the text it kept still counts as saved.
++		if confirmed.status != presence.status
++			|| !model::custom_status_kept(&presence.custom_status, &confirmed.custom_status)
+ 		{
+ 			return Err(Failure::ProtocolAt(
+ 				"Discord status was not confirmed; refresh before retrying",
+diff --git a/crates/discord-gateway/src/activity.rs b/crates/discord-gateway/src/activity.rs
+index d3c2648b..86693f7e 100644
+--- a/crates/discord-gateway/src/activity.rs
++++ b/crates/discord-gateway/src/activity.rs
+@@ -142,9 +142,7 @@ impl Pending {
+ 				activities.push(serde_json::json!(spotify));
+ 			}
+ 			if !self.own_presence.custom_status.is_empty() {
+-				activities.push(
+-					serde_json::json!({"name":"Custom Status","type":4,"state":self.own_presence.custom_status}),
+-				);
++				activities.push(custom_activity(&self.own_presence.custom_status));
+ 			}
+ 			payload["activities"] = serde_json::json!(activities);
+ 			// Keep the requested game/custom presence and status inside Discord's 4-KiB event
+@@ -178,6 +176,23 @@ impl Pending {
+ 	}
+ }
+ 
++/// Discord's custom status activity: `state` text and, when set, its `emoji`.
++fn custom_activity(status: &str) -> serde_json::Value {
++	let (emoji, text) = model::split_custom_status(status);
++	let mut activity = serde_json::json!({"name":"Custom Status","type":4});
++	if !text.is_empty() {
++		activity["state"] = serde_json::json!(text);
++	}
++	if let Some(emoji) = emoji {
++		activity["emoji"] = serde_json::json!({
++			"id": emoji.id.map(|id| id.to_string()),
++			"name": emoji.name,
++			"animated": emoji.animated,
++		});
++	}
++	activity
++}
++
+ fn now_ms() -> u64 {
+ 	SystemTime::now()
+ 		.duration_since(UNIX_EPOCH)
+@@ -285,6 +300,30 @@ mod tests {
+ 	use discord_protocol::rpc::{ActivityFields, Assets, Timestamps};
+ 	use model::Id;
+ 
++	#[test]
++	fn custom_status_activity_carries_its_emoji() {
++		let wave = model::StatusEmoji {
++			id: Some(Id(9001)),
++			name: "serein_wave",
++			animated: true,
++		};
++		assert_eq!(
++			custom_activity(&model::join_custom_status(Some(wave), "Away")),
++			serde_json::json!({"name":"Custom Status","type":4,"state":"Away",
++				"emoji":{"id":"9001","name":"serein_wave","animated":true}})
++		);
++		let moon = model::StatusEmoji {
++			id: None,
++			name: "🌙",
++			animated: false,
++		};
++		assert_eq!(
++			custom_activity(&model::join_custom_status(Some(moon), "")),
++			serde_json::json!({"name":"Custom Status","type":4,
++				"emoji":{"id":null,"name":"🌙","animated":false}})
++		);
++	}
++
+ 	fn game(name: &str) -> Activity {
+ 		ActivityFields {
+ 			details: Some("Ranked match".into()),
+diff --git a/crates/discord-protocol/src/activity_sharing.rs b/crates/discord-protocol/src/activity_sharing.rs
+index 84f19379..117ca890 100644
+--- a/crates/discord-protocol/src/activity_sharing.rs
++++ b/crates/discord-protocol/src/activity_sharing.rs
+@@ -257,7 +257,7 @@ pub fn encode_account_presence(
+ 	{
+ 		status.extend_from_slice(&raw);
+ 	}
+-	let text_same = previous_text == presence.custom_status;
++	let text_same = model::same_custom_status(&previous_text, &presence.custom_status);
+ 	let expires_same = previous_expires == presence.expires_at_ms;
+ 	if (text_same && expires_same)
+ 		|| (presence.custom_status.is_empty() && previous_text.is_empty())
+@@ -269,12 +269,19 @@ pub fn encode_account_presence(
+ 		let mut custom = Vec::new();
+ 		if let Some(raw) = &previous_custom {
+ 			for field in fields(message_body(raw)?)? {
+-				if field.number != 1 && field.number != 4 {
++				if !matches!(field.number, 1..=4) {
+ 					custom.extend_from_slice(field.raw);
+ 				}
+ 			}
+ 		}
+-		message(1, presence.custom_status.as_bytes(), &mut custom);
++		let (emoji, text) = model::split_custom_status(&presence.custom_status);
++		message(1, text.as_bytes(), &mut custom);
++		if let Some(emoji) = emoji {
++			if let Some(id) = emoji.id {
++				fixed64_field(2, id.0, &mut custom);
++			}
++			message(3, emoji.name.as_bytes(), &mut custom);
++		}
+ 		if let Some(expires) = presence.expires_at_ms {
+ 			fixed64_field(4, expires, &mut custom);
+ 		}
+@@ -305,11 +312,25 @@ fn string_value(bytes: &[u8]) -> Result<String, DecodeError> {
+ 	Ok(text.unwrap_or_default())
+ }
+ 
++/// `CustomStatus`: text (1), emoji_id (2, fixed64), emoji_name (3) and expires_at_ms (4).
++/// The emoji is fenced in front of the text, as presence decoding does.
+ fn custom_status(bytes: &[u8]) -> Result<(String, Option<u64>), DecodeError> {
+ 	let mut text = None;
+ 	let mut expires = None;
++	let mut emoji_id = None;
++	let mut emoji_name = None;
+ 	for field in fields(bytes)? {
+ 		match field.number {
++			// An unreadable emoji is dropped; it never costs the status text.
++			2 => emoji_id = field.fixed64().ok(),
++			3 => {
++				emoji_name = field
++					.message()
++					.ok()
++					.and_then(|bytes| std::str::from_utf8(bytes).ok())
++					.filter(|name| name.len() <= 128)
++					.map(str::to_owned);
++			}
+ 			1 => {
+ 				if text.is_some() {
+ 					return Err(DecodeError);
+@@ -330,7 +351,17 @@ fn custom_status(bytes: &[u8]) -> Result<(String, Option<u64>), DecodeError> {
+ 			_ => {}
+ 		}
+ 	}
+-	Ok((text.unwrap_or_default(), expires))
++	let mut text = text.unwrap_or_default();
++	text.retain(|c| c != model::STATUS_EMOJI_MARK);
++	let emoji = emoji_name
++		.as_deref()
++		.map(|name| model::StatusEmoji {
++			id: emoji_id.filter(|id| *id != 0).map(model::Id),
++			name: name.trim(),
++			animated: false,
++		})
++		.filter(model::StatusEmoji::valid);
++	Ok((model::join_custom_status(emoji, &text), expires))
+ }
+ 
+ fn string_field(number: u64, text: &str, output: &mut Vec<u8>) {
+@@ -384,6 +415,24 @@ mod tests {
+ 		let saved = decode_response(&response(&roundtrip)).unwrap();
+ 		assert!(!saved.enabled);
+ 		assert_eq!(account_presence(&saved).unwrap(), edited);
++		for (id, name, text) in [(Some(model::Id(9001)), "serein_wave", ""), (None, "🌙", "Away")] {
++			let emoji = model::StatusEmoji {
++				id,
++				name,
++				animated: false,
++			};
++			let with_emoji = model::OwnPresence {
++				custom_status: model::join_custom_status(Some(emoji), text),
++				..edited.clone()
++			};
++			let patch = STANDARD
++				.decode(encode_account_presence(&current, &with_emoji).unwrap())
++				.unwrap();
++			let mut roundtrip = vec![10, 2, 24, 7];
++			roundtrip.extend_from_slice(&patch);
++			let saved = decode_response(&response(&roundtrip)).unwrap();
++			assert_eq!(account_presence(&saved).unwrap(), with_emoji);
++		}
+ 		let patch = STANDARD
+ 			.decode(encode_patch(&current, true).unwrap())
+ 			.unwrap();
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index 2cbbffac..f81c3f6c 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -2317,10 +2317,13 @@ mod member_tests {
+ 		assert_eq!(member.status.as_deref(), Some("idle"));
+ 		assert_eq!(
+ 			member.custom_status.as_deref(),
+-			Some("🌙 semifluent in computerspeak")
++			Some("\u{F8FF}🌙\u{F8FF}semifluent in computerspeak")
+ 		);
+ 		let custom_emoji: MemberItem = decode(br#"{"member":{"user":{"id":"5","username":"Presence"},"presence":{"status":"online","activities":[{"type":4,"emoji":{"name":"serein_wave","id":"9001"}}]}}}"#).unwrap();
+-		assert!(custom_emoji.into_model().unwrap().custom_status.is_none());
++		assert_eq!(
++			custom_emoji.into_model().unwrap().custom_status.as_deref(),
++			Some("\u{F8FF}:serein_wave:9001\u{F8FF}")
++		);
+ 		let long: MemberItem = decode(format!(r#"{{"member":{{"user":{{"id":"5","username":"P"}},"presence":{{"status":"dnd","activities":[{{"type":4,"state":"{}"}}]}}}}}}"#, "x".repeat(400)).as_bytes()).unwrap();
+ 		assert_eq!(
+ 			long.into_model()
+diff --git a/crates/discord-protocol/src/presence.rs b/crates/discord-protocol/src/presence.rs
+index f1c262e6..9c8d0782 100644
+--- a/crates/discord-protocol/src/presence.rs
++++ b/crates/discord-protocol/src/presence.rs
+@@ -124,6 +124,8 @@ struct Emoji {
+ 	name: Option<Text<128>>,
+ 	#[serde(default)]
+ 	id: Option<Id>,
++	#[serde(default)]
++	animated: Option<bool>,
+ }
+ impl Activity {
+ 	fn images(&self) -> (Option<ActivityImage>, Option<ActivityImage>) {
+@@ -202,26 +204,27 @@ impl Activity {
+ 				.filter(|at| *at <= model::MAX_ACTIVITY_TIMESTAMP),
+ 		})
+ 	}
++	/// Text plus its emoji, fenced at the front by `model::join_custom_status`. An emoji that
++	/// fails the model's bounds is dropped and the text kept.
+ 	fn custom_status(&self) -> Option<String> {
+-		let emoji = self
+-			.emoji
+-			.as_ref()
+-			.map(|emoji| &emoji.0)
+-			.filter(|e| e.id.is_none())
+-			.and_then(|e| e.name.as_ref())
+-			.map(|name| name.0.as_str())
+-			.filter(|name| name.chars().count() <= 8);
++		let emoji = self.emoji.as_ref().and_then(|emoji| {
++			let emoji = &emoji.0;
++			let id = emoji.id.filter(|id| id.0 != 0);
++			let emoji = model::StatusEmoji {
++				id,
++				name: emoji.name.as_ref()?.0.trim(),
++				animated: id.is_some() && emoji.animated == Some(true),
++			};
++			emoji.valid().then_some(emoji)
++		});
+ 		let state = self.state.as_ref().map(|s| s.0.trim()).unwrap_or_default();
+-		let text: String = emoji
+-			.into_iter()
+-			.flat_map(str::chars)
+-			.chain((emoji.is_some() && !state.is_empty()).then_some(' '))
+-			.chain(state.chars())
+-			.filter(|c| !c.is_control())
++		let text: String = state
++			.chars()
++			.filter(|c| !c.is_control() && *c != model::STATUS_EMOJI_MARK)
+ 			.take(128)
+ 			.collect();
+ 		let text = text.trim();
+-		(!text.is_empty()).then(|| text.to_owned())
++		(emoji.is_some() || !text.is_empty()).then(|| model::join_custom_status(emoji, text))
+ 	}
+ }
+ impl<'de> Deserialize<'de> for Activities {
+@@ -785,7 +788,7 @@ mod tests {
+ 				r#"[{"type":4}]"#,
+ 				r#"[{"type":4,"state":null,"emoji":null}]"#,
+ 				r#"[{"type":4,"state":" \n\t "}]"#,
+-				r#"[{"type":4,"emoji":{"name":"custom","id":"123"}}]"#,
++				r#"[{"type":4,"emoji":{"name":"custom words","id":"123"}}]"#,
+ 			] {
+ 				let presence = update(activities).unwrap();
+ 				assert_eq!(presence.custom_status, Patch::Null, "{activities}");
+@@ -807,15 +810,19 @@ mod tests {
+ 			for (activities, expected) in [
+ 				(
+ 					r#"[{"type":0,"state":"Ignored"},{"type":4,"state":" Rest\ning \t","emoji":{"name":"\ud83c\udf19","id":null}}]"#,
+-					Some("🌙 Resting"),
++					Some("\u{F8FF}🌙\u{F8FF}Resting"),
+ 				),
+ 				(
+ 					r#"[{"type":4,"emoji":{"name":"\ud83c\udf19"}}]"#,
+-					Some("🌙"),
++					Some("\u{F8FF}🌙\u{F8FF}"),
+ 				),
+ 				(
+ 					r#"[{"type":4,"state":"Text","emoji":{"name":"custom","id":"123"}}]"#,
+-					Some("Text"),
++					Some("\u{F8FF}:custom:123\u{F8FF}Text"),
++				),
++				(
++					r#"[{"type":4,"emoji":{"name":"wave","id":"123","animated":true}}]"#,
++					Some("\u{F8FF}a:wave:123\u{F8FF}"),
+ 				),
+ 				(
+ 					r#"[{"type":4,"state":"Text","emoji":{"name":"123456789"}}]"#,
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 4868cf15..9cd2375e 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -59,6 +59,8 @@ pub use stickers::*;
+ mod reactions;
+ pub use reactions::*;
+ mod search;
++mod status_emoji;
++pub use status_emoji::*;
+ pub use gifs::*;
+ pub use search::*;
+ use serde::{Deserialize, Deserializer, Serialize, Serializer};
+@@ -711,7 +713,7 @@ pub struct OwnPresence {
+ }
+ impl OwnPresence {
+ 	pub fn valid(&self) -> bool {
+-		self.custom_status.is_empty() || valid_presence_text(&self.custom_status)
++		self.custom_status.is_empty() || valid_custom_status(&self.custom_status)
+ 	}
+ }
+ 
+@@ -927,7 +929,7 @@ impl MemberPresence {
+ 			&& self
+ 				.custom_status
+ 				.as_deref()
+-				.is_none_or(valid_presence_text)
++				.is_none_or(valid_custom_status)
+ 			&& self.activities.len() <= MAX_RICH_ACTIVITIES
+ 			&& self.activities.iter().all(RichActivity::valid)
+ 	}
+@@ -950,7 +952,7 @@ pub struct Member {
+ 	pub user: User,
+ 	pub nick: Option<String>,
+ 	pub status: Option<String>,
+-	/// Custom status text with any unicode emoji; bounded, never a rich activity.
++	/// Custom status text, led by its fenced emoji (see `split_custom_status`); bounded.
+ 	pub custom_status: Option<String>,
+ 	pub activities: Vec<RichActivity>,
+ 	pub clients: ClientPlatforms,
+@@ -965,7 +967,7 @@ impl Member {
+ 			&& self
+ 				.custom_status
+ 				.as_deref()
+-				.is_none_or(valid_presence_text)
++				.is_none_or(valid_custom_status)
+ 			&& self.activities.len() <= MAX_RICH_ACTIVITIES
+ 			&& self.activities.iter().all(RichActivity::valid)
+ 	}
+@@ -981,7 +983,7 @@ impl Member {
+ 		if self
+ 			.custom_status
+ 			.as_deref()
+-			.is_some_and(|text| !valid_presence_text(text))
++			.is_some_and(|text| !valid_custom_status(text))
+ 		{
+ 			self.custom_status = None;
+ 		}
+diff --git a/crates/model/src/status_emoji.rs b/crates/model/src/status_emoji.rs
+new file mode 100644
+index 00000000..74bcb249
+--- /dev/null
++++ b/crates/model/src/status_emoji.rs
+@@ -0,0 +1,228 @@
++//! Custom status emoji. It rides at the front of the bounded custom status string, so every
++//! existing presence row, cache and comparison carries it without a new field.
++use crate::Id;
++use std::borrow::Cow;
++
++/// Fences the emoji prefix of a custom status. Private use; never kept in status text.
++pub const STATUS_EMOJI_MARK: char = '\u{F8FF}';
++/// Whole encoded status, emoji prefix included. The local account row stores at most this.
++pub const MAX_CUSTOM_STATUS_BYTES: usize = 512;
++
++/// A custom status emoji: Unicode when `id` is `None`, otherwise a server emoji.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct StatusEmoji<'a> {
++	pub id: Option<Id>,
++	pub name: &'a str,
++	pub animated: bool,
++}
++
++impl StatusEmoji<'_> {
++	pub fn valid(&self) -> bool {
++		match self.id {
++			Some(id) => {
++				id.0 != 0
++					&& (1..=32).contains(&self.name.len())
++					&& self
++						.name
++						.bytes()
++						.all(|b| b.is_ascii_alphanumeric() || b == b'_')
++			}
++			None => {
++				!self.animated
++					&& !self.name.is_empty()
++					&& self.name.len() <= 64
++					&& self.name.chars().count() <= 16
++					&& !self.name.is_ascii()
++					&& !self.name.chars().any(|c| {
++						c.is_control()
++							|| c.is_whitespace()
++							|| matches!(c, ':' | '<' | '>' | STATUS_EMOJI_MARK)
++					})
++			}
++		}
++	}
++	/// The fenced prefix that carries this emoji in a custom status string.
++	pub fn encode(&self) -> String {
++		let mark = STATUS_EMOJI_MARK;
++		match self.id {
++			Some(id) => {
++				let animated = if self.animated { "a" } else { "" };
++				format!("{mark}{animated}:{}:{id}{mark}", self.name)
++			}
++			None => format!("{mark}{}{mark}", self.name),
++		}
++	}
++	/// Text form: the Unicode emoji itself, or `:name:` for a server emoji.
++	pub fn label(&self) -> String {
++		match self.id {
++			Some(_) => format!(":{}:", self.name),
++			None => self.name.to_owned(),
++		}
++	}
++}
++
++fn parse_custom(rest: &str, animated: bool) -> Option<StatusEmoji<'_>> {
++	let (name, id) = rest.rsplit_once(':')?;
++	let id = id.parse::<Id>().ok()?;
++	Some(StatusEmoji {
++		id: Some(id),
++		name,
++		animated,
++	})
++}
++
++fn parse_token(token: &str) -> Option<StatusEmoji<'_>> {
++	let emoji = if let Some(rest) = token.strip_prefix("a:") {
++		parse_custom(rest, true)?
++	} else if let Some(rest) = token.strip_prefix(':') {
++		parse_custom(rest, false)?
++	} else {
++		StatusEmoji {
++			id: None,
++			name: token,
++			animated: false,
++		}
++	};
++	emoji.valid().then_some(emoji)
++}
++
++/// Splits a custom status into its emoji and its text. Without a well-formed prefix the
++/// whole string is text, which [`valid_custom_status`] then rejects if it holds the fence.
++pub fn split_custom_status(status: &str) -> (Option<StatusEmoji<'_>>, &str) {
++	let Some(rest) = status.strip_prefix(STATUS_EMOJI_MARK) else {
++		return (None, status);
++	};
++	let Some((token, text)) = rest.split_once(STATUS_EMOJI_MARK) else {
++		return (None, status);
++	};
++	match parse_token(token) {
++		Some(emoji) => (Some(emoji), text),
++		None => (None, status),
++	}
++}
++
++/// Builds a custom status from an emoji and already normalized text. Text that would push
++/// the whole status past [`MAX_CUSTOM_STATUS_BYTES`] is cut at a character boundary.
++pub fn join_custom_status(emoji: Option<StatusEmoji<'_>>, text: &str) -> String {
++	let Some(emoji) = emoji.filter(StatusEmoji::valid) else {
++		return text.to_owned();
++	};
++	let mut status = emoji.encode();
++	let mut budget = MAX_CUSTOM_STATUS_BYTES.saturating_sub(status.len());
++	for c in text.chars() {
++		if c.len_utf8() > budget {
++			break;
++		}
++		budget -= c.len_utf8();
++		status.push(c);
++	}
++	let kept = status.trim_end().len();
++	status.truncate(kept);
++	status
++}
++
++/// A non-empty custom status: an optional valid emoji, then bounded text. Emoji alone is fine.
++pub fn valid_custom_status(status: &str) -> bool {
++	if status.len() > MAX_CUSTOM_STATUS_BYTES {
++		return false;
++	}
++	let (emoji, text) = split_custom_status(status);
++	if text.contains(STATUS_EMOJI_MARK) {
++		return false;
++	}
++	match emoji {
++		Some(emoji) => emoji.valid() && (text.is_empty() || crate::valid_presence_text(text)),
++		None => crate::valid_presence_text(text),
++	}
++}
++
++/// The same text and emoji. The animation flag is ignored: Discord's settings do not store it.
++pub fn same_custom_status(a: &str, b: &str) -> bool {
++	fn key(status: &str) -> (Option<(Option<Id>, &str)>, &str) {
++		let (emoji, text) = split_custom_status(status);
++		(emoji.map(|emoji| (emoji.id, emoji.name)), text)
++	}
++	key(a) == key(b)
++}
++
++/// Whether `saved` is what Discord kept of `requested`: the same status, or the same text
++/// without a server emoji that Discord declined (those need Nitro).
++pub fn custom_status_kept(requested: &str, saved: &str) -> bool {
++	if same_custom_status(requested, saved) {
++		return true;
++	}
++	let (emoji, text) = split_custom_status(requested);
++	emoji.is_some_and(|emoji| emoji.id.is_some()) && split_custom_status(saved) == (None, text)
++}
++
++/// The status as one line of plain text for surfaces that cannot paint the emoji.
++pub fn custom_status_plain(status: &str) -> Cow<'_, str> {
++	match split_custom_status(status) {
++		(None, text) => Cow::Borrowed(text),
++		(Some(emoji), "") => Cow::Owned(emoji.label()),
++		(Some(emoji), text) => Cow::Owned(format!("{} {text}", emoji.label())),
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn status_emoji_round_trips_and_stays_bounded() {
++		let moon = StatusEmoji {
++			id: None,
++			name: "\u{1f319}",
++			animated: false,
++		};
++		let status = join_custom_status(Some(moon), "Resting");
++		assert_eq!(split_custom_status(&status), (Some(moon), "Resting"));
++		assert!(valid_custom_status(&status));
++		assert_eq!(custom_status_plain(&status), "\u{1f319} Resting");
++		let wave = StatusEmoji {
++			id: Some(Id(9001)),
++			name: "serein_wave",
++			animated: true,
++		};
++		let only = join_custom_status(Some(wave), "");
++		assert_eq!(split_custom_status(&only), (Some(wave), ""));
++		assert!(valid_custom_status(&only));
++		assert_eq!(custom_status_plain(&only), ":serein_wave:");
++		let still = join_custom_status(
++			Some(StatusEmoji {
++				animated: false,
++				..wave
++			}),
++			"",
++		);
++		assert!(same_custom_status(&only, &still));
++		assert!(custom_status_kept(&only, ""));
++		let away = join_custom_status(Some(wave), "Away");
++		assert!(custom_status_kept(&away, "Away"));
++		assert!(!custom_status_kept(&status, "Resting"));
++		assert_eq!(split_custom_status("Plain"), (None, "Plain"));
++		assert!(!valid_custom_status("\u{F8FF}broken"));
++		assert!(!valid_custom_status("\u{F8FF}abc\u{F8FF}Text"));
++		let long = join_custom_status(Some(moon), &"\u{1f980}".repeat(128));
++		assert!(long.len() <= MAX_CUSTOM_STATUS_BYTES);
++		assert!(valid_custom_status(&long));
++		let long_name = "\u{1f319}".repeat(17);
++		let wide = "x".repeat(33);
++		for name in ["", "abc", "1 2", "a:b", long_name.as_str()] {
++			let emoji = StatusEmoji {
++				id: None,
++				name,
++				animated: false,
++			};
++			assert!(!emoji.valid(), "{name}");
++		}
++		for name in ["", "bad name", wide.as_str()] {
++			let emoji = StatusEmoji {
++				id: Some(Id(5)),
++				name,
++				animated: false,
++			};
++			assert!(!emoji.valid(), "{name}");
++		}
++	}
++}
+diff --git a/crates/ui/src/account_menu.rs b/crates/ui/src/account_menu.rs
+index 9ac5c9c2..7890f4df 100644
+--- a/crates/ui/src/account_menu.rs
++++ b/crates/ui/src/account_menu.rs
+@@ -11,6 +11,11 @@ pub(super) struct AccountMenu {
+ 	close: bool,
+ 	generation: u64,
+ 	draft: String,
++	/// The draft's emoji as its fenced status prefix (see `model::StatusEmoji::encode`), or empty.
++	emoji: String,
++	/// The editor's own emoji popout, and whether it is open for the status emoji.
++	picker: crate::emoji_picker::Picker,
++	picking: bool,
+ 	custom_open: bool,
+ 	/// Chosen while the editor is open; only Apply commits it to a deadline.
+ 	clear_after: ClearAfter,
+@@ -117,18 +122,48 @@ impl AccountMenu {
+ 	pub(super) fn preview_editor(&mut self, generation: u64, draft: String) {
+ 		self.preview(generation);
+ 		self.clear_after = ClearAfter::Hour;
+-		self.draft = draft;
++		self.load_draft(&draft);
+ 		self.custom_open = true;
+ 	}
+ }
+ 
++impl AccountMenu {
++	/// Loads a custom status into the editor: its emoji and its text.
++	fn load_draft(&mut self, status: &str) {
++		let (emoji, text) = model::split_custom_status(status);
++		self.emoji = emoji.map(|emoji| emoji.encode()).unwrap_or_default();
++		self.draft = text.to_owned();
++		self.picking = false;
++	}
++	/// The draft as a custom status: its emoji, then the trimmed text.
++	fn draft_status(&self) -> String {
++		let emoji = model::split_custom_status(&self.emoji).0;
++		model::join_custom_status(emoji, self.draft.trim())
++	}
++}
++
++/// A picked emoji as the editor's fenced prefix. Server emoji keep their animation flag.
++fn chosen_emoji(state: &State, emoji: &model::ReactionEmoji) -> Option<String> {
++	let name = emoji.name.as_deref()?;
++	let animated = emoji
++		.id
++		.and_then(|id| state.custom_emoji(id))
++		.is_some_and(|(_, custom)| custom.animated);
++	let emoji = model::StatusEmoji {
++		id: emoji.id,
++		name,
++		animated: emoji.id.is_some() && animated,
++	};
++	emoji.valid().then(|| emoji.encode())
++}
++
+ impl MessagingUi {
+ 	pub fn adopt_account_presence(&mut self, presence: model::OwnPresence) {
+ 		if !presence.custom_status.is_empty() && !presence.valid() {
+ 			return;
+ 		}
+-		if self.account_menu.draft == self.own_presence.custom_status {
+-			self.account_menu.draft.clone_from(&presence.custom_status);
++		if self.account_menu.draft_status() == self.own_presence.custom_status {
++			self.account_menu.load_draft(&presence.custom_status);
+ 			self.account_menu.clear_after = ClearAfter::nearest(presence.expires_at_ms);
+ 		}
+ 		self.own_presence_expires = presence.expires_at_ms;
+@@ -161,7 +196,8 @@ impl MessagingUi {
+ 		if anchor.clicked() {
+ 			self.account_menu.open = !self.account_menu.open;
+ 			if self.account_menu.open {
+-				self.account_menu.draft = self.own_presence.custom_status.clone();
++				self.account_menu
++					.load_draft(&self.own_presence.custom_status);
+ 				self.profile.hide();
+ 				if state.own_profile.data.is_none()
+ 					&& !state.own_profile.loading
+@@ -213,11 +249,13 @@ impl MessagingUi {
+ 			))
+ 			.width(420.0)
+ 			.show(&ctx, |d| {
+-				d.content(|ui| self.custom_status_editor(ui, state));
++				d.content(|ui| self.custom_status_editor(ui, &mut *state));
+ 				d.footer(|ui| self.custom_status_actions(ui));
+ 			});
+ 			if response.close {
+ 				self.account_menu.custom_open = false;
++				self.account_menu.picking = false;
++				self.account_menu.picker.dismiss(state, &mut Vec::new());
+ 			}
+ 		}
+ 	}
+@@ -556,14 +594,19 @@ impl MessagingUi {
+ 						.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+ 					ui.painter().rect_filled(line, 0, colors.border);
+ 					ui.add_space(10.0);
+-					ui.add(
+-						egui::Label::new(
+-							RichText::new(&self.own_presence.custom_status)
+-								.size(14.0)
+-								.color(colors.text),
+-						)
+-						.wrap(),
+-					);
++					let status = &self.own_presence.custom_status;
++					let art =
++						crate::status_emoji::art(ui.ctx(), &mut self.avatars, status, 20.0, state.demo);
++					ui.horizontal_wrapped(|ui| {
++						ui.spacing_mut().item_spacing.x = 6.0;
++						let text = crate::status_emoji::lead(ui, art, status, 20.0);
++						if !text.is_empty() {
++							ui.add(
++								egui::Label::new(RichText::new(text).size(14.0).color(colors.text))
++									.wrap(),
++							);
++						}
++					});
+ 				}
+ 				if let Some(error) = state.own_profile.error {
+ 					ui.add_space(6.0);
+@@ -741,14 +784,14 @@ impl MessagingUi {
+ 	/// Opens the custom status dialog on the current status, as its pencil does.
+ 	pub(super) fn open_custom_status_editor(&mut self) {
+ 		self.account_menu
+-			.draft
+-			.clone_from(&self.own_presence.custom_status);
++			.load_draft(&self.own_presence.custom_status);
+ 		self.account_menu.clear_after = ClearAfter::nearest(self.own_presence_expires);
+ 		self.account_menu.custom_open = true;
+ 	}
+ 	/// Clears the custom status and its deadline; the presence update follows.
+ 	pub(super) fn clear_custom_status(&mut self) {
+ 		self.account_menu.draft.clear();
++		self.account_menu.emoji.clear();
+ 		self.account_menu.clear_after = ClearAfter::Never;
+ 		self.own_presence_expires = None;
+ 		self.own_presence.expires_at_ms = None;
+@@ -816,9 +859,9 @@ impl MessagingUi {
+ 	}
+ 
+ 	/// Live preview, bounded field and footer actions, styled like Discord's dialog.
+-	fn custom_status_editor(&mut self, ui: &mut egui::Ui, state: &State) {
++	fn custom_status_editor(&mut self, ui: &mut egui::Ui, state: &mut State) {
+ 		let colors = design::palette(ui);
+-		let draft = self.account_menu.draft.trim().to_owned();
++		let draft = self.account_menu.draft_status();
+ 		egui::Frame::new()
+ 			.fill(colors.base)
+ 			.corner_radius(8)
+@@ -850,36 +893,106 @@ impl MessagingUi {
+ 							)
+ 							.truncate(),
+ 						);
+-						let (status, color) = if draft.is_empty() {
+-							(
+-								crate::i18n::translate(
+-									"account-menu-custom-status-editor-no-custom-status",
+-								),
+-								colors.muted,
+-							)
+-						} else {
+-							(draft.clone(), colors.text)
+-						};
+-						ui.add(
+-							egui::Label::new(RichText::new(status).size(13.0).color(color))
++						if draft.is_empty() {
++							ui.add(
++								egui::Label::new(
++									RichText::new(crate::i18n::translate(
++										"account-menu-custom-status-editor-no-custom-status",
++									))
++									.size(13.0)
++									.color(colors.muted),
++								)
+ 								.truncate(),
+-						);
++							);
++						} else {
++							crate::status_emoji::line(
++								ui,
++								&mut self.avatars,
++								&draft,
++								13.0,
++								colors.text,
++								state.demo,
++							);
++						}
+ 					});
+ 				});
+ 			});
+ 		ui.add_space(16.0);
+ 		let label = dialog::label(ui, "account-menu-custom-status-editor-status-text");
+-		dialog::input(
+-			ui,
+-			egui::TextEdit::singleline(&mut self.account_menu.draft)
+-				.align(egui::Align2::LEFT_CENTER)
+-				.id_salt(("account-custom-status", state.generation))
+-				.hint_text(crate::i18n::translate(
+-					"account-menu-custom-status-editor-what-s-on-your-mind",
+-				))
+-				.char_limit(128),
+-		)
+-		.labelled_by(label.id);
++		// Discord's emoji button sits before the text; any emoji works, Discord decides
++		// whether a server emoji needs Nitro.
++		let channel = state.selected.unwrap_or(model::Id(0));
++		if self.account_menu.picking && !self.account_menu.picker.choosing() {
++			self.account_menu.picking = false;
++		}
++		let trigger = ui
++			.horizontal(|ui| {
++				ui.spacing_mut().item_spacing.x = 6.0;
++				let emoji = model::split_custom_status(&self.account_menu.emoji).0;
++				let button = crate::status_emoji::button(
++					ui,
++					&mut self.avatars,
++					emoji,
++					self.account_menu.picking,
++					state.demo,
++				);
++				if button.clicked() {
++					if self.account_menu.picking {
++						self.account_menu.picker.dismiss(state, &mut Vec::new());
++						self.account_menu.picking = false;
++					} else {
++						self.account_menu
++							.picker
++							.open_choice(state, channel, &button, emoji.is_some());
++						self.account_menu.picking = true;
++					}
++				}
++				if emoji.is_some()
++					&& icons::button(
++						ui,
++						icons::Icon::Close,
++						20.0,
++						&crate::i18n::translate("emoji-picker-unicode-button-with-remove-emoji"),
++					)
++					.clicked()
++				{
++					self.account_menu.emoji.clear();
++				}
++				dialog::input(
++					ui,
++					egui::TextEdit::singleline(&mut self.account_menu.draft)
++						.align(egui::Align2::LEFT_CENTER)
++						.id_salt(("account-custom-status", state.generation))
++						.hint_text(crate::i18n::translate(
++							"account-menu-custom-status-editor-what-s-on-your-mind",
++						))
++						.char_limit(128),
++				)
++				.labelled_by(label.id);
++				button
++			})
++			.inner;
++		if self.account_menu.picking {
++			if let Some(choice) = self.account_menu.picker.show_choice(
++				ui,
++				state,
++				channel,
++				&mut self.avatars,
++				&trigger,
++			) {
++				match choice {
++					None => self.account_menu.emoji.clear(),
++					Some(emoji) => {
++						if let Some(prefix) = chosen_emoji(state, &emoji) {
++							self.account_menu.emoji = prefix;
++						}
++					}
++				}
++			}
++			if !self.account_menu.picker.choosing() {
++				self.account_menu.picking = false;
++			}
++		}
+ 		let (_, valid, _) = self.custom_status_draft();
+ 		ui.add_space(4.0);
+ 		// A bounded row: a bare right-to-left layout here takes the dialog's whole remaining
+@@ -928,7 +1041,7 @@ impl MessagingUi {
+ 
+ 	/// Trimmed draft, whether it is publishable, and whether it differs from what is live.
+ 	fn custom_status_draft(&self) -> (String, bool, bool) {
+-		let draft = self.account_menu.draft.trim().to_owned();
++		let draft = self.account_menu.draft_status();
+ 		let valid = model::OwnPresence {
+ 			status: self.own_presence.status,
+ 			custom_status: draft.clone(),
+@@ -957,16 +1070,16 @@ impl MessagingUi {
+ 		{
+ 			self.own_presence.custom_status = draft.clone();
+ 			self.account_menu
+-				.draft
+-				.clone_from(&self.own_presence.custom_status);
++				.load_draft(&self.own_presence.custom_status);
+ 			self.own_presence_expires = (!draft.is_empty())
+ 				.then(|| self.account_menu.clear_after.deadline())
+ 				.flatten();
+ 			self.own_presence.expires_at_ms = self.own_presence_expires;
+ 			self.own_presence_changed = true;
+ 		}
+-		let clearable =
+-			!self.own_presence.custom_status.is_empty() || !self.account_menu.draft.is_empty();
++		let clearable = !self.own_presence.custom_status.is_empty()
++			|| !self.account_menu.draft.is_empty()
++			|| !self.account_menu.emoji.is_empty();
+ 		if ui
+ 			.add_enabled_ui(clearable, |ui| {
+ 				dialog::action(
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index b91a3f9b..5be0af84 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -1418,6 +1418,15 @@ impl MessagingUi {
+ 									)
+ 								})
+ 							};
++							let status_art = subtitle.as_deref().and_then(|text| {
++								crate::status_emoji::art(
++									ui.ctx(),
++									&mut self.avatars,
++									text,
++									14.0,
++									state.demo,
++								)
++							});
+ 							let direct_user = (dm_list && channel.kind == 1)
+ 								.then(|| channel.recipients.first())
+ 								.flatten();
+@@ -1491,6 +1500,12 @@ impl MessagingUi {
+ 												subtitle.is_some(),
+ 											);
+ 											if let Some(subtitle) = subtitle {
++												let subtitle = crate::status_emoji::lead(
++													ui,
++													status_art,
++													&subtitle,
++													14.0,
++												);
+ 												ui.add(
+ 													egui::Label::new(
+ 														RichText::new(subtitle)
+diff --git a/crates/ui/src/extension_account_actions.rs b/crates/ui/src/extension_account_actions.rs
+index b2c25d59..a4f78771 100644
+--- a/crates/ui/src/extension_account_actions.rs
++++ b/crates/ui/src/extension_account_actions.rs
+@@ -51,7 +51,7 @@ impl MessagingUi {
+ 	pub fn extension_own_presence(&self) -> extensions::OwnPresenceSnapshot {
+ 		extensions::OwnPresenceSnapshot {
+ 			status: self.own_presence.status.wire().into(),
+-			custom_status: self.own_presence.custom_status.clone(),
++			custom_status: model::custom_status_plain(&self.own_presence.custom_status).into_owned(),
+ 			expires_at_ms: self.own_presence_expires,
+ 			share_game_activity: self.share_game_activity,
+ 		}
+@@ -148,7 +148,10 @@ impl MessagingUi {
+ 					value.status =
+ 						model::PresenceStatus::parse(&status).ok_or("Invalid presence status")?;
+ 				}
+-				if let Some(text) = presence.custom_status {
++				// Extensions see the plain form; handing it back unchanged keeps the emoji.
++				if let Some(text) = presence.custom_status
++					&& text != model::custom_status_plain(&value.custom_status)
++				{
+ 					value.custom_status = text;
+ 				}
+ 				if let Some(seconds) = presence.clear_after_seconds {
+diff --git a/crates/ui/src/friends.rs b/crates/ui/src/friends.rs
+index bc17bba7..b31c3f26 100644
+--- a/crates/ui/src/friends.rs
++++ b/crates/ui/src/friends.rs
+@@ -725,6 +725,13 @@ impl MessagingUi {
+ 											|status| profiles::presence_label(status).to_owned(),
+ 										)
+ 									});
++								let status_art = crate::status_emoji::art(
++									ui.ctx(),
++									&mut self.avatars,
++									&subtitle,
++									16.0,
++									state.demo,
++								);
+ 								text.horizontal(|ui| {
+ 									ui.spacing_mut().item_spacing.x = 4.0;
+ 									profiles::voice_badge(
+@@ -744,14 +751,15 @@ impl MessagingUi {
+ 											colors.positive,
+ 										);
+ 									}
++									let shown = crate::status_emoji::lead(ui, status_art, &subtitle, 16.0);
+ 									ui.add(
+ 										egui::Label::new(
+-											RichText::new(&subtitle).size(13.0).color(colors.muted),
++											RichText::new(shown).size(13.0).color(colors.muted),
+ 										)
+ 										.truncate()
+ 										.selectable(false),
+ 									)
+-									.on_hover_text(&subtitle);
++									.on_hover_text(crate::status_emoji::plain(&subtitle).into_owned());
+ 								});
+ 								let mut actions = ui.new_child(
+ 									egui::UiBuilder::new()
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 8e0b2289..d9519642 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -95,6 +95,7 @@ mod profiles;
+ mod rtl;
+ mod slash_builtin;
+ mod slash_commands;
++mod status_emoji;
+ mod stickers;
+ mod timestamp_picker;
+ /// Synthetic global profile used exclusively by the desktop's offline command adapter.
+@@ -2448,6 +2449,9 @@ impl MessagingUi {
+ 							let (status, custom, activities, clients) =
+ 								profiles::member_presence(state, member, guild);
+ 							let subtitle = profiles::subtitle(custom, activities);
++							let status_art = subtitle.as_deref().and_then(|text| {
++								status_emoji::art(ui.ctx(), &mut self.avatars, text, 14.0, state.demo)
++							});
+ 							let in_voice = voice_users.contains(&member.user.id);
+ 							let voice_label = in_voice.then(|| language.text("member-in-voice"));
+ 							let online =
+@@ -2468,9 +2472,9 @@ impl MessagingUi {
+ 											),
+ 											profiles::presence_label,
+ 										),
+-										subtitle
+-											.as_ref()
+-											.map_or_else(String::new, |text| format!(", {text}")),
++										subtitle.as_deref().map_or_else(String::new, |text| {
++											format!(", {}", status_emoji::plain(text))
++										}),
+ 										voice_label
+ 											.as_ref()
+ 											.map_or_else(String::new, |text| format!(", {text}"))
+@@ -2627,6 +2631,8 @@ impl MessagingUi {
+ 															colors.positive,
+ 														);
+ 													}
++													let subtitle =
++														status_emoji::lead(ui, status_art, &subtitle, 14.0);
+ 													ui.add(
+ 														egui::Label::new(
+ 															RichText::new(subtitle)
+@@ -3161,38 +3167,41 @@ impl MessagingUi {
+ 														true,
+ 														false,
+ 													);
+-													ui.add(
+-														egui::Label::new(
+-															RichText::new(
+-																if !self
+-																	.own_presence
+-																	.custom_status
+-																	.is_empty()
+-																{
+-																	self.own_presence
+-																		.custom_status
+-																		.clone()
+-																} else if let Some(game) = self
+-																	.own_game
+-																	.as_deref()
+-																	.filter(|_| {
+-																		self.share_game_activity
+-																	}) {
+-																	game.to_owned()
+-																} else if state.demo {
+-																	language.text("offline-preview")
+-																} else if state.gateway_connected {
+-																	language.text(account_menu::presence_status_key(self.shown_presence_status()))
+-																} else {
+-																	language.text("reconnecting")
+-																},
++													if !self.own_presence.custom_status.is_empty() {
++														status_emoji::line(
++															ui,
++															&mut self.avatars,
++															&self.own_presence.custom_status,
++															12.0,
++															colors.muted,
++															state.demo,
++														);
++													} else {
++														ui.add(
++															egui::Label::new(
++																RichText::new(
++																	if let Some(game) = self
++																		.own_game
++																		.as_deref()
++																		.filter(|_| {
++																			self.share_game_activity
++																		}) {
++																		game.to_owned()
++																	} else if state.demo {
++																		language.text("offline-preview")
++																	} else if state.gateway_connected {
++																		language.text(account_menu::presence_status_key(self.shown_presence_status()))
++																	} else {
++																		language.text("reconnecting")
++																	},
++																)
++																.size(12.0)
++																.color(colors.muted),
+ 															)
+-															.size(12.0)
+-															.color(colors.muted),
+-														)
+-														.truncate()
+-														.selectable(false),
+-													);
++															.truncate()
++															.selectable(false),
++														);
++													}
+ 												})
+ 												.response;
+ 											let identity = ui
+@@ -3647,6 +3656,9 @@ impl MessagingUi {
+ 								profiles::presence(state, user.id, None);
+ 							profiles::subtitle(custom, activities)
+ 						});
++					let status_art = subtitle.as_deref().and_then(|text| {
++						status_emoji::art(ui.ctx(), &mut self.avatars, text, 14.0, state.demo)
++					});
+ 					let in_call = state.voice.active.as_ref().is_some_and(|call| {
+ 						Some(call.channel) == state.selected
+ 							&& matches!(
+@@ -3707,13 +3719,14 @@ impl MessagingUi {
+ 									ui.spacing_mut().item_spacing.x = 4.0;
+ 									profiles::voice_badge(ui, in_voice, subtitle.is_some());
+ 									if let Some(text) = subtitle {
++										let shown = status_emoji::lead(ui, status_art, &text, 14.0);
+ 										ui.add(
+ 											egui::Label::new(
+-												RichText::new(&text).size(12.0).color(colors.muted),
++												RichText::new(shown).size(12.0).color(colors.muted),
+ 											)
+ 											.truncate(),
+ 										)
+-										.on_hover_text(text);
++										.on_hover_text(status_emoji::plain(&text).into_owned());
+ 									}
+ 								});
+ 							}
+diff --git a/crates/ui/src/profiles.rs b/crates/ui/src/profiles.rs
+index a9cad7c4..e4119a54 100644
+--- a/crates/ui/src/profiles.rs
++++ b/crates/ui/src/profiles.rs
+@@ -123,12 +123,14 @@ pub(crate) fn voice_spot<'a>(
+ /// The custom status as Discord's thought bubble: a small dot off the avatar, then a rounded
+ /// bubble of at most three lines, always below the banner. On the account's own card, hovering
+ /// it or focusing its controls offers edit and clear. Returns its bounds and any action picked.
++/// `art` is the status emoji's artwork, drawn before the first line.
+ fn status_bubble(
+ 	ui: &egui::Ui,
+ 	avatar: Rect,
+ 	banner: Rect,
+ 	theme: &Theme,
+ 	text: &str,
++	art: Option<egui::Image<'static>>,
+ 	(full, own): (bool, bool),
+ ) -> Option<(Rect, Option<Action>)> {
+ 	let left = avatar.right() + 10.0;
+@@ -137,8 +139,13 @@ fn status_bubble(
+ 		return None;
+ 	}
+ 	let width = room.min(if full { 240.0 } else { 190.0 });
+-	let mut job = egui::text::LayoutJob::single_section(
+-		text.to_owned(),
++	let (emoji, rest) = model::split_custom_status(text);
++	let art = art.filter(|_| emoji.is_some());
++	let plain = crate::status_emoji::plain(text);
++	let mut job = egui::text::LayoutJob::default();
++	job.append(
++		if art.is_some() { rest } else { &*plain },
++		if art.is_some() { 22.0 } else { 0.0 },
+ 		egui::TextFormat::simple(egui::FontId::proportional(13.0), theme.text),
+ 	);
+ 	job.wrap = egui::text::TextWrapping {
+@@ -159,9 +166,15 @@ fn status_bubble(
+ 	painter.circle(pos2(left + 1.0, bubble.top() - 1.0), 4.0, fill, stroke);
+ 	painter.rect(bubble, 14, fill, stroke, egui::StrokeKind::Inside);
+ 	painter.galley(bubble.min + vec2(14.0, 10.0), galley, theme.text);
++	if let Some(art) = art {
++		art.paint_at(
++			ui,
++			Rect::from_min_size(bubble.min + vec2(14.0, 9.0), Vec2::splat(18.0)),
++		);
++	}
+ 	let id = egui::Id::unique(("profile-status-bubble", full));
+ 	ui.interact(bubble, id, egui::Sense::hover())
+-		.on_hover_text(text);
++		.on_hover_text(plain.into_owned());
+ 	if !own {
+ 		return Some((bubble, None));
+ 	}
+@@ -4127,9 +4140,19 @@ fn card_view(
+ 				.map(str::to_owned)
+ 		};
+ 		let mut header_bottom = avatar_rect.bottom();
++		let thought_art = thought.as_deref().and_then(|text| {
++			crate::status_emoji::art(ui.ctx(), avatars, text, 18.0, state.demo)
++		});
+ 		if let Some(text) = thought.as_deref()
+-			&& let Some((bubble, picked)) =
+-				status_bubble(ui, avatar_rect, banner, &theme, text, (full, own))
++			&& let Some((bubble, picked)) = status_bubble(
++				ui,
++				avatar_rect,
++				banner,
++				&theme,
++				text,
++				thought_art,
++				(full, own),
++			)
+ 		{
+ 			header_bottom = header_bottom.max(bubble.bottom());
+ 			if picked.is_some() {
+diff --git a/crates/ui/src/status_emoji.rs b/crates/ui/src/status_emoji.rs
+new file mode 100644
+index 00000000..6984275c
+--- /dev/null
++++ b/crates/ui/src/status_emoji.rs
+@@ -0,0 +1,133 @@
++//! Custom status emoji painted before the status text, and the editor's emoji button.
++use crate::avatars::Avatars;
++use std::borrow::Cow;
++
++/// Artwork for the emoji leading a custom status, if it has one. Fetch it before a row's
++/// closures borrow the image cache. Server emoji show their still image.
++pub(crate) fn art(
++	ctx: &egui::Context,
++	avatars: &mut Avatars,
++	text: &str,
++	size: f32,
++	demo: bool,
++) -> Option<egui::Image<'static>> {
++	let emoji = model::split_custom_status(text).0?;
++	match emoji.id {
++		Some(id) => avatars.custom_image(ctx, id, size, demo),
++		None => crate::emoji::image(ctx, emoji.name, size),
++	}
++}
++
++/// Adds the status emoji to a left-to-right row and returns the text to label after it.
++/// Text that is not a custom status comes back unchanged. Without artwork a Unicode emoji
++/// stays in the text, and a server emoji still loading keeps its space.
++pub(crate) fn lead<'a>(
++	ui: &mut egui::Ui,
++	art: Option<egui::Image<'static>>,
++	text: &'a str,
++	size: f32,
++) -> Cow<'a, str> {
++	let (emoji, rest) = model::split_custom_status(text);
++	let Some(emoji) = emoji else {
++		return Cow::Borrowed(text);
++	};
++	if let Some(art) = art {
++		ui.add(art.fit_to_exact_size(egui::Vec2::splat(size)))
++			.on_hover_text(emoji.label());
++		return Cow::Borrowed(rest);
++	}
++	if emoji.id.is_some() {
++		ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
++		return Cow::Borrowed(rest);
++	}
++	Cow::Owned(if rest.is_empty() {
++		emoji.name.to_owned()
++	} else {
++		format!("{} {rest}", emoji.name)
++	})
++}
++
++/// The status as plain text, for hover text and accessibility labels.
++pub(crate) fn plain(text: &str) -> Cow<'_, str> {
++	model::custom_status_plain(text)
++}
++
++/// One left-to-right line: the status emoji, then the truncated status text.
++pub(crate) fn line(
++	ui: &mut egui::Ui,
++	avatars: &mut Avatars,
++	text: &str,
++	font_size: f32,
++	color: egui::Color32,
++	demo: bool,
++) -> egui::Response {
++	let size = font_size + 4.0;
++	let image = art(ui.ctx(), avatars, text, size, demo);
++	ui.horizontal(|ui| {
++		ui.spacing_mut().item_spacing.x = 4.0;
++		let words = lead(ui, image, text, size);
++		if !words.is_empty() {
++			ui.add(
++				egui::Label::new(egui::RichText::new(words).size(font_size).color(color))
++					.truncate()
++					.selectable(false),
++			);
++		}
++	})
++	.response
++}
++
++/// The custom status editor's emoji button: the chosen emoji, or a smiley inviting one.
++pub(crate) fn button(
++	ui: &mut egui::Ui,
++	avatars: &mut Avatars,
++	emoji: Option<model::StatusEmoji<'_>>,
++	open: bool,
++	demo: bool,
++) -> egui::Response {
++	let colors = crate::design::palette(ui);
++	let label = crate::i18n::translate("emoji-picker-unicode-button-with-choose-emoji");
++	let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::click());
++	response.widget_info(|| {
++		egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
++	});
++	let hot = ui.is_enabled() && (response.hovered() || response.has_focus());
++	if hot || open {
++		ui.painter().rect_filled(rect, 6, colors.hover);
++	}
++	let inner = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(22.0));
++	match emoji {
++		Some(emoji) => {
++			let image = match emoji.id {
++				Some(id) => avatars.custom_image(ui.ctx(), id, 22.0, demo),
++				None => crate::emoji::image(ui.ctx(), emoji.name, 22.0),
++			};
++			match image {
++				Some(image) => image.paint_at(ui, inner),
++				// Outside the bundled set: the raw glyph keeps the choice visible.
++				None if emoji.id.is_none() => {
++					ui.painter().text(
++						rect.center(),
++						egui::Align2::CENTER_CENTER,
++						emoji.name,
++						egui::FontId::proportional(18.0),
++						colors.text_strong,
++					);
++				}
++				// Server artwork still loading.
++				None => {}
++			}
++		}
++		None => crate::icons::paint(
++			ui.painter(),
++			crate::icons::Icon::Smile,
++			inner,
++			if hot || open {
++				colors.text_strong
++			} else {
++				colors.muted
++			},
++		),
++	}
++	response.on_hover_text(label)
++}

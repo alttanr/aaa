@@ -1,0 +1,986 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index d88d8e214..5789e4323 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -6535,6 +6535,7 @@ impl eframe::App for Desktop {
+ 		// Raw focus follows the window even while it is hidden and runs no UI pass.
+ 		self.hotkeys.set_activity(
+ 			ctx.input(|input| input.raw.focused),
++			ctx.egui_wants_keyboard_input(),
+ 			self.state.voice.active.is_some(),
+ 		);
+ 		self.hotkeys.sync(
+diff --git a/crates/platform/src/hotkeys.rs b/crates/platform/src/hotkeys.rs
+index a0dd424ae..fef141fb2 100644
+--- a/crates/platform/src/hotkeys.rs
++++ b/crates/platform/src/hotkeys.rs
+@@ -217,12 +217,16 @@ impl Hotkeys {
+ 		}
+ 	}
+ 
+-	/// Focus and call state for the key poller: keyboard keys stay with focused input while
+-	/// Serein is focused, and polling slows down outside a call.
+-	pub fn set_activity(&mut self, focused: bool, in_call: bool) {
++	/// Focus, text entry and call state for the key poller: keyboard keys stay with focused
++	/// input while Serein is focused, a key typed into a text field never holds push-to-talk,
++	/// and polling slows down outside a call.
++	pub fn set_activity(&mut self, focused: bool, typing: bool, in_call: bool) {
+ 		self.poll_flags
+ 			.focused
+ 			.store(focused, std::sync::atomic::Ordering::Relaxed);
++		self.poll_flags
++			.typing
++			.store(typing, std::sync::atomic::Ordering::Relaxed);
+ 		let joined = !self
+ 			.poll_flags
+ 			.in_call
+@@ -389,7 +393,25 @@ impl Hotkeys {
+ 					)
+ 				});
+ 		}
+-		self.poller = poll::Poller::start(polled, self.native.clone(), self.poll_flags.clone());
++		// A registered chord can still end a polled hold of another action, so the poller
++		// must see it.
++		let shadows = self
++			.registered
++			.iter()
++			.filter(|(_, action, chord)| {
++				poll::supported(&chord.key)
++					&& polled
++						.iter()
++						.any(|(other, polled)| other != action && polled.key == chord.key)
++			})
++			.map(|(_, action, chord)| (*action, chord.clone()))
++			.collect();
++		self.poller = poll::Poller::start(
++			polled,
++			shadows,
++			self.native.clone(),
++			self.poll_flags.clone(),
++		);
+ 	}
+ 
+ 	fn unregister_all(&mut self) {
+diff --git a/crates/platform/src/hotkeys/poll.rs b/crates/platform/src/hotkeys/poll.rs
+index f7997d1c7..c1604eae1 100644
+--- a/crates/platform/src/hotkeys/poll.rs
++++ b/crates/platform/src/hotkeys/poll.rs
+@@ -45,6 +45,8 @@ pub(super) fn listen_access(ask: bool) -> bool {
+ pub(super) struct Flags {
+ 	pub focused: Arc<AtomicBool>,
+ 	pub in_call: Arc<AtomicBool>,
++	/// Serein is focused on a text field, so a held keyboard key is typing, not a voice hold.
++	pub typing: Arc<AtomicBool>,
+ }
+ 
+ /// One chord's physical keys, grouped with every other chord of the same action and key so
+@@ -57,6 +59,9 @@ struct Watch<C> {
+ 	/// A lone side modifier: focused input never matches it, and its own key sets the held
+ 	/// modifiers.
+ 	side: bool,
++	/// Push to Talk or Push to Mute. Only a hold can take a held key over: a toggle fires on
++	/// its own press, which a key already down never gives.
++	hold: bool,
+ }
+ 
+ pub(super) struct Poller {
+@@ -67,8 +72,13 @@ pub(super) struct Poller {
+ }
+ 
+ impl Poller {
++	/// `shadows` are natively registered chords that share a key with a polled chord of
++	/// another action. The OS reports them only on their own press, so a modifier added over a
++	/// held key never starts them; the poller only lets them end that hold, as a polled chord
++	/// with more modifiers would.
+ 	pub(super) fn start(
+ 		bindings: Vec<(KeybindAction, KeyChord)>,
++		shadows: Vec<(KeybindAction, KeyChord)>,
+ 		native: Arc<NativeInput>,
+ 		flags: Flags,
+ 	) -> Option<Self> {
+@@ -86,6 +96,17 @@ impl Poller {
+ 			}
+ 			chords.push((*action, chord.clone()));
+ 		}
++		let group = move |groups: &[(KeybindAction, String)], action, key: &str| {
++			groups
++				.iter()
++				.position(|(group, group_key)| *group == action && group_key == key)
++		};
++		let hold = |action| {
++			matches!(
++				action,
++				KeybindAction::PushToTalk | KeybindAction::PushToMute
++			)
++		};
+ 		let stop = Arc::new(AtomicBool::new(false));
+ 		let stopped = stop.clone();
+ 		let target = native.clone();
+@@ -101,14 +122,29 @@ impl Poller {
+ 					.filter_map(|(action, chord)| {
+ 						let codes = keys.codes(&chord.key);
+ 						(!codes.is_empty()).then(|| Watch {
+-							group: groups
+-								.iter()
+-								.position(|(group, key)| group == action && *key == chord.key)
++							group: group(&groups, *action, &chord.key)
+ 								.expect("every chord has a group"),
+ 							codes,
+ 							modifiers: chord.modifiers,
+ 							mouse: is_mouse_button(&chord.key),
+ 							side: is_side_modifier(&chord.key),
++							hold: hold(*action),
++						})
++					})
++					.collect();
++				// A shadow joins its action's group on that key, so it never ends a hold of its
++				// own action.
++				let shadows: Vec<_> = shadows
++					.iter()
++					.filter_map(|(action, chord)| {
++						let codes = keys.codes(&chord.key);
++						(!codes.is_empty()).then(|| Watch {
++							group: group(&groups, *action, &chord.key).unwrap_or(usize::MAX),
++							codes,
++							modifiers: chord.modifiers,
++							mouse: is_mouse_button(&chord.key),
++							side: is_side_modifier(&chord.key),
++							hold: hold(*action),
+ 						})
+ 					})
+ 					.collect();
+@@ -118,22 +154,26 @@ impl Poller {
+ 						KeybindAction::ToggleMute | KeybindAction::ToggleDeafen
+ 					)
+ 				};
+-				let mut tracker =
+-					Tracker::new(groups.iter().map(|(action, _)| toggle(*action)).collect());
++				let mut tracker = Tracker::new(
++					groups.iter().map(|(action, _)| toggle(*action)).collect(),
++					watched.len(),
++				);
+ 				let mut first = true;
+ 				while !stopped.load(Ordering::Relaxed) {
+ 					keys.refresh();
+ 					let modifiers = keys.modifiers();
+ 					let focused = flags.focused.load(Ordering::Relaxed);
+-					let inputs = step(
++					let typing = focused && flags.typing.load(Ordering::Relaxed);
++					let (inputs, chords) = step(
+ 						&watched,
++						&shadows,
+ 						groups.len(),
+-						focused,
++						(focused, typing),
+ 						|code| keys.down(code),
+ 						modifiers,
+ 					);
+-					// A key already down when polling starts (a resync mid-press) keeps a hold
+-					// going, but must not replay a toggle.
++					// A chord already held exactly when polling starts (a resync mid-press) keeps
++					// its hold going, but a key already down must not replay a toggle.
+ 					let seeded: Vec<_> = inputs
+ 						.iter()
+ 						.enumerate()
+@@ -143,7 +183,7 @@ impl Poller {
+ 						})
+ 						.collect();
+ 					first = false;
+-					for (group, now) in tracker.advance(&seeded) {
++					for (group, now) in tracker.advance(&seeded, &chords) {
+ 						target.apply(ID + group as u32, groups[group].0, now);
+ 					}
+ 					std::thread::sleep(if flags.in_call.load(Ordering::Relaxed) {
+@@ -217,16 +257,38 @@ struct Input {
+ 	eligible: bool,
+ }
+ 
+-/// Physical state per group. The most specific chord wins when several match one key, so
+-/// Shift+button and plain button can be different actions.
++/// One watched chord's physical state this poll, which push-to-talk and push-to-mute hold on.
++#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
++struct Chord {
++	group: usize,
++	/// The chord matches the held modifiers and wins its key, so a hold may start.
++	matching: bool,
++	/// Its key and its own modifiers are down, whatever else is held. A started hold continues
++	/// while this stays true, so Alt+Tab over push-to-talk keeps it open.
++	sustained: bool,
++	/// A keyboard key held while Serein is focused on a text field: it is typed, never held.
++	typing: bool,
++}
++
++/// Physical state per group and per chord. The most specific chord wins when several match
++/// one key, so Shift+button and plain button can be different actions.
+ fn step<C: Copy + PartialEq>(
+ 	watched: &[Watch<C>],
++	shadows: &[Watch<C>],
+ 	groups: usize,
+-	focused: bool,
++	(focused, typing): (bool, bool),
+ 	down: impl Fn(C) -> bool,
+ 	modifiers: Modifiers,
+-) -> Vec<Input> {
++) -> (Vec<Input>, Vec<Chord>) {
+ 	let mut result = vec![Input::default(); groups];
++	let mut chords: Vec<Chord> = watched
++		.iter()
++		.map(|watch| Chord {
++			group: watch.group,
++			typing: typing && !watch.mouse && !watch.side,
++			..Chord::default()
++		})
++		.collect();
+ 	let held: Vec<bool> = watched
+ 		.iter()
+ 		.map(|watch| watch.codes.iter().any(|code| down(*code)))
+@@ -236,54 +298,98 @@ fn step<C: Copy + PartialEq>(
+ 		input.down |= held;
+ 		input.eligible |= watch.mouse || watch.side || !focused;
+ 	}
+-	let matching: Vec<&Watch<C>> = watched
++	let matching: Vec<usize> = (0..watched.len())
++		.filter(|&index| {
++			let watch = &watched[index];
++			held[index] && (watch.side || modifiers_match(watch.modifiers, modifiers))
++		})
++		.collect();
++	// Natively registered chords of other actions that match now.
++	let shadowing: Vec<&Watch<C>> = shadows
+ 		.iter()
+-		.zip(&held)
+-		.filter(|(watch, held)| {
+-			**held && (watch.side || modifiers_match(watch.modifiers, modifiers))
++		.filter(|shadow| {
++			shadow.codes.iter().any(|code| down(*code))
++				&& (shadow.side || modifiers_match(shadow.modifiers, modifiers))
+ 		})
+-		.map(|(watch, _)| watch)
+ 		.collect();
+-	for watch in &matching {
+-		let shadowed = matching.iter().any(|other| {
+-			other.modifiers.count_ones() > watch.modifiers.count_ones()
+-				&& other.codes.iter().any(|code| watch.codes.contains(code))
+-		});
+-		if !shadowed {
+-			result[watch.group].matching = true;
++	// Whether a matching chord with more modifiers shares a key with `watch`: any chord for a
++	// fresh match, only a hold of another group to take a held key over.
++	let outranked = |watch: &Watch<C>, any_group: bool| {
++		matching
++			.iter()
++			.map(|&other| &watched[other])
++			.chain(shadowing.iter().copied())
++			.filter(|other| any_group || (other.group != watch.group && other.hold))
++			.any(|other| {
++				other.modifiers.count_ones() > watch.modifiers.count_ones()
++					&& other.codes.iter().any(|code| watch.codes.contains(code))
++			})
++	};
++	for &index in &matching {
++		if !outranked(&watched[index], true) {
++			result[watched[index].group].matching = true;
++			chords[index].matching = true;
+ 		}
+ 	}
+-	result
++	// A more specific chord of another group on the same key takes over, so Shift+button
++	// still switches from plain button's action to its own.
++	for (index, watch) in watched.iter().enumerate() {
++		chords[index].sustained = held[index]
++			&& !outranked(watch, false)
++			&& (watch.side || modifiers_held(watch.modifiers, modifiers));
++	}
++	(result, chords)
+ }
+ 
+-/// Turns physical state into press and release edges. A hold follows its key. A toggle starts
+-/// only on a physical edge the poller may own, so handing a held key between Serein and
+-/// another app, or changing modifiers under it, never replays it.
++/// Turns physical state into press and release edges.
++///
++/// A hold belongs to one chord. It arms when that chord matches exactly, including while
++/// Serein is focused, and stays armed while the chord's key and own modifiers are down,
++/// whatever else is pressed. The poller drives it only where it may start a press, then keeps
++/// driving it until it disarms, so Alt+Tab either way keeps transmitting. A key held while a
++/// Serein text field has focus is typing: it does not arm there, and it disarms a running hold.
++///
++/// A toggle starts only on a physical edge the poller may own, so handing a held key between
++/// Serein and another app, or changing modifiers under it, never replays it.
+ struct Tracker {
+ 	toggle: Vec<bool>,
+ 	previous: Vec<bool>,
+ 	active: Vec<bool>,
++	/// Per watched chord: its hold has started and is sustained.
++	armed: Vec<bool>,
++	/// Per watched chord: this poller drives its hold.
++	driving: Vec<bool>,
+ }
+ 
+ impl Tracker {
+-	fn new(toggle: Vec<bool>) -> Self {
++	fn new(toggle: Vec<bool>, chords: usize) -> Self {
+ 		let groups = toggle.len();
+ 		Self {
+ 			toggle,
+ 			previous: vec![false; groups],
+ 			active: vec![false; groups],
++			armed: vec![false; chords],
++			driving: vec![false; chords],
+ 		}
+ 	}
+ 
+ 	/// Groups whose pressed state changed, with the new state.
+-	fn advance(&mut self, inputs: &[Input]) -> Vec<(usize, bool)> {
++	fn advance(&mut self, inputs: &[Input], chords: &[Chord]) -> Vec<(usize, bool)> {
++		let mut held = vec![false; inputs.len()];
++		for (index, chord) in chords.iter().enumerate() {
++			self.armed[index] =
++				chord.sustained && !chord.typing && (self.armed[index] || chord.matching);
++			self.driving[index] =
++				self.armed[index] && (self.driving[index] || inputs[chord.group].eligible);
++			held[chord.group] |= self.driving[index];
++		}
+ 		let mut changed = Vec::new();
+ 		for (group, input) in inputs.iter().enumerate() {
+-			let allowed = input.down && input.matching && input.eligible;
+ 			let next = if self.toggle[group] {
++				let allowed = input.down && input.matching && input.eligible;
+ 				allowed && (self.active[group] || !self.previous[group])
+ 			} else {
+-				allowed
++				held[group]
+ 			};
+ 			self.previous[group] = input.down;
+ 			if next != self.active[group] {
+@@ -308,6 +414,17 @@ fn modifiers_match(bits: u8, held: Modifiers) -> bool {
+ 	command_matches && (bits & SHIFT == 0 || held.shift) && held.alt == (bits & ALT != 0)
+ }
+ 
++/// Whether every modifier the chord names is held, ignoring extra ones. Ctrl and Command
++/// fold together as in [`modifiers_match`].
++fn modifiers_held(bits: u8, held: Modifiers) -> bool {
++	let command = if cfg!(target_os = "macos") {
++		(bits & PRIMARY == 0 || held.meta) && (bits & CTRL == 0 || held.ctrl)
++	} else {
++		bits & (PRIMARY | CTRL) == 0 || held.ctrl
++	};
++	command && (bits & SHIFT == 0 || held.shift) && (bits & ALT == 0 || held.alt)
++}
++
+ /// Windows reports AltGr as Right Alt plus a synthetic Left Ctrl. Left Ctrl counts only when
+ /// it was down before Right Alt, so AltGr never presses it and a real hold survives Right Alt.
+ #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+@@ -834,9 +951,34 @@ mod tests {
+ 			modifiers,
+ 			mouse,
+ 			side: false,
++			hold: true,
+ 		}
+ 	}
+ 
++	/// Group state alone, with Serein not on a text field.
++	fn inputs(
++		watched: &[Watch<u8>],
++		groups: usize,
++		focused: bool,
++		down: impl Fn(u8) -> bool,
++		modifiers: Modifiers,
++	) -> Vec<Input> {
++		step(watched, &[], groups, (focused, false), down, modifiers).0
++	}
++
++	/// One chord per group that matches exactly whenever the group does.
++	fn advance(tracker: &mut Tracker, inputs: &[Input]) -> Vec<(usize, bool)> {
++		let chords: Vec<_> = (0..inputs.len())
++			.map(|group| Chord {
++				group,
++				matching: inputs[group].down && inputs[group].matching,
++				sustained: inputs[group].down && inputs[group].matching,
++				typing: false,
++			})
++			.collect();
++		tracker.advance(inputs, &chords)
++	}
++
+ 	fn input(down: bool, matching: bool, eligible: bool) -> Input {
+ 		Input {
+ 			down,
+@@ -852,12 +994,12 @@ mod tests {
+ 		let none = Modifiers::default();
+ 		// Another app is focused: the plain key and the mouse button both count.
+ 		assert_eq!(
+-			step(&watched, 2, false, down, none),
++			inputs(&watched, 2, false, down, none),
+ 			vec![input(true, true, true), input(true, true, true)]
+ 		);
+ 		// Serein is focused: focused input owns the keyboard key, the button keeps working.
+ 		assert_eq!(
+-			step(&watched, 2, true, down, none),
++			inputs(&watched, 2, true, down, none),
+ 			vec![input(true, true, false), input(true, true, true)]
+ 		);
+ 		// Running with Shift keeps push-to-talk; Ctrl+key or AltGr+key is a different shortcut.
+@@ -865,13 +1007,13 @@ mod tests {
+ 			shift: true,
+ 			..none
+ 		};
+-		assert!(step(&watched, 2, false, down, shift)[0].matching);
++		assert!(inputs(&watched, 2, false, down, shift)[0].matching);
+ 		for other in [
+ 			Modifiers { ctrl: true, ..none },
+ 			Modifiers { alt: true, ..none },
+ 		] {
+ 			assert!(
+-				step(&watched, 2, false, down, other)
++				inputs(&watched, 2, false, down, other)
+ 					.iter()
+ 					.all(|input| !input.matching)
+ 			);
+@@ -887,7 +1029,7 @@ mod tests {
+ 		};
+ 		let plain_and_shift = [watch(0, 1, 0, true), watch(1, 1, SHIFT, true)];
+ 		assert_eq!(
+-			step(&plain_and_shift, 2, false, down, shift),
++			inputs(&plain_and_shift, 2, false, down, shift),
+ 			vec![input(true, false, true), input(true, true, true)]
+ 		);
+ 		let variants = [watch(0, 1, 0, false), watch(0, 1, ALT, false)];
+@@ -896,43 +1038,141 @@ mod tests {
+ 			..Modifiers::default()
+ 		};
+ 		assert_eq!(
+-			step(&variants, 1, false, down, alt),
++			inputs(&variants, 1, false, down, alt),
+ 			vec![input(true, true, true)]
+ 		);
+ 	}
+ 
+ 	#[test]
+ 	fn toggles_start_on_owned_edges_and_holds_follow_the_key() {
+-		let mut tracker = Tracker::new(vec![true, false]);
++		let mut tracker = Tracker::new(vec![true, false], 2);
+ 		let focused = [input(true, true, false), input(true, true, false)];
+ 		let away = [input(true, true, true), input(true, true, true)];
+ 		// Pressed while Serein is focused: focused input handled both.
+-		assert!(tracker.advance(&focused).is_empty());
++		assert!(advance(&mut tracker, &focused).is_empty());
+ 		// Focus moves away with the keys still down: the hold continues, the toggle is not replayed.
+-		assert_eq!(tracker.advance(&away), vec![(1, true)]);
++		assert_eq!(advance(&mut tracker, &away), vec![(1, true)]);
+ 		assert_eq!(
+-			tracker.advance(&[Input::default(), Input::default()]),
++			advance(&mut tracker, &[Input::default(), Input::default()]),
+ 			vec![(1, false)]
+ 		);
+ 		// A fresh press elsewhere starts the toggle once, and releasing a modifier under the held
+ 		// key does not start it again.
+-		assert_eq!(tracker.advance(&away), vec![(0, true), (1, true)]);
++		assert_eq!(advance(&mut tracker, &away), vec![(0, true), (1, true)]);
+ 		assert_eq!(
+-			tracker.advance(&[input(true, false, true), input(true, true, true)]),
++			advance(
++				&mut tracker,
++				&[input(true, false, true), input(true, true, true)]
++			),
+ 			vec![(0, false)]
+ 		);
+ 		assert!(
+-			tracker
+-				.advance(&[input(true, true, true), input(true, true, true)])
+-				.is_empty()
++			advance(
++				&mut tracker,
++				&[input(true, true, true), input(true, true, true)]
++			)
++			.is_empty()
++		);
++		// Serein takes focus while the key stays down: the hold stays with the poller until the
++		// key is released.
++		assert!(
++			advance(
++				&mut tracker,
++				&[input(true, true, false), input(true, true, false)]
++			)
++			.is_empty()
+ 		);
+-		// Serein takes focus: the hold ends.
+ 		assert_eq!(
+-			tracker.advance(&[input(true, true, false), input(true, true, false)]),
++			advance(&mut tracker, &[Input::default(), Input::default()]),
+ 			vec![(1, false)]
+ 		);
+ 	}
+ 
++	#[test]
++	fn a_hold_belongs_to_its_chord_and_follows_focus_but_not_typing() {
++		// V and B hold push-to-talk; Ctrl+button and Shift+button are variants of one group.
++		let watched = [
++			watch(0, 1, 0, false),
++			watch(1, 2, 0, false),
++			watch(2, 3, CTRL, true),
++			watch(2, 3, SHIFT, true),
++		];
++		// Natively registered: Ctrl+V of another hold action, Alt+V of the held V's own action,
++		// and Shift+V of a toggle.
++		let shadows = [
++			watch(usize::MAX, 1, CTRL, false),
++			watch(0, 1, ALT, false),
++			Watch {
++				hold: false,
++				..watch(usize::MAX, 1, SHIFT, false)
++			},
++		];
++		let mut tracker = Tracker::new(vec![false; 3], watched.len());
++		let mut poll = |focused, typing, keys: &[u8], modifiers| {
++			let (inputs, chords) = step(
++				&watched,
++				&shadows,
++				3,
++				(focused, typing),
++				|code| keys.contains(&code),
++				modifiers,
++			);
++			tracker.advance(&inputs, &chords)
++		};
++		let none = Modifiers::default();
++		let alt = Modifiers { alt: true, ..none };
++		let ctrl = Modifiers { ctrl: true, ..none };
++		let shift_alt = Modifiers { shift: true, ..alt };
++		let all = Modifiers {
++			ctrl: true,
++			..shift_alt
++		};
++
++		// V pressed in Serein, then Alt+Tab: the poller takes the hold over with Alt down, and
++		// keeps it when focus comes back.
++		assert!(poll(true, false, &[1], none).is_empty());
++		assert!(poll(true, false, &[1], alt).is_empty());
++		assert_eq!(poll(false, false, &[1], alt), [(0, true)]);
++		assert!(poll(true, false, &[1], alt).is_empty());
++		// Focus lands in a text field: the held key is now typing, so the hold ends.
++		assert_eq!(poll(true, true, &[1], alt), [(0, false)]);
++		assert!(poll(false, false, &[], none).is_empty());
++		// V typed into the composer, then Alt+Tab: nothing to hand over. A fresh Alt+V starts
++		// nothing either.
++		assert!(poll(true, true, &[1], none).is_empty());
++		assert!(poll(true, true, &[1], alt).is_empty());
++		assert!(poll(false, false, &[1], alt).is_empty());
++		assert!(poll(false, false, &[], none).is_empty());
++		// B pressed under Alt never matched, so it does not outlive V.
++		assert_eq!(poll(false, false, &[1], none), [(0, true)]);
++		assert!(poll(false, false, &[1, 2], alt).is_empty());
++		assert_eq!(poll(false, false, &[2], alt), [(0, false)]);
++		assert!(poll(false, false, &[], none).is_empty());
++		// Ctrl+button survives Alt and Shift, but Shift+button never matched, so releasing Ctrl
++		// ends the hold.
++		assert_eq!(poll(false, false, &[3], ctrl), [(2, true)]);
++		assert!(poll(false, false, &[3], all).is_empty());
++		assert_eq!(poll(false, false, &[3], shift_alt), [(2, false)]);
++		assert!(poll(false, false, &[], none).is_empty());
++		// Ctrl over a held V ends it for the other hold action's Ctrl+V, which the OS starts only
++		// on a fresh V press. Its own Alt+V and the toggle's Shift+V leave it held.
++		assert_eq!(poll(false, false, &[1], none), [(0, true)]);
++		assert!(poll(false, false, &[1], alt).is_empty());
++		assert!(
++			poll(
++				false,
++				false,
++				&[1],
++				Modifiers {
++					shift: true,
++					..none
++				}
++			)
++			.is_empty()
++		);
++		assert_eq!(poll(false, false, &[1], ctrl), [(0, false)]);
++	}
++
+ 	#[test]
+ 	fn side_modifiers_hold_through_other_modifiers_and_work_focused() {
+ 		let side = Watch {
+@@ -956,7 +1196,7 @@ mod tests {
+ 		] {
+ 			// Focused input never matches a lone modifier, so the poller owns it while focused.
+ 			assert_eq!(
+-				step(&watched, 2, true, down, held)[0],
++				inputs(&watched, 2, true, down, held)[0],
+ 				input(true, true, true)
+ 			);
+ 		}
+diff --git a/crates/ui/src/keybinds.rs b/crates/ui/src/keybinds.rs
+index 52c716643..bc7448320 100644
+--- a/crates/ui/src/keybinds.rs
++++ b/crates/ui/src/keybinds.rs
+@@ -740,14 +740,42 @@ fn consume_button(
+ 	matched
+ }
+ 
+-pub(crate) fn down(input: &InputState, chord: &KeyChord) -> bool {
+-	let held = match button_from_name(&chord.key) {
+-		Some(button) => input.pointer.button_down(button),
+-		None => key_name_to_egui(&chord.key).is_some_and(|key| input.key_down(key)),
++/// Whether `chord` is held. A hold starts like `pressed`, where extra Alt never matches. Once
++/// `holding`, extra modifiers no longer end it: Alt+Tab, Shift or Ctrl pressed over a
++/// push-to-talk key keep transmitting until the key or one of its own modifiers is released.
++pub(crate) fn down(input: &InputState, chord: &KeyChord, holding: bool) -> bool {
++	let (held, released) = match button_from_name(&chord.key) {
++		Some(button) => (
++			input.pointer.button_down(button),
++			input.pointer.button_released(button),
++		),
++		None => key_name_to_egui(&chord.key).map_or((false, false), |key| {
++			(input.key_down(key), input.key_released(key))
++		}),
+ 	};
+-	// Extra Alt never matches, as in `pressed`.
++	if !held {
++		return false;
++	}
++	// Each modifier on its own: on macOS, `modifier_bits` drops Ctrl while Command is down.
++	let needs = |bit| chord.modifiers & bit != 0;
++	let keeps = |modifiers: Modifiers| {
++		(!needs(model::keybinds::PRIMARY) || modifiers.command)
++			&& (!needs(model::keybinds::CTRL) || modifiers.ctrl)
++			&& (!needs(model::keybinds::SHIFT) || modifiers.shift)
++			&& (!needs(model::keybinds::ALT) || modifiers.alt)
++	};
++	// A release and a new press in one frame start a new hold, which must match exactly. That
++	// goes for the chord's own modifiers too, seen in the frame's modifier changes.
++	let kept = !released
++		&& input.events.iter().all(|event| match event {
++			Event::ModifiersChanged(modifiers) => keeps(*modifiers),
++			_ => true,
++		});
++	if holding && kept {
++		return keeps(input.modifiers);
++	}
+ 	let wanted = egui_modifiers(chord.modifiers);
+-	held && input.modifiers.matches_logically(wanted) && (wanted.alt || !input.modifiers.alt)
++	input.modifiers.matches_logically(wanted) && (wanted.alt || !input.modifiers.alt)
+ }
+ 
+ fn chord_parts(chord: &KeyChord) -> Vec<String> {
+@@ -1107,6 +1135,82 @@ const KEYS: &[(Key, &str)] = &[
+ mod tests {
+ 	use super::*;
+ 
++	#[test]
++	fn a_voice_hold_survives_extra_modifiers_but_needs_its_own() {
++		let ctx = egui::Context::default();
++		let key = |key, pressed, modifiers| Event::Key {
++			key,
++			physical_key: None,
++			pressed,
++			repeat: false,
++			modifiers,
++		};
++		// Returns `down` for `chord` this frame, fresh and while already holding.
++		let frame = |chord: &KeyChord, modifiers: Modifiers, events: Vec<Event>| {
++			let mut held = (false, false);
++			let mut output = ctx.run_ui(
++				egui::RawInput {
++					events: [vec![Event::ModifiersChanged(modifiers)], events].concat(),
++					..Default::default()
++				},
++				|ui| ui.input(|input| held = (down(input, chord, false), down(input, chord, true))),
++			);
++			output.textures_delta.clear();
++			held
++		};
++		let v = KeyChord::new("V", 0);
++		assert_eq!(
++			frame(
++				&v,
++				Modifiers::NONE,
++				vec![key(Key::V, true, Modifiers::NONE)]
++			),
++			(true, true)
++		);
++		// Alt goes down for Alt+Tab: a fresh Alt+V is not push-to-talk, a running hold continues.
++		assert_eq!(frame(&v, Modifiers::ALT, vec![]), (false, true));
++		assert_eq!(
++			frame(&v, Modifiers::ALT, vec![key(Key::V, false, Modifiers::ALT)]),
++			(false, false)
++		);
++		// A chord's own modifier still ends the hold when released.
++		let ctrl_b = KeyChord::new("B", model::keybinds::PRIMARY);
++		frame(
++			&ctrl_b,
++			Modifiers::COMMAND,
++			vec![key(Key::B, true, Modifiers::COMMAND)],
++		);
++		// Command pressed over a held Ctrl+B leaves Ctrl down, so the hold continues.
++		let ctrl_cmd = Modifiers {
++			ctrl: true,
++			mac_cmd: true,
++			command: true,
++			..Modifiers::NONE
++		};
++		let ctrl = KeyChord::new("B", model::keybinds::CTRL);
++		frame(
++			&ctrl,
++			Modifiers::CTRL,
++			vec![key(Key::B, true, Modifiers::CTRL)],
++		);
++		assert!(frame(&ctrl, ctrl_cmd, vec![]).1);
++		// Command released and pressed again within one frame ends that hold too, so the
++		// Command+Alt+B left at the end of the frame is a fresh press, not Command+B.
++		let command_alt = Modifiers::COMMAND | Modifiers::ALT;
++		assert_eq!(
++			frame(
++				&ctrl_b,
++				command_alt,
++				vec![
++					Event::ModifiersChanged(Modifiers::ALT),
++					Event::ModifiersChanged(command_alt)
++				]
++			),
++			(false, false)
++		);
++		assert_eq!(frame(&ctrl_b, Modifiers::NONE, vec![]), (false, false));
++	}
++
+ 	#[test]
+ 	fn default_push_to_talk_does_not_consume_typing() {
+ 		let bindings = Keybinds::default();
+@@ -1134,7 +1238,7 @@ mod tests {
+ 			},
+ 			|ui| {
+ 				down_without_consuming = ui.input(|input| {
+-					down(input, bindings.chord(KeybindAction::PushToTalk))
++					down(input, bindings.chord(KeybindAction::PushToTalk), false)
+ 						&& input.events.iter().any(|event| {
+ 							matches!(
+ 								event,
+@@ -1274,7 +1378,10 @@ mod tests {
+ 				events: vec![press(egui::PointerButton::Extra1)],
+ 				..Default::default()
+ 			},
+-			|ui| held = ui.input(|input| down(input, bindings.chord(KeybindAction::PushToTalk))),
++			|ui| {
++				held =
++					ui.input(|input| down(input, bindings.chord(KeybindAction::PushToTalk), false))
++			},
+ 		);
+ 		output.textures_delta.clear();
+ 		assert!(held);
+@@ -1297,7 +1404,7 @@ mod tests {
+ 			|ui| {
+ 				pressed_unassigned = ui.input_mut(|input| {
+ 					pressed(input, bindings.chord(KeybindAction::PushToMute))
+-						|| down(input, bindings.chord(KeybindAction::PushToMute))
++						|| down(input, bindings.chord(KeybindAction::PushToMute), false)
+ 				});
+ 			},
+ 		);
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 35b7584d7..f31d808d5 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -654,6 +654,9 @@ pub struct MessagingUi {
+ 	pub expanded_folders: Vec<u64>,
+ 	pub voice_ptt_active: bool,
+ 	pub voice_ptm_active: bool,
++	/// Push-to-talk and push-to-mute chords held in the focused window, with the frame they were
++	/// read in. Kept by chord, so editing the bindings never moves a hold onto another chord.
++	voice_held_chords: [(u64, Vec<model::KeyChord>); 2],
+ 	pub voice_privacy_code: Option<String>,
+ 	pub voice_latency: VoiceLatency,
+ 	/// Latest media activity, capped at 64 IDs (512 bytes) by the voice host.
+@@ -873,27 +876,73 @@ impl MessagingUi {
+ 	}
+ 
+ 	/// Returns whether the configured push-to-talk chord is held in the focused window.
+-	pub fn push_to_talk_down(&self, ctx: &egui::Context) -> bool {
++	pub fn push_to_talk_down(&mut self, ctx: &egui::Context) -> bool {
+ 		self.voice_hold_down(ctx, model::KeybindAction::PushToTalk)
+ 	}
+ 
+ 	/// Returns whether the configured push-to-mute chord is held in the focused window.
+-	pub fn push_to_mute_down(&self, ctx: &egui::Context) -> bool {
++	pub fn push_to_mute_down(&mut self, ctx: &egui::Context) -> bool {
+ 		self.voice_hold_down(ctx, model::KeybindAction::PushToMute)
+ 	}
+ 
+-	/// Text entry suppresses held keys, but a held mouse button is never typing.
+-	fn voice_hold_down(&self, ctx: &egui::Context, action: model::KeybindAction) -> bool {
++	/// Text entry suppresses held keys, but a held mouse button is never typing. A chord held
++	/// last frame keeps holding under extra modifiers (Alt+Tab); any other press, including one
++	/// during the release delay, must match its chord exactly. A frame this was not asked in,
++	/// such as one outside a call, may have hidden a release, so it ends every hold. As in the
++	/// global poller, a chord of another active global action on the same key with more
++	/// modifiers wins a fresh press, and one of the other hold action takes a running hold
++	/// over, so Ctrl over a held push-to-mute button hands over to a Ctrl+button push-to-talk.
++	/// A toggle fires only on its own press, which a key already down never gives, so it never
++	/// takes a hold over. Push-to-talk counts only while that mode is on.
++	fn voice_hold_down(&mut self, ctx: &egui::Context, action: model::KeybindAction) -> bool {
++		let slot = usize::from(action == model::KeybindAction::PushToMute);
++		let frame = ctx.cumulative_frame_nr();
++		let (read, mut previous) = std::mem::take(&mut self.voice_held_chords[slot]);
++		if read + 1 < frame {
++			previous.clear();
++		}
+ 		let wants_keyboard = ctx.egui_wants_keyboard_input();
+ 		// Raw focus follows the window even when a hidden window runs no UI pass, which would
+ 		// otherwise keep the last visible frame's key state.
+-		ctx.input(|input| {
+-			input.raw.focused
+-				&& self.keybinds.chords(action).any(|chord| {
++		let held: Vec<model::KeyChord> = ctx.input(|input| {
++			if !input.raw.focused {
++				return Vec::new();
++			}
++			let outranked = |chord: &model::KeyChord, holding: bool| {
++				model::KeybindAction::ALL
++					.into_iter()
++					.filter(|other| {
++						*other != action
++							&& other.is_global()
++							&& (self.voice_push_to_talk
++								|| *other != model::KeybindAction::PushToTalk)
++							&& (!holding
++								|| matches!(
++									other,
++									model::KeybindAction::PushToTalk
++										| model::KeybindAction::PushToMute
++								))
++					})
++					.flat_map(|other| self.keybinds.chords(other))
++					.any(|other| {
++						other.key == chord.key
++							&& other.modifiers.count_ones() > chord.modifiers.count_ones()
++							&& crate::keybinds::down(input, other, false)
++					})
++			};
++			self.keybinds
++				.chords(action)
++				.filter(|chord| {
+ 					(!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+-						&& crate::keybinds::down(input, chord)
++						&& crate::keybinds::down(input, chord, previous.contains(chord))
++						&& !outranked(chord, previous.contains(chord))
+ 				})
+-		})
++				.cloned()
++				.collect()
++		});
++		let down = !held.is_empty();
++		self.voice_held_chords[slot] = (frame, held);
++		down
+ 	}
+ 
+ 	/// Whether egui must see mouse 3–5: one is bound, or a binding is being recorded.
+@@ -7850,6 +7899,111 @@ mod composer_tests {
+ 		.drop_without_applying_deltas();
+ 	}
+ 
++	#[test]
++	fn only_a_chord_already_held_survives_extra_modifiers() {
++		use egui::Key::{B, C, V};
++		let mut view = MessagingUi::default();
++		view.keybinds.push_to_talk = model::KeyChord::new("V", 0);
++		view.keybinds.custom = [B, C]
++			.map(|key| model::CustomBinding {
++				action: model::KeybindAction::PushToTalk,
++				chord: model::KeyChord::new(key.name(), 0),
++			})
++			.into();
++		let ctx = egui::Context::default();
++		let mute = std::cell::Cell::new(false);
++		let frame = |view: &mut MessagingUi, modifiers, keys: &[(egui::Key, bool)]| {
++			let mut events = vec![egui::Event::ModifiersChanged(modifiers)];
++			events.extend(keys.iter().map(|&(key, pressed)| egui::Event::Key {
++				key,
++				physical_key: None,
++				pressed,
++				repeat: false,
++				modifiers,
++			}));
++			let mut down = false;
++			ctx.run_ui(
++				egui::RawInput {
++					focused: true,
++					events,
++					..Default::default()
++				},
++				|ui| {
++					down = view.push_to_talk_down(ui.ctx());
++					mute.set(view.push_to_mute_down(ui.ctx()));
++				},
++			)
++			.drop_without_applying_deltas();
++			down
++		};
++		let (none, alt) = (egui::Modifiers::NONE, egui::Modifiers::ALT);
++		assert!(frame(&mut view, none, &[(V, true)]));
++		// Alt+Tab over the running V hold keeps it.
++		assert!(frame(&mut view, alt, &[]));
++		// B pressed under Alt never matched its own chord, so releasing V ends push-to-talk.
++		assert!(frame(&mut view, alt, &[(B, true)]));
++		assert!(!frame(&mut view, alt, &[(V, false)]));
++		assert!(!frame(&mut view, none, &[(B, false)]));
++		// A fresh Alt+V right after a release, inside the release delay, is not a hold either,
++		// nor is a release and an Alt+V press within one frame.
++		assert!(!frame(&mut view, alt, &[(V, true)]));
++		assert!(frame(&mut view, none, &[(V, false), (V, true)]));
++		assert!(!frame(&mut view, alt, &[(V, false), (V, true)]));
++		assert!(!frame(&mut view, none, &[(V, false)]));
++		// Removing the held B binding does not pass its hold to C, which moves into its place.
++		assert!(frame(&mut view, none, &[(B, true)]));
++		assert!(frame(&mut view, alt, &[(C, true)]));
++		view.keybinds.custom.remove(0);
++		assert!(!frame(&mut view, alt, &[]));
++		// A frame without the check, as outside a call, can hide V's release: Alt+V after it
++		// is a fresh press, not a continuing hold.
++		assert!(!frame(&mut view, none, &[(B, false), (C, false)]));
++		assert!(frame(&mut view, none, &[(V, true)]));
++		ctx.run_ui(
++			egui::RawInput {
++				focused: true,
++				events: vec![egui::Event::Key {
++					key: V,
++					physical_key: None,
++					pressed: false,
++					repeat: false,
++					modifiers: none,
++				}],
++				..Default::default()
++			},
++			|_| {},
++		)
++		.drop_without_applying_deltas();
++		assert!(!frame(&mut view, alt, &[(V, true)]));
++		// Ctrl over a held push-to-mute V hands over to Ctrl+V push-to-talk, as the poller does,
++		// and back once Ctrl is released.
++		view.keybinds.custom.clear();
++		view.keybinds.push_to_mute = model::KeyChord::new("V", 0);
++		view.keybinds.push_to_talk = model::KeyChord::new("V", model::keybinds::CTRL);
++		let ctrl = egui::Modifiers::CTRL;
++		assert!(!frame(&mut view, none, &[(V, false)]));
++		// With push-to-talk mode off nothing checks Ctrl+V, so push-to-mute must not yield.
++		view.voice_push_to_talk = false;
++		assert!(!frame(&mut view, none, &[(V, true)]) && mute.get());
++		frame(&mut view, ctrl, &[]);
++		assert!(mute.get());
++		view.voice_push_to_talk = true;
++		assert!(frame(&mut view, ctrl, &[]) && !mute.get());
++		assert!(!frame(&mut view, none, &[]) && mute.get());
++		// Toggle Mute on Ctrl+V fires only on its own press, so it never ends that hold.
++		view.keybinds.push_to_talk = model::KeyChord::new("", 0);
++		view.keybinds.toggle_mute = model::KeyChord::new("V", model::keybinds::CTRL);
++		frame(&mut view, ctrl, &[]);
++		assert!(mute.get());
++		// A fresh Shift+V bound to Toggle Mute is that toggle, not push-to-talk on V with an
++		// extra Shift.
++		view.keybinds.push_to_mute = model::KeyChord::new("", 0);
++		view.keybinds.push_to_talk = model::KeyChord::new("V", 0);
++		view.keybinds.toggle_mute = model::KeyChord::new("V", model::keybinds::SHIFT);
++		assert!(!frame(&mut view, none, &[(V, false)]));
++		assert!(!frame(&mut view, egui::Modifiers::SHIFT, &[(V, true)]));
++	}
++
+ 	#[test]
+ 	fn an_unmodified_diagnostics_key_does_not_replace_the_clipboard_while_typing() {
+ 		let ctx = egui::Context::default();

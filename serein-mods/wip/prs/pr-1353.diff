@@ -1,0 +1,747 @@
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index e91fb219f..cb55641cb 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -2350,7 +2350,7 @@ reading-chat-reading-settings-compact-message-spacing = Kompaktní zprávy
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Jména vedle zpráv bez avatarů, s menšími mezerami mezi zprávami a oddělovači.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Viditelné GIFy chatu se přehrávají automaticky.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Viditelné GIFy chatu se přehrávají automaticky. Když je to vypnuté, GIF se přehraje, když na něj najedete myší nebo ho otevřete.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Šířka seznamu kanálů a konverzací v širokých oknech.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index aec3e9ad7..531846fed 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -2340,7 +2340,7 @@ reading-chat-reading-settings-compact-message-spacing = Kompakter Nachrichtenabs
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Kleinere Abstände zwischen Nachrichtengruppen zeigen mehr Nachrichten auf dem Bildschirm.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Sichtbare Chat-GIFs werden automatisch abgespielt.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Sichtbare Chat-GIFs werden automatisch abgespielt. Wenn das aus ist, spielt ein GIF, solange Sie mit der Maus darauf zeigen oder es öffnen.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Breite der Kanal- und Konversationsliste in breiten Fenstern.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 0de2c74f3..05547fa31 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -2401,7 +2401,7 @@ reading-chat-reading-settings-compact-message-spacing = Compact messages
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Show names beside messages without avatars, with tighter message and divider spacing.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Visible chat GIFs play automatically.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Visible chat GIFs play automatically. When off, a GIF plays while you hover over it or open it.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Channel and conversation list width in wide windows.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index e718dd6e4..d137d7508 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -2340,7 +2340,7 @@ reading-chat-reading-settings-compact-message-spacing = Espaciado compacto de me
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Espacios más reducidos entre grupos de mensajes muestran más mensajes en pantalla.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Los GIF de chat visibles se reproducen automáticamente.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Los GIF de chat visibles se reproducen automáticamente. Si está desactivado, un GIF se reproduce mientras pasas el cursor por encima o lo abres.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Ancho de lista de canales y conversaciones en ventanas amplias.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 9f81fd054..aa37c02f6 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -2340,7 +2340,7 @@ reading-chat-reading-settings-compact-message-spacing = Espacement compact des m
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Des écarts réduits entre les groupes de messages affichent plus de messages à l'écran.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Les GIF de chat visibles sont lus automatiquement.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Les GIF de chat visibles sont lus automatiquement. Si c'est désactivé, un GIF est lu quand vous le survolez ou l'ouvrez.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Largeur de la liste des chaînes et des conversations dans de larges fenêtres.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index bb8bac0c4..1fbb1b5ce 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -2340,7 +2340,7 @@ reading-chat-reading-settings-compact-message-spacing = Spaziatura compatta dei
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Spazi ridotti tra i gruppi di messaggi mostrano più messaggi sullo schermo.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Le GIF di chat visibili vengono riprodotte automaticamente.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Le GIF di chat visibili vengono riprodotte automaticamente. Se è disattivato, una GIF si riproduce quando ci passi sopra con il puntatore o la apri.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Larghezza dell'elenco dei canali e delle conversazioni in finestre ampie.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index f171679e3..afae0878b 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -2270,7 +2270,7 @@ reading-chat-reading-settings-compact-message-spacing = メッセージの間隔
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = メッセージグループ間の間隔を狭めて、より多くのメッセージを表示します。
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = 表示されるチャット GIF は自動的に再生されます。
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = 表示されるチャット GIF は自動的に再生されます。オフの場合は、GIF にカーソルを合わせるか開いたときに再生されます。
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = ワイド ウィンドウでのチャネルと会話リストの幅。
+ # Context: layout_settings
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index b9bba8347..7d5d4bb82 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -2315,7 +2315,7 @@ reading-chat-reading-settings-compact-message-spacing = 간결한 메시지
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = 아바타 없이 메시지 옆에 이름을 표시하고 메시지와 구분선 간격을 줄입니다.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = 화면에 보이는 채팅 GIF를 자동으로 재생합니다.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = 화면에 보이는 채팅 GIF를 자동으로 재생합니다. 끄면 GIF에 마우스를 올리거나 열었을 때 재생됩니다.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = 넓은 창에서 채널 및 대화 목록의 너비입니다.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 47c02b4a9..81fabe7aa 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -2269,7 +2269,7 @@ reading-chat-reading-settings-compact-message-spacing = Zwięzły widok wiadomo
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Wyświetlaj nazwy obok wiadomości bez awatarów i ogranicz odstępy między wiadomościami oraz separatorami.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF-y widoczne na czacie odtwarzają się automatycznie.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF-y widoczne na czacie odtwarzają się automatycznie. Po wyłączeniu GIF odtwarza się, gdy najedziesz na niego kursorem lub go otworzysz.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Szerokość listy kanałów i rozmów w szerokich oknach.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index a952042c8..508e70875 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -2340,7 +2340,7 @@ reading-chat-reading-settings-compact-message-spacing = Espaçamento compacto de
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Espaços menores entre grupos de mensagens mostram mais mensagens na tela.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIFs de bate-papo visíveis são reproduzidos automaticamente.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIFs de bate-papo visíveis são reproduzidos automaticamente. Quando desativado, um GIF é reproduzido ao passar o cursor sobre ele ou abri-lo.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Largura da lista de canais e conversas em janelas amplas.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 30beeeb26..2c6807dd4 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -2368,7 +2368,7 @@ reading-chat-reading-settings-compact-message-spacing = Компактные с
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Имена рядом с сообщениями без аватаров, с более плотными интервалами между сообщениями и разделителями.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Видимые GIF в чате воспроизводятся автоматически.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Видимые GIF в чате воспроизводятся автоматически. Если выключено, GIF воспроизводится при наведении курсора или при открытии.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Ширина списка каналов и разговоров в широких окнах.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 90dad00bf..c1d7dff1b 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -2341,7 +2341,7 @@ reading-chat-reading-settings-compact-message-spacing = Sıkı mesaj aralığı
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Mesaj grupları arasındaki daha dar boşluklar ekrana daha fazla mesaj sığdırır.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Görünür sohbet GIF'leri otomatik olarak oynatılır.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = Görünür sohbet GIF'leri otomatik olarak oynatılır. Kapalıyken bir GIF, imleci üzerine getirdiğinizde veya açtığınızda oynatılır.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Geniş pencerelerde kanal ve konuşma listesi genişliği.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index b6f410bab..7123d4e6b 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -2407,7 +2407,7 @@ reading-chat-reading-settings-compact-message-spacing = Tin nhắn nhỏ gọn
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Hiển thị tên bên cạnh tin nhắn không có hình đại diện, với khoảng cách giữa tin nhắn và dải phân cách chặt chẽ hơn.
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF trò chuyện hiển thị tự động phát.
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF trò chuyện hiển thị tự động phát. Khi tắt, GIF sẽ phát khi bạn di chuột lên hoặc mở nó.
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Chiều rộng danh sách kênh và cuộc hội thoại trong cửa sổ rộng.
+ # Context: layout_settings
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index aa148549e..d8112a545 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -2362,7 +2362,7 @@ reading-chat-reading-settings-compact-message-spacing = 紧凑消息
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = 名称显示在消息旁且不用头像，消息与分隔线间距更紧。
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = 画面中可见的 GIF 会自动播放。
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = 画面中可见的 GIF 会自动播放。关闭后，将鼠标悬停在 GIF 上或打开它时才会播放。
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = 窗口宽敞时频道与对话清单的宽度。
+ # Context: layout_settings
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index d9db4801d..8a393c142 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -2362,7 +2362,7 @@ reading-chat-reading-settings-compact-message-spacing = 緊湊訊息
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = 名稱顯示在訊息旁且不用頭像，訊息與分隔線間距更緊。
+ # Context: chat_reading_settings
+-reading-chat-reading-settings-visible-chat-gifs-play-automatically = 畫面中可見的 GIF 會自動播放。
++reading-chat-reading-settings-visible-chat-gifs-play-automatically = 畫面中可見的 GIF 會自動播放。關閉後，將滑鼠停在 GIF 上或開啟它時才會播放。
+ # Context: layout_settings
+ reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = 視窗寬敞時頻道與對話清單的寬度。
+ # Context: layout_settings
+diff --git a/crates/ui/src/avatars.rs b/crates/ui/src/avatars.rs
+index 0b3ff9b2c..1952caa6b 100644
+--- a/crates/ui/src/avatars.rs
++++ b/crates/ui/src/avatars.rs
+@@ -365,9 +365,9 @@ impl Avatars {
+ 		self.effect_decoding.remove(&key);
+ 		self.viewport_pending.remove(&key);
+ 		if key.starts_with("media:") {
+-			if self.animate_gifs
+-				&& let Some(rendition) = media::Rendition::parse(&key)
+-			{
++			// Only a rendition still pending as animated takes frames, which with Animate GIFs
++			// off means one a hover or the viewer asked for.
++			if let Some(rendition) = media::Rendition::parse(&key) {
+ 				self.media.accept_frames(rendition, frames);
+ 			}
+ 			return;
+@@ -449,8 +449,15 @@ impl Avatars {
+ 		}
+ 		self.released.insert(key);
+ 	}
+-	/// Whether the worker should decode animation frames for `key` on this request.
++	/// Whether the worker should decode animation frames for `key` on this request. Chat media
++	/// asks for an animated rendition only when it means to play it, including on hover with
++	/// Animate GIFs off.
+ 	pub fn wants_animation(&self, key: &str) -> bool {
++		if key.starts_with("media:")
++			&& let Some(rendition) = media::Rendition::parse(key)
++		{
++			return self.animate_gifs || rendition.motion == media::Motion::Animated;
++		}
+ 		self.animate_gifs && (!is_hover_animated_key(key) || self.wanted.contains(key))
+ 	}
+ 	/// Marks a hover-only animated key as deferred (still-only) without marking it non-animated.
+@@ -637,9 +644,10 @@ impl Avatars {
+ 	pub(crate) fn take_freed_bytes(&mut self) -> usize {
+ 		std::mem::take(&mut self.freed_bytes)
+ 	}
++	/// Both lists fill only from actual playback, which includes a hovered GIF while
++	/// Animate GIFs is off.
+ 	pub(crate) fn has_active_animations(&self) -> bool {
+ 		self.paint_only
+-			&& self.animate_gifs
+ 			&& (!self.active_animations.is_empty() || self.media.has_active_animations())
+ 	}
+ 	pub(crate) fn paint_only_animations(
+@@ -1334,7 +1342,8 @@ impl Avatars {
+ 		}
+ 		response
+ 	}
+-	/// Whether GIFs animate right now: animation is on and the window has focus.
++	/// Whether GIFs play by themselves right now: Animate GIFs is on and the window has focus.
++	/// With it off, a GIF still plays while hovered or opened.
+ 	pub(crate) fn gifs_playing(&self, ctx: &egui::Context) -> bool {
+ 		self.animate_gifs && ctx.input(|input| input.focused)
+ 	}
+@@ -2105,49 +2114,45 @@ impl Avatars {
+ 		demo: bool,
+ 	) -> egui::Response {
+ 		let poster = embed.image.as_ref().or(embed.thumbnail.as_ref());
+-		let video = self
+-			.animate_gifs
+-			.then_some(embed.video.as_ref())
+-			.flatten()
+-			.and_then(|video| {
+-				let url = video
+-					.url
++		let video = embed.video.as_ref().and_then(|video| {
++			let url = video
++				.url
++				.as_deref()
++				.filter(|url| media::is_motion_video(url))
++				.or(video
++					.proxy_url
+ 					.as_deref()
+-					.filter(|url| media::is_motion_video(url))
+-					.or(video
+-						.proxy_url
+-						.as_deref()
+-						.filter(|url| media::is_motion_video(url)))
+-					.filter(|url| self.media.playable(url))?;
+-				Some(model::EmbedMedia {
+-					url: Some(url.to_owned()),
+-					proxy_url: video
+-						.proxy_url
+-						.clone()
+-						.filter(|proxy| media::is_motion_video(proxy)),
+-					width: if video.width > 0 {
+-						video.width
+-					} else {
+-						poster.map(|poster| poster.width).unwrap_or(0)
+-					},
+-					height: if video.height > 0 {
+-						video.height
+-					} else {
+-						poster.map(|poster| poster.height).unwrap_or(0)
+-					},
+-					placeholder: if video.placeholder.is_empty() {
+-						poster
+-							.map(|poster| poster.placeholder.clone())
+-							.unwrap_or_default()
+-					} else {
+-						video.placeholder.clone()
+-					},
+-				})
+-			});
++					.filter(|url| media::is_motion_video(url)))
++				.filter(|url| self.media.playable(url))?;
++			Some(model::EmbedMedia {
++				url: Some(url.to_owned()),
++				proxy_url: video
++					.proxy_url
++					.clone()
++					.filter(|proxy| media::is_motion_video(proxy)),
++				width: if video.width > 0 {
++					video.width
++				} else {
++					poster.map(|poster| poster.width).unwrap_or(0)
++				},
++				height: if video.height > 0 {
++					video.height
++				} else {
++					poster.map(|poster| poster.height).unwrap_or(0)
++				},
++				placeholder: if video.placeholder.is_empty() {
++					poster
++						.map(|poster| poster.placeholder.clone())
++						.unwrap_or_default()
++				} else {
++					video.placeholder.clone()
++				},
++			})
++		});
+ 		// A favorite's saved Discord attachment link lacks the expiring signature and is
+ 		// refused; the embed's own media is the same GIF, freshly signed, and plays as is.
+ 		let original = gif
+-			.filter(|gif| self.animate_gifs && !model::valid_discord_media_url(&gif.url))
++			.filter(|gif| !model::valid_discord_media_url(&gif.url))
+ 			.and_then(|gif| {
+ 				let play_url = [Some(gif.url.as_str()), Some(gif.preview.as_str())]
+ 					.into_iter()
+@@ -2167,15 +2172,22 @@ impl Avatars {
+ 						.unwrap_or_default(),
+ 				})
+ 			});
+-		let media = video
++		let moving = video.as_ref().or(original.as_ref());
++		let still = embed
++			.image
+ 			.as_ref()
+-			.or(original.as_ref())
+-			.or(embed.image.as_ref())
+ 			.or(embed.thumbnail.as_ref())
+ 			.or(embed.video.as_ref());
+-		self.show_media(
++		// With Animate GIFs off the poster shows, and the clip plays while it is hovered.
++		let (media, motion) = if self.animate_gifs {
++			(moving.or(still), None)
++		} else {
++			(still.or(moving), moving)
++		};
++		self.show_media_with(
+ 			ui,
+ 			media.unwrap_or(&model::EmbedMedia::default()),
++			motion,
+ 			size,
+ 			demo,
+ 			Surface::Inline,
+@@ -3142,9 +3154,14 @@ mod tests {
+ 				media_requests(&media, true, Surface::Viewer),
+ 				[format!("media:va:128x64:{original}")]
+ 			);
++			// With Animate GIFs off the viewer keeps the proxy still and, because it was
++			// opened, also asks for the original to play over it.
+ 			assert_eq!(
+ 				media_requests(&media, false, Surface::Viewer),
+-				[format!("media:vs:128x64:{proxy}")]
++				[
++					format!("media:vs:128x64:{proxy}"),
++					format!("media:va:128x64:{original}")
++				]
+ 			);
+ 			// A non-provider original never overrides the service proxy.
+ 			media.url = Some("https://example.test/clip.gif".into());
+@@ -3394,6 +3411,73 @@ mod tests {
+ 		assert_eq!(images.take_requests(), vec![key.clone()]);
+ 		deliver(&mut images, &key);
+ 		assert!(images.media.animation(&rendition).is_some());
++
++		// Animate GIFs off: the proxy still shows, and hovering plays the original over it.
++		images.set_animation(false);
++		let gif = model::EmbedMedia {
++			url: Some("https://cdn.discordapp.com/attachments/1/3/b.gif?hm=signed".into()),
++			proxy_url: Some("https://media.discordapp.net/attachments/1/3/b.gif?hm=signed".into()),
++			width: 64,
++			height: 32,
++			..Default::default()
++		};
++		let rect = std::cell::Cell::new(egui::Rect::NOTHING);
++		let hover = |images: &mut Avatars, at: Option<egui::Pos2>, focused: bool| {
++			ctx.run_ui(
++				egui::RawInput {
++					focused,
++					events: at.map(egui::Event::PointerMoved).into_iter().collect(),
++					..Default::default()
++				},
++				|ui| {
++					// Paint-only passes, so playback is visible as an active animation.
++					images.begin_pass(ui.ctx().cumulative_pass_nr(), true);
++					rect.set(
++						images
++							.show_media(ui, &gif, egui::vec2(64.0, 32.0), false, Surface::Inline)
++							.response
++							.rect,
++					);
++				},
++			)
++			.drop_without_applying_deltas();
++		};
++		let away = Some(egui::pos2(500.0, 500.0));
++		hover(&mut images, away, true);
++		let still = images.take_requests().pop().unwrap();
++		assert!(still.starts_with("media:is:") && still.contains("media.discordapp.net"));
++		assert!(!images.wants_animation(&still));
++		images.accept(
++			&ctx,
++			still.clone(),
++			Some(ColorImage::filled([2, 1], egui::Color32::GREEN)),
++		);
++		hover(&mut images, Some(rect.get().center()), false);
++		assert!(
++			images.take_requests().is_empty(),
++			"An unfocused window does not play on hover"
++		);
++		hover(&mut images, Some(rect.get().center()), true);
++		let moving = images.take_requests().pop().unwrap();
++		assert!(moving.starts_with("media:ia:") && moving.contains("cdn.discordapp.com"));
++		assert!(images.wants_animation(&moving));
++		deliver(&mut images, &moving);
++		let moving_rendition = media::Rendition::parse(&moving).unwrap();
++		assert!(images.media.animation(&moving_rendition).is_some());
++		// The first hovered pass uploads the frame; from the next one it plays in place.
++		for _ in 0..2 {
++			hover(&mut images, Some(rect.get().center()), true);
++		}
++		assert!(images.has_active_animations(), "The hovered GIF plays");
++		// Moving away shows the still again; unplayed frames are freed and the still stays.
++		for _ in 0..3 {
++			hover(&mut images, away, true);
++			assert!(images.take_requests().is_empty());
++		}
++		assert!(!images.has_active_animations());
++		images.release_idle(Instant::now() + IDLE_FRAMES);
++		assert!(images.media.animation(&moving_rendition).is_none());
++		assert!(images.texture_id(&still).is_some());
+ 	}
+ 
+ 	#[test]
+@@ -3677,6 +3761,31 @@ mod tests {
+ 		assert_eq!(fallback, [format!("media:is:64x32:{poster}")]);
+ 		// The rejected clip is never requested again.
+ 		assert!(!frame(&mut images).iter().any(|key| key.ends_with(".mp4")));
++
++		// Animate GIFs off: the poster shows, and the clip plays only while hovered.
++		let mut images = Avatars::default();
++		images.set_animation(false);
++		let at = |images: &mut Avatars, pointer: egui::Pos2| {
++			ctx.run_ui(
++				egui::RawInput {
++					events: vec![egui::Event::PointerMoved(pointer)],
++					..Default::default()
++				},
++				|ui| {
++					images.show_gif_embed(ui, &embed, None, egui::vec2(320.0, 320.0), false);
++				},
++			)
++			.drop_without_applying_deltas();
++			images.take_requests()
++		};
++		assert_eq!(
++			at(&mut images, egui::pos2(900.0, 900.0)),
++			[format!("media:is:64x32:{poster}")]
++		);
++		assert_eq!(
++			at(&mut images, egui::pos2(20.0, 20.0)),
++			["media:ia:64x32:https://static.klipy.com/clip.mp4".to_owned()]
++		);
+ 	}
+ 
+ 	#[test]
+diff --git a/crates/ui/src/avatars/media.rs b/crates/ui/src/avatars/media.rs
+index 761970551..1b0bb2e85 100644
+--- a/crates/ui/src/avatars/media.rs
++++ b/crates/ui/src/avatars/media.rs
+@@ -1019,6 +1019,11 @@ fn fetchable_clip(url: &str) -> bool {
+ 		|| model::valid_gif_video_source(url)
+ }
+ 
++/// Service dimensions of `media`, when it reports both.
++fn native_size(media: &model::EmbedMedia) -> Option<[u32; 2]> {
++	(media.width > 0 && media.height > 0).then(|| [media.width.min(16384), media.height.min(16384)])
++}
++
+ fn pick(media: &model::EmbedMedia, animate: bool) -> Option<(&str, bool)> {
+ 	fn path(url: &str) -> &str {
+ 		url.split('?').next().unwrap_or(url)
+@@ -1276,7 +1281,7 @@ impl Avatars {
+ 			..Default::default()
+ 		};
+ 		!matches!(
+-			self.paint_media(ui, &media, rect, native, demo, Surface::Tile),
++			self.paint_media(ui, &media, None, rect, native, demo, Surface::Tile),
+ 			Quality::Placeholder { .. }
+ 		)
+ 	}
+@@ -1325,6 +1330,21 @@ impl Avatars {
+ 		max_size: egui::Vec2,
+ 		demo: bool,
+ 		surface: Surface,
++	) -> Shown {
++		self.show_media_with(ui, media, None, max_size, demo, surface)
++	}
++
++	/// Like `show_media`, with `motion` naming separate media that plays the same picture,
++	/// such as a GIF embed's clip behind its poster. With Animate GIFs off, a hovered or
++	/// opened picture plays from `motion` (or from `media` itself when `None`).
++	pub(crate) fn show_media_with(
++		&mut self,
++		ui: &mut egui::Ui,
++		media: &model::EmbedMedia,
++		motion: Option<&model::EmbedMedia>,
++		max_size: egui::Vec2,
++		demo: bool,
++		surface: Surface,
+ 	) -> Shown {
+ 		let viewer = surface == Surface::Viewer;
+ 		let bound = surface.point_limit();
+@@ -1332,8 +1352,7 @@ impl Avatars {
+ 			max_size.x.min(ui.available_width()).clamp(1.0, bound),
+ 			max_size.y.clamp(1.0, bound),
+ 		);
+-		let native = (media.width > 0 && media.height > 0)
+-			.then(|| [media.width.min(16384), media.height.min(16384)]);
++		let native = native_size(media);
+ 		let original = self
+ 			.media_dimensions(media)
+ 			.map_or(egui::vec2(320.0, 180.0), |[width, height]| {
+@@ -1353,7 +1372,7 @@ impl Avatars {
+ 		};
+ 		let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+ 		let quality = if ui.is_rect_visible(rect) {
+-			self.paint_media(ui, media, rect, native, demo, surface)
++			self.paint_media(ui, media, motion, rect, native, demo, surface)
+ 		} else {
+ 			Quality::Placeholder { failed: false }
+ 		};
+@@ -1367,10 +1386,12 @@ impl Avatars {
+ 		Shown { response, quality }
+ 	}
+ 
++	#[allow(clippy::too_many_arguments)]
+ 	fn paint_media(
+ 		&mut self,
+ 		ui: &mut egui::Ui,
+ 		media: &model::EmbedMedia,
++		motion: Option<&model::EmbedMedia>,
+ 		rect: egui::Rect,
+ 		native: Option<[u32; 2]>,
+ 		demo: bool,
+@@ -1391,13 +1412,23 @@ impl Avatars {
+ 		let pass = ui.ctx().cumulative_pass_nr();
+ 		self.media.sweep(pass);
+ 		let ppp = ui.ctx().pixels_per_point();
+-		let needed = match native {
+-			Some([width, height]) => {
+-				let (width, height) = (width as f32, height as f32);
+-				let (x, y) = (rect.width() / width, rect.height() / height);
+-				width.max(height) * if cover { x.max(y) } else { x.min(y) } * ppp
++		let size_for = |native: Option<[u32; 2]>, heic: bool| {
++			if viewer && (heic || native.is_none()) {
++				// Use the maximum existing rendition instead of treating a thumbnail as native size.
++				return Size::Longest(Edge::for_target(4096.0, None));
+ 			}
+-			None => rect.size().max_elem() * ppp,
++			let needed = match native {
++				Some([width, height]) => {
++					let (width, height) = (width as f32, height as f32);
++					let (x, y) = (rect.width() / width, rect.height() / height);
++					width.max(height) * if cover { x.max(y) } else { x.min(y) } * ppp
++				}
++				None => rect.size().max_elem() * ppp,
++			};
++			Size::new(
++				Edge::for_target(needed, native.map(|[width, height]| width.max(height))),
++				native,
++			)
+ 		};
+ 		let heic = source
+ 			.as_str()
+@@ -1407,15 +1438,7 @@ impl Avatars {
+ 			.is_some_and(|(_, ext)| {
+ 				ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif")
+ 			});
+-		let size = if viewer && (heic || native.is_none()) {
+-			// Use the maximum existing rendition instead of treating a thumbnail as native size.
+-			Size::Longest(Edge::for_target(4096.0, None))
+-		} else {
+-			Size::new(
+-				Edge::for_target(needed, native.map(|[width, height]| width.max(height))),
+-				native,
+-			)
+-		};
++		let size = size_for(native, heic);
+ 		let lane = surface.lane();
+ 		self.media.viewer_painted |= viewer;
+ 		let (want, choice) = self
+@@ -1428,7 +1451,8 @@ impl Avatars {
+ 		} else {
+ 			choice
+ 		};
+-		let playing = self.animate_gifs && ui.ctx().input(|input| input.focused);
++		let focused = ui.ctx().input(|input| input.focused);
++		let playing = self.animate_gifs && focused;
+ 		// A shown still waits for playback before asking for frames, so an unfocused window
+ 		// does not decode frames that would only be released again unplayed.
+ 		let deferred = want.motion == Motion::Animated && !playing && choice.base.is_some();
+@@ -1448,6 +1472,45 @@ impl Avatars {
+ 					.record(want.motion, want.size, Attempt::Pending);
+ 			}
+ 		}
++		// With Animate GIFs off, a hovered or opened GIF plays its animated rendition. The
++		// still above stays exactly as it was and is painted until the frames arrive.
++		let wanted = !self.animate_gifs
++			&& !demo
++			&& focused
++			&& match surface {
++				Surface::Inline | Surface::Banner => ui.rect_contains_pointer(rect),
++				Surface::Viewer => true,
++				Surface::Tile => false,
++			};
++		let alt = wanted
++			.then(|| pick(motion.unwrap_or(media), true))
++			.flatten()
++			.filter(|(_, may_animate)| *may_animate)
++			.and_then(|(raw, _)| self.media.source(raw))
++			.map(|source| {
++				let native = motion.map_or(native, native_size);
++				self.media
++					.want(&source, true, size_for(native, false), lane, now)
++			})
++			.filter(|(rendition, _)| rendition.motion == Motion::Animated);
++		if let Some((rendition, alt_choice)) = &alt {
++			let key = rendition.key();
++			if !viewer {
++				self.touch_viewport_pending(&key);
++			}
++			if alt_choice.request && self.requests.len() < REQUESTS {
++				if viewer {
++					self.requests.push(key);
++				} else {
++					self.request_viewport_key(key);
++				}
++				self.media.slot(&rendition.source).record(
++					Motion::Animated,
++					rendition.size,
++					Attempt::Pending,
++				);
++			}
++		}
+ 		self.sync_pass(pass);
+ 		let paint_only = self.paint_only;
+ 		let mut next_delay: Option<Duration> = None;
+@@ -1460,13 +1523,33 @@ impl Avatars {
+ 			}
+ 			tex
+ 		};
+-		let base = choice.base.and_then(&mut texture);
+-		let fade = choice
++		let mut base = choice.base.and_then(&mut texture);
++		let mut fade = choice
+ 			.fade
+ 			.and_then(|(index, progress)| Some((texture(index)?, progress)));
++		let mut quality = choice.quality;
++		if let Some((rendition, alt_choice)) = &alt {
++			// Painted every pass, so the viewer keeps the entry its frames arrive into.
++			let shown = alt_choice.base.and_then(|index| {
++				let (texture, delay) =
++					self.media
++						.texture(&rendition.source, index, ui.ctx(), true, paint_only, lane);
++				if let Some(delay) = delay {
++					next_delay = Some(next_delay.map_or(delay, |cur| cur.min(delay)));
++				}
++				texture
++			});
++			if (alt_choice.quality == Quality::Full || base.is_none())
++				&& let Some(shown) = shown
++			{
++				base = Some(shown);
++				fade = None;
++				quality = alt_choice.quality;
++			}
++		}
+ 		self.record_paint_only_delay(next_delay);
+ 		let loading = matches!(
+-			choice.quality,
++			quality,
+ 			Quality::Upgrading | Quality::Placeholder { failed: false }
+ 		);
+ 		let dim = match fade {
+@@ -1485,7 +1568,7 @@ impl Avatars {
+ 			)),
+ 			None if surface == Surface::Tile => None,
+ 			None => {
+-				let failed = choice.quality == Quality::Placeholder { failed: true };
++				let failed = quality == Quality::Placeholder { failed: true };
+ 				match self.paint_stand_in(ui, media, rect, radius, cover, demo, failed) {
+ 					StandIn::ThumbHash => Some(rect),
+ 					StandIn::Label => None,
+@@ -1513,7 +1596,7 @@ impl Avatars {
+ 			);
+ 			ui.ctx().request_repaint();
+ 		}
+-		choice.quality
++		quality
+ 	}
+ 
+ 	#[allow(clippy::too_many_arguments)]
+diff --git a/docs/discord-compatibility.md b/docs/discord-compatibility.md
+index d6f9eb086..b47772dd3 100644
+--- a/docs/discord-compatibility.md
++++ b/docs/discord-compatibility.md
+@@ -350,6 +350,12 @@ A WebM URL stays on the poster or GIF path, because this decoder does not read W
+ If the clip does not decode to at least two frames, the embed falls back to its GIF or poster.
+ Live acceptance of the proxy query is unverified.
+ 
++With Animate GIFs off, a picture shows the same still as before and plays like the official client's
++"Automatically play GIFs" off state: while the pointer rests on it in a focused window, and while it
++is open in the viewer, the animated rendition (or the gifv clip) is requested beside the still and
++replaces it once frames arrive. Moving away shows the still again; unplayed frames are released after
++five seconds, and a request the pointer left behind is cancelled after three frames.
++
+ ## Slash commands - September 22, 2026
+ 
+ Typing `/` opens a native, searchable command picker with built-in/application filters,
+diff --git a/docs/pr-evidence/gif-hover-play/after-setting.png b/docs/pr-evidence/gif-hover-play/after-setting.png
+new file mode 100644
+index 000000000..fe242be9a
+Binary files /dev/null and b/docs/pr-evidence/gif-hover-play/after-setting.png differ
+diff --git a/docs/pr-evidence/gif-hover-play/before-setting.png b/docs/pr-evidence/gif-hover-play/before-setting.png
+new file mode 100644
+index 000000000..aebbaca8e
+Binary files /dev/null and b/docs/pr-evidence/gif-hover-play/before-setting.png differ

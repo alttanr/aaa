@@ -1,0 +1,1 @@
+Shows server folders on dedicated sidebar and adds folder related improvements

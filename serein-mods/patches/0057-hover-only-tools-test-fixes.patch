@@ -1,0 +1,50 @@
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index 16d06f23..bc73710a 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -982,8 +982,10 @@ impl MessagingUi {
+ 								draggable,
+ 							);
+ 							// Serein Mods: Discord's "+" (Create Channel) on a category header.
++							// Like Discord, the "+" shows while the header is under the mouse.
+ 							if state.can_manage_channel(category.id)
+ 								&& !state.channel_action_pending()
++								&& ui.rect_contains_pointer(response.rect)
+ 							{
+ 								let mut add = ui.new_child(
+ 									egui::UiBuilder::new()
+@@ -1346,8 +1348,10 @@ impl MessagingUi {
+ 								+ channel_marks::trailing(access);
+ 							// Serein Mods: Discord's Invite and Edit Channel icons on a hovered or selected
+ 							// server channel.
++							// Shown under the mouse only, so keyboard focus order stays as it was.
+ 							let tool_guild = channel.guild.filter(|_| {
+-								(hovered || active)
++								enabled
++									&& pointer_over
+ 									&& !dm_list
+ 									&& external.is_none()
+ 									&& !request
+@@ -1364,7 +1368,8 @@ impl MessagingUi {
+ 							// Serein Mods: Discord's X to close a direct message, on hover.
+ 							let close_dm = dm_list
+ 								&& channel.kind == 1
+-								&& hovered
++								&& enabled
++								&& pointer_over
+ 								&& !request
+ 								&& external.is_none();
+ 							let trailing = trailing
+diff --git a/crates/ui/src/server_menu.rs b/crates/ui/src/server_menu.rs
+index 7cdaf2c7..b72536ca 100644
+--- a/crates/ui/src/server_menu.rs
++++ b/crates/ui/src/server_menu.rs
+@@ -776,7 +776,7 @@ mod tests {
+ 		let mut response = None;
+ 		let output = ctx.run_ui(
+ 			egui::RawInput {
+-				screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 550.0))),
++				screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 800.0))),
+ 				events,
+ 				..Default::default()
+ 			},

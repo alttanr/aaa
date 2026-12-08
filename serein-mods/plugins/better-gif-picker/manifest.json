@@ -1,0 +1,25 @@
+{
+  "api_version": 1,
+  "id": "better-gif-picker",
+  "name": "BetterGifPicker",
+  "version": "1.6.0",
+  "author": "Serein port of the Vencord plugin",
+  "license": "MIT OR Apache-2.0",
+  "source": "https://vencord.dev/plugins/BetterGifPicker",
+  "kind": "plugin",
+  "capabilities": [
+    "interface_tweaks"
+  ],
+  "actions": [
+    {
+      "id": "activate",
+      "label": "Open GIFs on favorites",
+      "surface": "activation"
+    },
+    {
+      "id": "about",
+      "label": "About",
+      "surface": "panel"
+    }
+  ]
+}

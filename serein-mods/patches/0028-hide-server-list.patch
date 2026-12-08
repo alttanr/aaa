@@ -1,0 +1,846 @@
+diff --git a/apps/desktop/src/app_settings.rs b/apps/desktop/src/app_settings.rs
+index 2b09e404..35d4185e 100644
+--- a/apps/desktop/src/app_settings.rs
++++ b/apps/desktop/src/app_settings.rs
+@@ -65,6 +65,7 @@ impl Settings {
+ 			message_requests_collapsed: ui.message_requests_collapsed,
+ 			hide_window_decorations: ui.hide_window_decorations,
+ 			custom_title_bar: ui.custom_title_bar,
++			show_server_list: !ui.hide_server_list,
+ 			gpu_preference: ui.gpu_preference,
+ 			graphics_api: ui.graphics_api,
+ 			steady_refresh_rate: ui.steady_refresh_rate,
+@@ -130,6 +131,7 @@ impl Settings {
+ 		ui.message_requests_collapsed = value.message_requests_collapsed;
+ 		ui.hide_window_decorations = value.hide_window_decorations;
+ 		ui.custom_title_bar = value.custom_title_bar;
++		ui.hide_server_list = !value.show_server_list;
+ 		ui.gpu_preference = value.gpu_preference;
+ 		ui.graphics_api = value.graphics_api;
+ 		ui.steady_refresh_rate = value.steady_refresh_rate;
+@@ -784,6 +786,28 @@ mod tests {
+ 		assert!(settings.state.dirty);
+ 	}
+ 
++	#[test]
++	fn hidden_server_list_restores_and_tracks_user_changes() {
++		let mut settings = Settings {
++			loaded: true,
++			..Default::default()
++		};
++		// The UI keeps the inverse, so a default `MessagingUi` shows the rail.
++		let mut ui = ui::MessagingUi::default();
++		settings.apply(&mut ui);
++		assert!(!ui.hide_server_list);
++		settings.current.show_server_list = false;
++		settings.apply(&mut ui);
++		assert!(ui.hide_server_list);
++		settings.observe(&ui);
++		assert!(!settings.state.dirty);
++
++		ui.hide_server_list = false;
++		settings.observe(&ui);
++		assert!(settings.current.show_server_list);
++		assert!(settings.state.dirty);
++	}
++
+ 	#[test]
+ 	fn blocked_and_ignored_filter_restores_and_tracks_user_changes() {
+ 		let mut settings = Settings {
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 9c1fd001..b323eca2 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -2225,6 +2225,12 @@ impl Desktop {
+ 		if demo && std::env::args().any(|arg| arg == "--demo-native-title-bar") {
+ 			messaging.native_title_bar_required = true;
+ 		}
++		// `--demo-hide-server-list`: starts with the server rail hidden, as the setting or the
++		// Toggle Server List shortcut would leave it.
++		#[cfg(feature = "demo")]
++		if demo && std::env::args().any(|arg| arg == "--demo-hide-server-list") {
++			messaging.hide_server_list = true;
++		}
+ 		// `--demo-call-stream`: the direct-message peer shares a synthetic screen this device is
+ 		// watching, so the stream stage renders offline without any capture or network.
+ 		#[cfg(feature = "demo")]
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index 15f965bb..aa70b49d 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -121,6 +121,9 @@ pub struct AppPreferences {
+ 	/// Linux: replace the system title bar with Serein's own GTK 4 style header bar.
+ 	/// On by default, including for saved preferences from before the setting existed.
+ 	pub custom_title_bar: bool,
++	/// Show the server icon column. On by default, including for saved preferences from
++	/// before the setting existed.
++	pub show_server_list: bool,
+ 	pub primary_color: Option<[u8; 3]>,
+ 	pub transparency_blur: bool,
+ 	pub transparency: u8,
+@@ -204,6 +207,7 @@ impl Default for AppPreferences {
+ 			message_requests_collapsed: false,
+ 			hide_window_decorations: false,
+ 			custom_title_bar: true,
++			show_server_list: true,
+ 			primary_color: None,
+ 			transparency_blur: false,
+ 			transparency: 15,
+@@ -2472,6 +2476,27 @@ mod tests {
+ 			serde_json::from_str(r#"{"voice_noise_suppression":true}"#).unwrap();
+ 		assert!(legacy.voice_processing.is_none());
+ 		assert!(legacy.voice_noise_suppression);
++		assert!(
++			legacy.show_server_list,
++			"older preferences keep the server list"
++		);
++		// A shortcut added later takes its default only if the saved profile left it free.
++		let toggle = model::Keybinds::default().toggle_server_list;
++		let saved = |previous: &model::KeyChord| {
++			let json = format!(
++				r#"{{"keybinds":{{"previous_channel":{{"key":"{}","modifiers":{}}}}}}}"#,
++				previous.key, previous.modifiers
++			);
++			serde_json::from_str::<AppPreferences>(&json)
++				.unwrap()
++				.keybinds
++		};
++		let free = saved(&model::Keybinds::default().previous_channel);
++		assert_eq!(free.toggle_server_list, toggle);
++		let taken = saved(&toggle);
++		assert_eq!(taken.previous_channel, toggle, "the saved choice is kept");
++		assert!(taken.toggle_server_list.key.is_empty() && taken.toggle_server_list.modifiers == 0);
++		assert!(taken.is_valid());
+ 		assert_eq!(legacy.text_sizes, model::TextSizes::default());
+ 		assert!(!legacy.hide_blocked_messages && !legacy.hide_ignored_messages);
+ 		// Preferences saved before the chat switch existed keep server tags in messages.
+diff --git a/crates/model/src/keybinds.rs b/crates/model/src/keybinds.rs
+index 1ccd43e9..aa87f1ca 100644
+--- a/crates/model/src/keybinds.rs
++++ b/crates/model/src/keybinds.rs
+@@ -84,6 +84,7 @@ pub enum KeybindAction {
+ 	NextUnreadChannel,
+ 	PreviousServer,
+ 	NextServer,
++	ToggleServerList,
+ 	MarkChannelRead,
+ 	OpenEmojiPicker,
+ 	OpenGifPicker,
+@@ -106,7 +107,7 @@ pub enum KeybindAction {
+ }
+ 
+ impl KeybindAction {
+-	pub const ALL: [Self; 31] = [
++	pub const ALL: [Self; 32] = [
+ 		Self::ShowShortcuts,
+ 		Self::SwitchConversation,
+ 		Self::SearchConversation,
+@@ -119,6 +120,7 @@ impl KeybindAction {
+ 		Self::NextUnreadChannel,
+ 		Self::PreviousServer,
+ 		Self::NextServer,
++		Self::ToggleServerList,
+ 		Self::MarkChannelRead,
+ 		Self::OpenEmojiPicker,
+ 		Self::OpenGifPicker,
+@@ -154,6 +156,7 @@ impl KeybindAction {
+ 			Self::NextUnreadChannel => "Next Unread Channel",
+ 			Self::PreviousServer => "Previous Server",
+ 			Self::NextServer => "Next Server",
++			Self::ToggleServerList => "Toggle Server List",
+ 			Self::MarkChannelRead => "Mark Channel as Read",
+ 			Self::OpenEmojiPicker => "Open Emoji Picker",
+ 			Self::OpenGifPicker => "Open GIF Picker",
+@@ -180,7 +183,10 @@ impl KeybindAction {
+ 	pub const fn is_optional(self) -> bool {
+ 		matches!(
+ 			self,
+-			Self::PushToMute | Self::CopyIssueDiagnostics | Self::OpenEmojiPicker
++			Self::PushToMute
++				| Self::CopyIssueDiagnostics
++				| Self::OpenEmojiPicker
++				| Self::ToggleServerList
+ 		)
+ 	}
+ 
+@@ -192,8 +198,10 @@ impl KeybindAction {
+ 	}
+ }
+ 
++/// `remote = "Self"` keeps the derived code as inherent functions, so the trait impls below can
++/// fix up a loaded profile after the derived code reads it.
+ #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+-#[serde(default)]
++#[serde(default, remote = "Self")]
+ pub struct Keybinds {
+ 	pub global_enabled: bool,
+ 	pub show_shortcuts: KeyChord,
+@@ -208,6 +216,9 @@ pub struct Keybinds {
+ 	pub next_unread_channel: KeyChord,
+ 	pub previous_server: KeyChord,
+ 	pub next_server: KeyChord,
++	/// Missing from profiles saved before the action existed; see [`Keybinds::settle_new_actions`].
++	#[serde(default = "unset_chord")]
++	pub toggle_server_list: KeyChord,
+ 	pub mark_channel_read: KeyChord,
+ 	/// Unassigned by default: Discord's Ctrl+E is Serein's Inline Code.
+ 	pub open_emoji_picker: KeyChord,
+@@ -311,6 +322,16 @@ impl Default for Keybinds {
+ 			next_unread_channel: KeyChord::new("ArrowDown", ALT | SHIFT),
+ 			previous_server: KeyChord::new("ArrowUp", PRIMARY | ALT),
+ 			next_server: KeyChord::new("ArrowDown", PRIMARY | ALT),
++			// Not Ctrl+Alt+S: on Windows and Linux that is AltGr+S, which types a letter in
++			// some layouts. Cmd+Shift+S is "Save As" in many macOS apps.
++			toggle_server_list: KeyChord::new(
++				"S",
++				if cfg!(target_os = "macos") {
++					PRIMARY | ALT
++				} else {
++					PRIMARY | SHIFT
++				},
++			),
+ 			mark_channel_read: KeyChord::new("PageDown", SHIFT),
+ 			open_emoji_picker: KeyChord::new("", 0),
+ 			open_gif_picker: KeyChord::new("G", PRIMARY),
+@@ -336,7 +357,39 @@ impl Default for Keybinds {
+ 	}
+ }
+ 
++impl serde::Serialize for Keybinds {
++	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++		Keybinds::serialize(self, serializer)
++	}
++}
++
++impl<'de> serde::Deserialize<'de> for Keybinds {
++	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
++		let mut keybinds = Keybinds::deserialize(deserializer)?;
++		keybinds.settle_new_actions();
++		Ok(keybinds)
++	}
++}
++
++/// Marks a field the saved profile did not have. Never valid, so it is never saved as is.
++fn unset_chord() -> KeyChord {
++	KeyChord::new("", u8::MAX)
++}
++
+ impl Keybinds {
++	/// Gives an action added after this profile was saved its default chord, unless the profile
++	/// already uses that chord. Two actions on one chord would both stop working, so the new
++	/// action stays unassigned instead.
++	fn settle_new_actions(&mut self) {
++		if self.toggle_server_list == unset_chord() {
++			let chord = Self::default().toggle_server_list;
++			let taken = self
++				.conflict(&chord, Some(KeybindAction::ToggleServerList), None)
++				.is_some();
++			self.toggle_server_list = if taken { KeyChord::new("", 0) } else { chord };
++		}
++	}
++
+ 	pub fn chord(&self, action: KeybindAction) -> &KeyChord {
+ 		match action {
+ 			KeybindAction::ShowShortcuts => &self.show_shortcuts,
+@@ -351,6 +404,7 @@ impl Keybinds {
+ 			KeybindAction::NextUnreadChannel => &self.next_unread_channel,
+ 			KeybindAction::PreviousServer => &self.previous_server,
+ 			KeybindAction::NextServer => &self.next_server,
++			KeybindAction::ToggleServerList => &self.toggle_server_list,
+ 			KeybindAction::MarkChannelRead => &self.mark_channel_read,
+ 			KeybindAction::OpenEmojiPicker => &self.open_emoji_picker,
+ 			KeybindAction::OpenGifPicker => &self.open_gif_picker,
+@@ -387,6 +441,7 @@ impl Keybinds {
+ 			KeybindAction::NextUnreadChannel => &mut self.next_unread_channel,
+ 			KeybindAction::PreviousServer => &mut self.previous_server,
+ 			KeybindAction::NextServer => &mut self.next_server,
++			KeybindAction::ToggleServerList => &mut self.toggle_server_list,
+ 			KeybindAction::MarkChannelRead => &mut self.mark_channel_read,
+ 			KeybindAction::OpenEmojiPicker => &mut self.open_emoji_picker,
+ 			KeybindAction::OpenGifPicker => &mut self.open_gif_picker,
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index b8df9fa9..a1dd5009 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -2366,6 +2366,10 @@ reading-layout-settings-layout = Rozložení
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Obnovit rozložení
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = Sloupec ikon serverů vlevo od seznamu kanálů. Přepnout ho jde i zkratkou Přepnout seznam serverů.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Zobrazit seznam serverů
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Zobrazit lidi na serverech
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Zobrazit lidi v přímých zprávách
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index ec2c0826..2cc029e9 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -2356,6 +2356,10 @@ reading-layout-settings-layout = Layout
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Layout zurücksetzen
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = Die Spalte mit Server-Symbolen links neben der Kanalliste. Das Tastenkürzel „Serverliste umschalten“ schaltet sie ebenfalls.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Serverliste anzeigen
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Personen auf Servern anzeigen
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Personen in Direktnachrichten anzeigen
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 0fe63274..4a3345e2 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -2417,6 +2417,10 @@ reading-layout-settings-layout = Layout
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Reset layout
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = The column of server icons left of the channel list. The Toggle Server List shortcut also switches it.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Show server list
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Show People in servers
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Show People in direct messages
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index 652ec7ba..972b1d48 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -2356,6 +2356,10 @@ reading-layout-settings-layout = Disposición
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Restablecer diseño
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = La columna de iconos de servidores a la izquierda de la lista de canales. El atajo Alternar lista de servidores también la cambia.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Mostrar lista de servidores
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Mostrar personas en servidores
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Mostrar personas en mensajes directos
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 1666a4cb..ee0ff2c1 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -2356,6 +2356,10 @@ reading-layout-settings-layout = Mise en page
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Réinitialiser la mise en page
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = La colonne d'icônes de serveurs à gauche de la liste des salons. Le raccourci Afficher/masquer la liste des serveurs la bascule aussi.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Afficher la liste des serveurs
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Afficher les personnes sur les serveurs
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Afficher les personnes dans les messages privés
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 86adf0f2..d6c25d5d 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -2356,6 +2356,10 @@ reading-layout-settings-layout = Disposizione
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Ripristina layout
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = La colonna di icone dei server a sinistra dell'elenco dei canali. Anche la scorciatoia Mostra/nascondi elenco server la attiva o disattiva.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Mostra elenco server
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Mostra le persone nei server
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Mostra le persone nei messaggi diretti
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 8327ea92..15714a72 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -2284,6 +2284,10 @@ reading-layout-settings-layout = レイアウト
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = レイアウトをリセットする
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = チャンネルリストの左にあるサーバーアイコンの列です。「サーバーリストの切り替え」ショートカットでも切り替えられます。
++# Context: layout_settings
++reading-layout-settings-show-server-list = サーバーリストを表示
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = サーバーでメンバーを表示
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = ダイレクトメッセージでメンバーを表示
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index 4a503ef4..ce767ed3 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -2329,6 +2329,10 @@ reading-layout-settings-layout = 레이아웃
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = 레이아웃 초기화
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = 채널 목록 왼쪽의 서버 아이콘 열입니다. 서버 목록 전환 단축키로도 바꿀 수 있습니다.
++# Context: layout_settings
++reading-layout-settings-show-server-list = 서버 목록 표시
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = 서버에 참여자 표시
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = 다이렉트 메시지에 참여자 표시
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 70a08cf9..38a71598 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -2283,6 +2283,10 @@ reading-layout-settings-layout = Układ
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Zresetuj układ
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = Kolumna ikon serwerów po lewej stronie listy kanałów. Skrót Przełącz listę serwerów też ją przełącza.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Pokaż listę serwerów
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Pokaż listę członków na serwerach
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Pokaż listę uczestników rozmów prywatnych
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index 335a606b..79418a55 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -2356,6 +2356,10 @@ reading-layout-settings-layout = Disposição
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Redefinir layout
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = A coluna de ícones de servidores à esquerda da lista de canais. O atalho Alternar lista de servidores também a alterna.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Mostrar lista de servidores
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Mostrar pessoas nos servidores
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Mostrar pessoas em mensagens diretas
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 4f880858..36feb7ed 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -2384,6 +2384,10 @@ reading-layout-settings-layout = Макет
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Сбросить макет
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = Столбец значков серверов слева от списка каналов. Сочетание клавиш «Показать/скрыть список серверов» тоже переключает его.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Показывать список серверов
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Показывать участников на серверах
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Показывать участников в личных сообщениях
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 1227ca73..670b85b0 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -2357,6 +2357,10 @@ reading-layout-settings-layout = Düzen
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Düzeni sıfırla
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = Kanal listesinin solundaki sunucu simgeleri sütunu. Sunucu Listesini Aç/Kapat kısayolu da bunu değiştirir.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Sunucu listesini göster
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Sunucularda kişileri göster
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Doğrudan mesajlarda kişileri göster
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index 590d9bd8..a949a8bc 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -2423,6 +2423,10 @@ reading-layout-settings-layout = Bố cục
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = Đặt lại bố cục
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = Cột biểu tượng máy chủ bên trái danh sách kênh. Phím tắt Bật/tắt danh sách máy chủ cũng chuyển đổi nó.
++# Context: layout_settings
++reading-layout-settings-show-server-list = Hiện danh sách máy chủ
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = Hiển thị mọi người trong máy chủ
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = Hiển thị mọi người trong tin nhắn trực tiếp
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index 5d9f762e..b0bbc151 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -2378,6 +2378,10 @@ reading-layout-settings-layout = 版面
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = 重置版面设置
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = 频道列表左侧的服务器图标栏。“切换服务器列表”快捷键也可以切换它。
++# Context: layout_settings
++reading-layout-settings-show-server-list = 显示服务器列表
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = 在服务器显示成员清单
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = 在私信显示成员清单
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index 69d69e1d..32b60e00 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -2378,6 +2378,10 @@ reading-layout-settings-layout = 版面
+ # Context: layout_settings
+ reading-layout-settings-reset-layout = 重設版面設定
+ # Context: layout_settings
++reading-layout-settings-server-icons-left-of-the-channel-list = 頻道列表左側的伺服器圖示欄。「切換伺服器列表」快捷鍵也可以切換它。
++# Context: layout_settings
++reading-layout-settings-show-server-list = 顯示伺服器列表
++# Context: layout_settings
+ reading-layout-settings-show-people-in-servers = 在伺服器顯示成員清單
+ # Context: layout_settings
+ reading-layout-settings-show-people-in-direct-messages = 在私訊顯示成員清單
+diff --git a/crates/ui/src/guild_folders.rs b/crates/ui/src/guild_folders.rs
+index 87d5ce4a..c2d6820d 100644
+--- a/crates/ui/src/guild_folders.rs
++++ b/crates/ui/src/guild_folders.rs
+@@ -412,6 +412,23 @@ impl MessagingUi {
+ 			});
+ 	}
+ 
++	pub(super) fn folder_editor_open(&self) -> bool {
++		self.folder_ui.editor.is_some()
++	}
++
++	/// Loads the account's server folders when they are missing or Discord reported a change.
++	/// Runs with the rail hidden too, because Previous/Next Server follow the folder order.
++	pub(super) fn request_guild_folders(&self, state: &mut State, commands: &mut Vec<Command>) {
++		// A change reported by Discord also retries after an earlier failure.
++		if (state.folders_stale || (state.guild_folders.is_none() && state.folders_error.is_none()))
++			&& !state.folders_pending
++			&& (state.gateway_connected || state.demo)
++			&& let Some(command) = state.load_guild_folders()
++		{
++			commands.push(command);
++		}
++	}
++
+ 	/// Draws the server rail with its folders, drag-and-drop ordering and each server's context
+ 	/// menu, including plugin server actions.
+ 	pub(super) fn server_folders(
+@@ -427,14 +444,7 @@ impl MessagingUi {
+ 				..Default::default()
+ 			};
+ 		}
+-		// A change reported by Discord also retries after an earlier failure.
+-		if (state.folders_stale || (state.guild_folders.is_none() && state.folders_error.is_none()))
+-			&& !state.folders_pending
+-			&& (state.gateway_connected || state.demo)
+-			&& let Some(command) = state.load_guild_folders()
+-		{
+-			commands.push(command);
+-		}
++		self.request_guild_folders(state, commands);
+ 		// Quicker than the rail hover easing so opening a folder never feels sluggish.
+ 		let motion = rail_motion(ui) * 0.6;
+ 		let closing = self.folder_ui.closing.len();
+@@ -1144,6 +1154,18 @@ mod tests {
+ 		assert_eq!(folders.closing, [1, 2, 3].into());
+ 	}
+ 
++	/// The folder settings dialog is drawn with the rail, so hiding the rail waits for it.
++	#[test]
++	fn an_open_folder_dialog_keeps_the_server_list_until_it_closes() {
++		let mut view = MessagingUi::default();
++		view.folder_ui.editor = Some((7, "Synthetic folder".into(), [1, 2, 3]));
++		view.set_server_list_hidden(true);
++		assert!(view.hide_server_list, "the choice is kept");
++		assert!(!view.server_list_hidden());
++		view.folder_ui.editor = None;
++		assert!(view.server_list_hidden());
++	}
++
+ 	fn readable_guild_state() -> State {
+ 		let mut state = test_support::demo_state();
+ 		test_support::seed_demo_folder_mosaic(&mut state);
+diff --git a/crates/ui/src/keybinds.rs b/crates/ui/src/keybinds.rs
+index bc744832..1659dd8c 100644
+--- a/crates/ui/src/keybinds.rs
++++ b/crates/ui/src/keybinds.rs
+@@ -23,6 +23,7 @@ const NAVIGATION: &[KeybindAction] = &[
+ 	KeybindAction::NextUnreadChannel,
+ 	KeybindAction::PreviousServer,
+ 	KeybindAction::NextServer,
++	KeybindAction::ToggleServerList,
+ ];
+ const CHAT: &[KeybindAction] = &[
+ 	KeybindAction::MarkChannelRead,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index ae05ffd7..f47fd038 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -475,6 +475,9 @@ pub struct MessagingUi {
+ 	pub native_title_bar_required: bool,
+ 	pub hide_window_decorations: bool,
+ 	pub custom_title_bar: bool,
++	/// Hides the server icon column left of the channel list. Stored inverted on disk as
++	/// `show_server_list`, so a default `MessagingUi` shows the rail.
++	pub hide_server_list: bool,
+ 	pub custom_font: fonts::Settings,
+ 	/// Which GPU renders the window; the running adapter only changes on restart.
+ 	pub gpu_preference: model::GpuPreference,
+@@ -2132,7 +2135,7 @@ impl MessagingUi {
+ 		commands: &mut Vec<Command>,
+ 	) {
+ 		use model::KeybindAction as Action;
+-		const ACTIONS: [Action; 12] = [
++		const ACTIONS: [Action; 13] = [
+ 			Action::NavigateBack,
+ 			Action::NavigateForward,
+ 			Action::PreviousChannel,
+@@ -2141,6 +2144,7 @@ impl MessagingUi {
+ 			Action::NextUnreadChannel,
+ 			Action::PreviousServer,
+ 			Action::NextServer,
++			Action::ToggleServerList,
+ 			Action::MarkChannelRead,
+ 			Action::OpenEmojiPicker,
+ 			Action::OpenGifPicker,
+@@ -2189,6 +2193,10 @@ impl MessagingUi {
+ 						reachable(id) && state.unread(id) == Some(true)
+ 					})
+ 			}
++			Action::ToggleServerList => {
++				self.set_server_list_hidden(!self.hide_server_list);
++				None
++			}
+ 			Action::PreviousServer | Action::NextServer => {
+ 				let order = server_order(state);
+ 				let len = order.len();
+@@ -2824,6 +2832,9 @@ impl MessagingUi {
+ 				));
+ 				ui.horizontal_centered(|ui| {
+ 					if let Some(guild) = self.guild {
++						if self.server_list_hidden() {
++							self.home_button(ui, state, commands, on_banner);
++						}
+ 						self.server_menu.header(ui, state, guild, title, on_banner);
+ 						return;
+ 					}
+@@ -6104,6 +6115,9 @@ impl MessagingUi {
+ 		}
+ 		// Server rail and channel list share one resizable column so the account card can
+ 		// span both, like Discord's bottom-left user pill.
++		// A hidden rail gives its width to the list: the column, and the account card that spans
++		// it, keep their width, and the saved list width means the same in both states.
++		let hidden = self.server_list_hidden();
+ 		let rail = notifications::RAIL_WIDTH;
+ 		let sidebar_max = self.prepare_reading_sidebar(ui, "navigation", rail);
+ 		// See-through chrome paints each section once; a shared column coat would stack under
+@@ -6153,11 +6167,17 @@ impl MessagingUi {
+ 							}),
+ 					)
+ 					.show(ui, |ui| self.account_card(ui, state, &mut commands));
+-				self.notification_rail(ui, state, &mut commands);
++				if hidden {
++					// Previous/Next Server still follow the folder order the rail would load.
++					self.request_guild_folders(state, &mut commands);
++				} else {
++					self.notification_rail(ui, state, &mut commands);
++				}
+ 				// The lists sit on their own rounded surface beside the rail, above the card.
+ 				let lists = ui.available_rect_before_wrap();
+ 				// A window image continues the lists into the card strip, so only it stays square.
+-				let rounded = !design::has_window_background(ui);
++				// Without the rail the lists start at the window edge, which is square too.
++				let rounded = !hidden && !design::has_window_background(ui);
+ 				let fill = design::section_surface(
+ 					ui,
+ 					background.sidebar,
+diff --git a/crates/ui/src/notifications.rs b/crates/ui/src/notifications.rs
+index 366b9933..e6843a8f 100644
+--- a/crates/ui/src/notifications.rs
++++ b/crates/ui/src/notifications.rs
+@@ -298,6 +298,59 @@ impl MessagingUi {
+ 
+ 	/// Draws the server rail: the Home button with its request badge, direct conversations with
+ 	/// unread messages, and servers and folders with their badges.
++	/// Leaves the open server for direct messages, as the rail's home tile does.
++	pub(super) fn open_home(&mut self, state: &mut State, commands: &mut Vec<Command>) {
++		self.guild = None;
++		if let Some(command) = state.open_messages() {
++			commands.push(command);
++		}
++		self.search.open = false;
++	}
++
++	/// The home tile beside the server name while the rail is hidden. Its right-click menu
++	/// marks everything read, like the tile's.
++	pub(super) fn home_button(
++		&mut self,
++		ui: &mut egui::Ui,
++		state: &mut State,
++		commands: &mut Vec<Command>,
++		on_banner: bool,
++	) {
++		let colors = design::palette(ui);
++		let (rect, response) =
++			ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
++		let lit = response.hovered() || response.has_focus();
++		if lit {
++			let fill = if on_banner {
++				egui::Color32::from_black_alpha(96)
++			} else {
++				colors.hover
++			};
++			ui.painter().rect_filled(rect, 6.0, fill);
++		}
++		let color = match (on_banner, lit) {
++			(true, _) => egui::Color32::WHITE,
++			(false, true) => colors.text_strong,
++			(false, false) => colors.muted,
++		};
++		crate::icons::paint(
++			ui.painter(),
++			crate::icons::Icon::Serein,
++			egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)),
++			color,
++		);
++		let label = crate::i18n::translate("direct-messages");
++		response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
++		let response = response.on_hover_text(&label);
++		response.context_menu(|ui| {
++			ui.set_width(232.0);
++			self.server_menu.all_read_item(ui, state);
++		});
++		if response.clicked() {
++			self.open_home(state, commands);
++		}
++	}
++
+ 	pub(super) fn notification_rail(
+ 		&mut self,
+ 		ui: &mut egui::Ui,
+@@ -378,11 +431,7 @@ impl MessagingUi {
+ 					self.server_menu.all_read_item(ui, state);
+ 				});
+ 				if response.clicked() {
+-					self.guild = None;
+-					if let Some(command) = state.open_messages() {
+-						commands.push(command);
+-					}
+-					self.search.open = false;
++					self.open_home(state, commands);
+ 				}
+ 				self.scroll
+ 					.attach(
+diff --git a/crates/ui/src/reading.rs b/crates/ui/src/reading.rs
+index 7ba29305..c9fde158 100644
+--- a/crates/ui/src/reading.rs
++++ b/crates/ui/src/reading.rs
+@@ -3,6 +3,17 @@ use egui::containers::panel::PanelState;
+ use model::ReadingPreferences;
+ 
+ impl MessagingUi {
++	/// Shows or hides the server rail, from the setting, its shortcut or Reset layout.
++	pub(super) fn set_server_list_hidden(&mut self, hidden: bool) {
++		self.hide_server_list = hidden;
++	}
++
++	/// Whether the rail is hidden this frame. The folder settings dialog is drawn with the rail,
++	/// so an open one keeps the rail until it closes; the rail then hides by itself.
++	pub(super) fn server_list_hidden(&self) -> bool {
++		self.hide_server_list && !self.folder_editor_open()
++	}
++
+ 	pub fn apply_reading_preferences(&mut self, ctx: &egui::Context, value: ReadingPreferences) {
+ 		if !value.is_valid() {
+ 			return;
+@@ -78,6 +89,7 @@ impl MessagingUi {
+ 			"reading-layout-settings-layout",
+ 			"reading-layout-settings-reset-layout",
+ 		);
++		let mut show_servers = !self.hide_server_list;
+ 		design::card(ui, |ui| {
+ 			self.zoom_row(ui, &mut value);
+ 			ui.add_space(10.0);
+@@ -103,8 +115,19 @@ impl MessagingUi {
+ 				Some("reading-layout-settings-keep-the-member-list-open-in-direct-messages"),
+ 				&mut value.show_members_dms,
+ 			);
++			design::card_divider(ui);
++			design::switch(
++				ui,
++				"reading-layout-settings-show-server-list",
++				Some("reading-layout-settings-server-icons-left-of-the-channel-list"),
++				&mut show_servers,
++			);
+ 		});
++		if show_servers == self.hide_server_list {
++			self.set_server_list_hidden(!show_servers);
++		}
+ 		if reset {
++			self.set_server_list_hidden(false);
+ 			let defaults = ReadingPreferences::default();
+ 			value.zoom_percent = defaults.zoom_percent;
+ 			value.sidebar_width = defaults.sidebar_width;
+@@ -457,6 +480,8 @@ mod tests {
+ 			);
+ 		}
+ 		assert!(!view.reading_preferences.smooth_scrolling);
++		// Reset layout also brings back a hidden server list.
++		view.hide_server_list = true;
+ 		for _ in 0..2 {
+ 			for label in ["Reset layout", "Reset chat"] {
+ 				let found = frame(&mut view, vec![]);
+@@ -482,6 +507,7 @@ mod tests {
+ 				}
+ 			}
+ 			assert_eq!(view.reading_preferences, ReadingPreferences::default());
++			assert!(!view.hide_server_list);
+ 			assert!(
+ 				std::mem::take(&mut view.reading_save_requested),
+ 				"Even an already-default reset overrides a pending startup load"
+diff --git a/crates/ui/src/search_navigation_tests.rs b/crates/ui/src/search_navigation_tests.rs
+index 2ef52ae2..7e812f43 100644
+--- a/crates/ui/src/search_navigation_tests.rs
++++ b/crates/ui/src/search_navigation_tests.rs
+@@ -183,6 +183,55 @@ fn click(
+ 	commands
+ }
+ 
++#[test]
++fn server_list_shortcut_works_while_typing_and_keeps_the_saved_width() {
++	let ctx = egui::Context::default();
++	let mut state = state();
++	let mut view = MessagingUi::default();
++	let toggle = key(
++		egui::Key::S,
++		egui::Modifiers {
++			shift: !cfg!(target_os = "macos"),
++			alt: cfg!(target_os = "macos"),
++			..primary()
++		},
++	);
++	// Hiding the rail widens the list by the rail's width, but the saved width stays the same.
++	for saved in [240, 190] {
++		view.reading_preferences.sidebar_width = saved;
++		for _ in 0..3 {
++			frame(&ctx, &mut view, &mut state, vec![], false, false);
++		}
++		frame(
++			&ctx,
++			&mut view,
++			&mut state,
++			vec![egui::Event::Text("Draft".into())],
++			false,
++			false,
++		);
++		for hidden in [true, false] {
++			frame(
++				&ctx,
++				&mut view,
++				&mut state,
++				vec![toggle.clone()],
++				false,
++				false,
++			);
++			assert_eq!(view.hide_server_list, hidden);
++			for _ in 0..3 {
++				frame(&ctx, &mut view, &mut state, vec![], false, false);
++			}
++			assert_eq!(
++				view.reading_preferences.sidebar_width, saved,
++				"showing or hiding the rail never rewrites the saved width"
++			);
++		}
++		assert_eq!(state.drafts.remove(&Id(10)).as_deref(), Some("Draft"));
++	}
++}
++
+ #[test]
+ fn conversation_search_shortcut_focuses_from_composer_and_preserves_results() {
+ 	let ctx = egui::Context::default();

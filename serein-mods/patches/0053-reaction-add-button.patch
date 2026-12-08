@@ -1,0 +1,100 @@
+diff --git a/crates/ui/src/reactions.rs b/crates/ui/src/reactions.rs
+index 0ae3565e..0031182e 100644
+--- a/crates/ui/src/reactions.rs
++++ b/crates/ui/src/reactions.rs
+@@ -5,6 +5,8 @@ pub enum Action {
+ 	Reload,
+ 	Toggle(ReactionEmoji),
+ 	Inspect(ReactionEmoji, bool),
++	/// Serein Mods: the "+" after the reactions opens the picker from this rect and widget.
++	Add(egui::Rect, egui::Id),
+ }
+ 
+ fn reacting_names<'a>(names: impl Iterator<Item = &'a str>, count: u32) -> String {
+@@ -96,6 +98,9 @@ pub fn show(
+ 	message: model::Id,
+ 	details: Option<&client_core::reactions::ReactionUsers>,
+ 	can_react: impl Fn(&ReactionEmoji, bool) -> bool,
++	// Serein Mods: `Some(hovered)` where a new reaction may be added; the "+" shows while the
++	// message is hovered, and its place is kept otherwise so the row never re-wraps.
++	add: Option<bool>,
+ ) -> Option<Action> {
+ 	// Unknown cached counts are not a failure while history/reactions are loading.
+ 	// Allocate no placeholder row, so reaction-free messages do not jump in height.
+@@ -255,6 +260,18 @@ pub fn show(
+ 				action = Some(Action::Toggle(reaction.emoji.clone()));
+ 			}
+ 		}
++		// Serein Mods: Discord's add-reaction button after the existing reactions.
++		match add {
++			Some(true) => {
++				if let Some((rect, trigger)) = add_button(ui, enabled, writing || refreshing) {
++					action = Some(Action::Add(rect, trigger));
++				}
++			}
++			Some(false) => {
++				ui.allocate_exact_size(egui::vec2(28.0, 26.0), egui::Sense::hover());
++			}
++			None => {}
++		}
+ 	});
+ 	action
+ }
+@@ -578,6 +595,7 @@ mod tests {
+ 							assert!(!add, "The owned reaction is removed");
+ 							toggle
+ 						},
++						None,
+ 					);
+ 				});
+ 				assert!(output.platform_output.commands.is_empty());
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 29dbbbe2..a6c9f383 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -29,6 +29,9 @@ struct RevealScroll {
+ 
+ #[derive(Default)]
+ pub struct TimelineView {
++	/// Serein Mods: the message hovered last frame, and the one hovered in this frame.
++	hovered_message: Option<Id>,
++	hovered_next: Option<Id>,
+ 	polls: crate::polls::Cards,
+ 	pub(super) poll_action: Option<(Id, client_core::polls::Action)>,
+ 	pub(super) forward_request: Option<Id>,
+@@ -3004,6 +3007,7 @@ impl TimelineView {
+ 		session: &mut crate::scroll::Session,
+ 	) {
+ 		let width = ui.available_width();
++		self.hovered_message = self.hovered_next.take();
+ 		// Escape's request is for this paint only; a loading or hidden view drops it.
+ 		let escaped = self
+ 			.present_requested
+@@ -5237,6 +5241,9 @@ impl TimelineView {
+ 										message.id,
+ 										state.reactions.users.as_ref(),
+ 										|emoji, add| state.can_react(id, Some(emoji), add),
++										state
++											.can_react(id, None, true)
++											.then_some(self.hovered_message == Some(id)),
+ 									) {
+ 										match action {
+ 											crate::reactions::Action::Reload => {
+@@ -5249,6 +5256,9 @@ impl TimelineView {
+ 												reaction_menu |= open;
+ 												self.reaction_users = Some((id, emoji, open));
+ 											}
++											crate::reactions::Action::Add(rect, trigger) => {
++												self.reaction_picker = Some((id, rect, trigger));
++											}
+ 										}
+ 									}
+ 									surface.exclude(egui::Rect::from_min_max(
+@@ -5393,6 +5403,7 @@ impl TimelineView {
+ 						&& retained_toolbar.is_none_or(|(active, _)| active == id);
+ 					if hovered {
+ 						self.name_hover = Some(id);
++						self.hovered_next = Some(id);
+ 					}
+ 					let pointer_menu = (ui.rect_contains_pointer(rect) || toolbar_hover)
+ 						&& !other_toolbar_hover

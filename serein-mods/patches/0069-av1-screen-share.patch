@@ -1,0 +1,3721 @@
+diff --git a/crates/discord-voice/examples/linux_screen.rs b/crates/discord-voice/examples/linux_screen.rs
+index d9fc67a1..eac16c6d 100644
+--- a/crates/discord-voice/examples/linux_screen.rs
++++ b/crates/discord-voice/examples/linux_screen.rs
+@@ -30,11 +30,13 @@ mod video;
+ // The shared screen module reaches the platform encoders' keyframe check through this path.
+ #[cfg(target_os = "linux")]
+ #[path = "../src/video_av1.rs"]
+-mod video_av1;
++pub(crate) mod video_av1;
+ #[cfg(target_os = "linux")]
+ #[path = "../src/video_codec.rs"]
+ mod video_codec;
+ #[cfg(target_os = "linux")]
++pub use video_codec::Codec as StreamCodec;
++#[cfg(target_os = "linux")]
+ #[path = "../src/video_encode.rs"]
+ mod video_encode;
+ #[cfg(target_os = "linux")]
+@@ -148,11 +150,26 @@ fn main() {
+ 	if std::env::args().any(|arg| arg == "--nvenc-exit") {
+ 		return nvenc_exit();
+ 	}
+-	let mode = if std::env::args().any(|arg| arg == "--legacy-vaapi") {
++	let av1_requested = std::env::args().any(|arg| arg == "--av1");
++	let mode = if av1_requested {
++		let copy_first = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
++			desktop
++				.split(':')
++				.any(|name| name.eq_ignore_ascii_case("COSMIC"))
++		});
++		if copy_first {
++			Mode::Av1VaCopy
++		} else {
++			Mode::Av1Va
++		}
++	} else if std::env::args().any(|arg| arg == "--legacy-vaapi") {
+ 		Mode::VaLegacy
+ 	} else {
+ 		Mode::Software
+ 	};
++	if av1_requested {
++		println!("Running {}.", mode.label());
++	}
+ 	let runtime = tokio::runtime::Builder::new_current_thread()
+ 		.enable_all()
+ 		.build()
+@@ -208,13 +225,41 @@ fn main() {
+ 		let deadline = Instant::now() + Duration::from_secs(5);
+ 		let mut encoded = 0;
+ 		let mut last_pts = None;
+-		let mut decoder = openh264::decoder::Decoder::new().unwrap();
++		let mut decoder = if mode == Mode::VaLegacy {
++			Some(openh264::decoder::Decoder::new().unwrap())
++		} else {
++			None
++		};
+ 		while Instant::now() < deadline && encoded < 5 {
+ 			assert!(!pipeline.failed());
+ 			if let Some(sample) = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO) {
+ 				let pts = sample.buffer().unwrap().pts().expect("frame timestamp");
+ 				assert!(last_pts.is_none_or(|last| pts > last), "frames must keep advancing");
+ 				last_pts = Some(pts);
++				if matches!(mode, Mode::Av1Va | Mode::Av1VaCopy) {
++					let buffer = sample.buffer().expect("AV1 encoded buffer");
++					let data = buffer.map_readable().expect("AV1 encoded data");
++					let info = video_av1::inspect(&data).expect("AV1 temporal unit metadata");
++					// av1parse derives coded dimensions from the AV1 sequence header.
++					let structure = sample
++						.caps()
++						.and_then(|caps| caps.structure(0))
++						.expect("AV1 parser caps must expose coded dimensions");
++					let width = structure.get::<i32>("width").expect("AV1 coded width");
++					let height = structure.get::<i32>("height").expect("AV1 coded height");
++					assert!(width > 0 && height > 0);
++					println!(
++						"{} frame {}: coded size {}x{}, keyframe={}, sequence_header={}",
++						mode.label(),
++						encoded + 1,
++						width,
++						height,
++						info.keyframe,
++						info.sequence,
++					);
++					encoded += 1;
++					continue;
++				}
+ 				if mode == Mode::VaLegacy {
+ 					let buffer = sample.buffer().unwrap();
+ 					let data = buffer.map_readable().unwrap();
+@@ -224,7 +269,12 @@ fn main() {
+ 						assert!(video_receive::is_keyframe(&data));
+ 						assert!(video_receive::has_parameter_sets(&data));
+ 					}
+-					let picture = decoder.decode(&data).unwrap().expect("decodable legacy H.264");
++					let picture = decoder
++						.as_mut()
++						.expect("Legacy H.264 decoder")
++						.decode(&data)
++						.unwrap()
++						.expect("decodable legacy H.264");
+ 					use openh264::formats::YUVSource;
+ 					assert_eq!(picture.dimensions(), (1280, 720));
+ 					encoded += 1;
+diff --git a/crates/discord-voice/examples/video_interop.rs b/crates/discord-voice/examples/video_interop.rs
+index 864e64ee..330aa240 100644
+--- a/crates/discord-voice/examples/video_interop.rs
++++ b/crates/discord-voice/examples/video_interop.rs
+@@ -7,7 +7,7 @@ mod crypto;
+ use stream_playback::{diagnostics, limiter, video_av1, video_codec, video_hevc};
+ #[path = "support/stream_feedback.rs"]
+ mod stream_feedback;
+-mod stream_playback;
++pub(crate) mod stream_playback;
+ pub use stream_playback::{PlaybackFrame, Presentation};
+ #[path = "../src/test_mls.rs"]
+ mod test_mls;
+diff --git a/crates/discord-voice/src/lib.rs b/crates/discord-voice/src/lib.rs
+index 01f6e908..f0afacc1 100644
+--- a/crates/discord-voice/src/lib.rs
++++ b/crates/discord-voice/src/lib.rs
+@@ -33,6 +33,7 @@ mod video_sps;
+ pub use crypto::Identity;
+ pub use teardown::wait_for_media_threads;
+ pub use transport::{DISCONNECTED_BY_DISCORD, run, run_stream, run_with_identity, watch_stream};
++pub use video_codec::Codec as StreamCodec;
+ pub use video_receive::{RemoteFrame, VideoSink};
+ pub mod camera_video;
+ 
+diff --git a/crates/discord-voice/src/screen.rs b/crates/discord-voice/src/screen.rs
+index 65577b81..cd231c5a 100644
+--- a/crates/discord-voice/src/screen.rs
++++ b/crates/discord-voice/src/screen.rs
+@@ -1,4 +1,4 @@
+-//! Explicitly selected, memory-only screen capture and H.264 encoding.
++//! Explicitly selected, memory-only screen capture and H.264/opt-in AV1 encoding.
+ pub use client_core::screen::{Settings, Source, SourceId};
+ #[cfg(target_os = "linux")]
+ #[path = "screen/audio_linux.rs"]
+@@ -33,7 +33,7 @@ use openh264::{
+ use std::borrow::Cow;
+ use std::sync::{
+ 	Arc, Mutex,
+-	atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
++	atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+ 	mpsc,
+ };
+ 
+@@ -51,6 +51,7 @@ pub struct RawFrame {
+ }
+ 
+ pub struct EncodedFrame {
++	pub codec: crate::StreamCodec,
+ 	pub data: Vec<u8>,
+ 	pub timestamp: u32,
+ 	pub keyframe: bool,
+@@ -58,6 +59,22 @@ pub struct EncodedFrame {
+ 	pub settings: Option<Settings>,
+ }
+ 
++#[cfg(any(test, not(target_os = "linux")))]
++fn encoded_screen_frame(
++	data: Vec<u8>,
++	codec: crate::StreamCodec,
++	timestamp: u32,
++	keyframe: bool,
++) -> EncodedFrame {
++	EncodedFrame {
++		data,
++		codec,
++		timestamp,
++		keyframe,
++		settings: None,
++	}
++}
++
+ /// Longest system-audio chunk accepted from the OS: 100 ms of 48 kHz stereo.
+ pub const MAX_AUDIO_SAMPLES: usize = 4800 * 2;
+ 
+@@ -94,6 +111,12 @@ pub struct Video {
+ 	pub frames: tokio::sync::mpsc::Receiver<EncodedFrame>,
+ 	pub ready: Arc<AtomicBool>,
+ 	pub keyframe: Arc<AtomicBool>,
++	/// Payload type of the codec currently negotiated for this outgoing stream.
++	pub codec: Arc<AtomicU8>,
++	/// Set when the active AV1 encoder fails and transport should withdraw AV1.
++	pub av1_failed: Arc<AtomicBool>,
++	/// Codec preference captured once when this share starts.
++	pub(crate) requested_codec: crate::StreamCodec,
+ 	/// Transport feedback target in bits per second, bounded by the selected quality.
+ 	pub bitrate: Arc<AtomicU32>,
+ 	/// Interleaved 48 kHz stereo system audio, present only when the share requested it.
+@@ -101,6 +124,38 @@ pub struct Video {
+ 	pub audio_epoch: Arc<AtomicU64>,
+ }
+ 
++#[cfg(target_os = "windows")]
++#[derive(Clone)]
++struct WindowsCodecState {
++	codec: Arc<AtomicU8>,
++	av1_failed: Arc<AtomicBool>,
++	requested_codec: crate::StreamCodec,
++}
++
++#[cfg(target_os = "windows")]
++impl WindowsCodecState {
++	fn negotiated_codec(&self) -> crate::StreamCodec {
++		if self.codec.load(Ordering::Acquire) == crate::StreamCodec::Av1.payload() {
++			crate::StreamCodec::Av1
++		} else {
++			crate::StreamCodec::H264
++		}
++	}
++}
++
++#[cfg(any(test, target_os = "windows"))]
++fn av1_encoder_allowed(
++	requested: crate::StreamCodec,
++	negotiated: crate::StreamCodec,
++	probe_succeeded: bool,
++	failed: bool,
++) -> bool {
++	requested == crate::StreamCodec::Av1
++		&& negotiated == crate::StreamCodec::Av1
++		&& probe_succeeded
++		&& !failed
++}
++
+ /// Whether this platform can capture system audio with the screen.
+ pub fn audio_supported() -> bool {
+ 	supported()
+@@ -114,6 +169,22 @@ pub fn supported() -> bool {
+ 	))
+ }
+ 
++/// Whether this platform can encode AV1.
++pub(crate) fn av1_encode_probe() -> bool {
++	#[cfg(target_os = "linux")]
++	{
++		crate::StreamCodec::available_av1_encode() && gstreamer::probe_av1()
++	}
++	#[cfg(target_os = "windows")]
++	{
++		crate::video_encode::windows::probe_av1_cached()
++	}
++	#[cfg(not(any(target_os = "linux", target_os = "windows")))]
++	{
++		false
++	}
++}
++
+ pub fn sources() -> Result<Vec<Source>, &'static str> {
+ 	#[cfg(target_os = "linux")]
+ 	{
+@@ -257,6 +328,8 @@ impl Worker {
+ 		if !settings.valid() || !supported() {
+ 			return Err("Screen sharing is unavailable for these settings or this platform");
+ 		}
++		let requested_codec =
++			crate::StreamCodec::requested(std::env::var("SEREIN_STREAM_CODEC").ok().as_deref());
+ 		let stop = Arc::new(AtomicBool::new(false));
+ 		let ready = Arc::new(AtomicBool::new(false));
+ 		let audio_epoch = Arc::new(AtomicU64::new(0));
+@@ -288,6 +361,20 @@ impl Worker {
+ 			(stop.clone(), ready.clone(), keyframe.clone());
+ 		#[cfg(target_os = "windows")]
+ 		let (updates, worker_updates) = mpsc::sync_channel(1);
++		let codec = Arc::new(AtomicU8::new(crate::StreamCodec::H264.payload()));
++		let av1_failed = Arc::new(AtomicBool::new(false));
++		#[cfg(target_os = "windows")]
++		let worker_codec_state = WindowsCodecState {
++			codec: codec.clone(),
++			av1_failed: av1_failed.clone(),
++			requested_codec,
++		};
++		#[cfg(target_os = "linux")]
++		let worker_codes = linux::Codes {
++			codec: codec.clone(),
++			av1_failed: av1_failed.clone(),
++			requested_codec,
++		};
+ 		let teardown = crate::teardown::Thread::start();
+ 		std::thread::Builder::new()
+ 			.name("screen-encoder".into())
+@@ -303,6 +390,7 @@ impl Worker {
+ 					worker_stop,
+ 					worker_ready,
+ 					worker_keyframe,
++					worker_codes,
+ 					worker_bitrate,
+ 					send,
+ 					audio_send,
+@@ -322,6 +410,8 @@ impl Worker {
+ 					worker_stop,
+ 					worker_ready,
+ 					worker_keyframe,
++					#[cfg(target_os = "windows")]
++					worker_codec_state,
+ 					worker_bitrate,
+ 					send,
+ 					audio_send,
+@@ -363,6 +453,9 @@ impl Worker {
+ 				frames,
+ 				ready,
+ 				keyframe,
++				codec,
++				requested_codec,
++				av1_failed,
+ 				bitrate,
+ 				audio,
+ 				audio_epoch,
+@@ -463,6 +556,7 @@ fn encode_loop(
+ 	stop: Arc<AtomicBool>,
+ 	ready: Arc<AtomicBool>,
+ 	keyframe: Arc<AtomicBool>,
++	#[cfg(target_os = "windows")] codec_state: WindowsCodecState,
+ 	bitrate: Arc<AtomicU32>,
+ 	send: tokio::sync::mpsc::Sender<EncodedFrame>,
+ 	audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+@@ -505,6 +599,8 @@ fn encode_loop(
+ 	let mut settings = settings;
+ 	#[cfg(target_os = "windows")]
+ 	let mut source_change: Option<SourceChange> = None;
++	#[cfg(target_os = "windows")]
++	let mut encoding_for = None;
+ 	let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
+ 	#[cfg(not(target_os = "windows"))]
+ 	let mut next_frame = Instant::now();
+@@ -553,6 +649,8 @@ fn encode_loop(
+ 						chosen,
+ 						encoder_bitrate(&bitrate, chosen),
+ 						Some(&prepared.first_frame),
++						&codec_state,
++						codec_state.negotiated_codec(),
+ 					);
+ 					install_live_encoder(&mut encoding, replacement, || {
+ 						// Once the old capture stops, discard any audio already queued by it.
+@@ -587,6 +685,8 @@ fn encode_loop(
+ 							chosen,
+ 							encoder_bitrate(&bitrate, chosen),
+ 							latest_frame.as_ref(),
++							&codec_state,
++							codec_state.negotiated_codec(),
+ 						);
+ 						install_live_encoder(&mut encoding, replacement, || {
+ 							settings = chosen;
+@@ -680,6 +780,10 @@ fn encode_loop(
+ 		// Local capture remains available while alone; only secure media is encoded or queued.
+ 		if !ready.load(Ordering::Acquire) {
+ 			encoding = None;
++			#[cfg(target_os = "windows")]
++			{
++				encoding_for = None;
++			}
+ 			keyframe.store(true, Ordering::Release);
+ 			continue;
+ 		}
+@@ -701,8 +805,28 @@ fn encode_loop(
+ 			continue;
+ 		}
+ 		let target = encoder_bitrate(&bitrate, settings);
++		#[cfg(target_os = "windows")]
++		let encoder_codec = codec_state.negotiated_codec();
++		#[cfg(target_os = "windows")]
++		if encoding_for != Some(encoder_codec) {
++			encoding = None;
++			encoding_for = Some(encoder_codec);
++			keyframe.store(true, Ordering::Release);
++		}
+ 		if encoding.is_none() {
+-			encoding = Some(ScreenEncoder::new(settings, target)?);
++			#[cfg(target_os = "windows")]
++			{
++				encoding = Some(ScreenEncoder::new(
++					settings,
++					target,
++					&codec_state,
++					encoder_codec,
++				)?);
++			}
++			#[cfg(target_os = "macos")]
++			{
++				encoding = Some(ScreenEncoder::new(settings, target)?);
++			}
+ 		}
+ 		if encoding
+ 			.as_mut()
+@@ -729,7 +853,7 @@ fn encode_loop(
+ 			});
+ 		}
+ 		let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
+-		let (data, is_keyframe) = encoding.as_mut().expect("secure screen encoder").encode(
++		let (data, is_keyframe, codec) = encoding.as_mut().expect("secure screen encoder").encode(
+ 			latest_frame.as_ref().expect("latest screen frame"),
+ 			force_keyframe,
+ 		)?;
+@@ -742,12 +866,18 @@ fn encode_loop(
+ 		if !ready.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+ 			continue;
+ 		}
+-		let frame = EncodedFrame {
++		let frame = encoded_screen_frame(
+ 			data,
++			codec,
+ 			// A slow encode delays delivery without changing the picture's media timestamp.
+-			timestamp: (now.duration_since(origin).as_micros() * 90 / 1000) as u32,
+-			keyframe: is_keyframe,
+-			settings: cfg!(target_os = "windows").then_some(settings),
++			(now.duration_since(origin).as_micros() * 90 / 1000) as u32,
++			is_keyframe,
++		);
++		// Serein Mods: live quality changes ride on each picture (patch 0004).
++		#[cfg(target_os = "windows")]
++		let frame = EncodedFrame {
++			settings: Some(settings),
++			..frame
+ 		};
+ 		if send.try_send(frame).is_err() {
+ 			keyframe.store(true, Ordering::Release);
+@@ -780,9 +910,8 @@ fn retain_screen_frame(
+ 	Ok(ready && latest.is_some() && (fresh || keyframe))
+ }
+ 
+-/// Screen encoder preferring the platform hardware H.264 encoder (Media Foundation on
+-/// Windows, VideoToolbox on macOS) and falling back to openh264 when it is unavailable or
+-/// fails mid-stream.
++/// Screen encoder preferring hardware Media Foundation H.264/AV1 on Windows and VideoToolbox
++/// H.264 on macOS, with OpenH264 as the H.264 fallback.
+ #[cfg(not(target_os = "linux"))]
+ struct ScreenEncoder {
+ 	diagnostics: crate::diagnostics::EncoderRegistration,
+@@ -791,6 +920,11 @@ struct ScreenEncoder {
+ 	/// Reused I420 picture for openh264.
+ 	i420: Vec<u8>,
+ 	hardware: Option<crate::video_encode::hardware::Encoder>,
++	output_codec: crate::StreamCodec,
++	#[cfg(target_os = "windows")]
++	codec_state: WindowsCodecState,
++	#[cfg(target_os = "windows")]
++	negotiated_codec: crate::StreamCodec,
+ 	settings: Settings,
+ 	bitrate: u32,
+ }
+@@ -802,8 +936,10 @@ impl ScreenEncoder {
+ 		settings: Settings,
+ 		bitrate: u32,
+ 		frame: Option<&RawFrame>,
++		codec_state: &WindowsCodecState,
++		negotiated_codec: crate::StreamCodec,
+ 	) -> Result<Self, &'static str> {
+-		let mut encoder = Self::new(settings, bitrate)?;
++		let mut encoder = Self::new(settings, bitrate, codec_state, negotiated_codec)?;
+ 		if let Some(frame) = frame {
+ 			// OpenH264 initializes at the first picture size. Try it before retiring the
+ 			// current encoder, then request a fresh keyframe for the transport.
+@@ -812,7 +948,12 @@ impl ScreenEncoder {
+ 		Ok(encoder)
+ 	}
+ 
+-	fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
++	fn new(
++		settings: Settings,
++		bitrate: u32,
++		#[cfg(target_os = "windows")] codec_state: &WindowsCodecState,
++		#[cfg(target_os = "windows")] negotiated_codec: crate::StreamCodec,
++	) -> Result<Self, &'static str> {
+ 		let config = crate::video_encode::Config {
+ 			width: settings.width,
+ 			height: settings.height,
+@@ -827,8 +968,46 @@ impl ScreenEncoder {
+ 			crate::video_encode::SourceFormat::Bgra,
+ 		)
+ 		.ok();
++		#[cfg(target_os = "macos")]
++		let output_codec = crate::StreamCodec::H264;
+ 		#[cfg(target_os = "windows")]
+-		let hardware = crate::video_encode::hardware::Encoder::new(config).ok();
++		let (hardware, output_codec) = {
++			let failed = codec_state.av1_failed.load(Ordering::Acquire);
++			let probe_succeeded = if codec_state.requested_codec == crate::StreamCodec::Av1
++				&& negotiated_codec == crate::StreamCodec::Av1
++				&& !failed
++			{
++				crate::video_encode::windows::probe_av1_cached()
++			} else {
++				false
++			};
++			let use_av1 = av1_encoder_allowed(
++				codec_state.requested_codec,
++				negotiated_codec,
++				probe_succeeded,
++				failed,
++			);
++			if negotiated_codec == crate::StreamCodec::Av1 && !use_av1 {
++				codec_state.av1_failed.store(true, Ordering::Release);
++			}
++			if use_av1 {
++				match crate::video_encode::hardware::Encoder::new_av1(config) {
++					Ok(encoder) => (Some(encoder), crate::StreamCodec::Av1),
++					Err(_) => {
++						codec_state.av1_failed.store(true, Ordering::Release);
++						(
++							crate::video_encode::hardware::Encoder::new(config).ok(),
++							crate::StreamCodec::H264,
++						)
++					}
++				}
++			} else {
++				(
++					crate::video_encode::hardware::Encoder::new(config).ok(),
++					crate::StreamCodec::H264,
++				)
++			}
++		};
+ 		let software = if hardware.is_none() {
+ 			Some(encoder(settings, bitrate)?)
+ 		} else {
+@@ -840,11 +1019,19 @@ impl ScreenEncoder {
+ 			software,
+ 			i420: Vec::new(),
+ 			hardware,
++			output_codec,
++			#[cfg(target_os = "windows")]
++			codec_state: codec_state.clone(),
++			#[cfg(target_os = "windows")]
++			negotiated_codec,
+ 			settings,
+ 			bitrate,
+ 		})
+ 	}
++}
+ 
++#[cfg(not(target_os = "linux"))]
++impl ScreenEncoder {
+ 	fn set_bitrate(&mut self, bitrate: u32) -> Result<bool, &'static str> {
+ 		if self.bitrate == bitrate {
+ 			return Ok(false);
+@@ -869,7 +1056,13 @@ impl ScreenEncoder {
+ 			// Reopen native encoders that refuse a live rate change at the target rate.
+ 			// Release scarce hardware sessions before requesting their replacement.
+ 			self.hardware = None;
+-			*self = Self::new(self.settings, bitrate)?;
++			let settings = self.settings;
++			#[cfg(target_os = "windows")]
++			let replacement =
++				Self::new(settings, bitrate, &self.codec_state, self.negotiated_codec)?;
++			#[cfg(target_os = "macos")]
++			let replacement = Self::new(settings, bitrate)?;
++			*self = replacement;
+ 		}
+ 		Ok(true)
+ 	}
+@@ -878,33 +1071,72 @@ impl ScreenEncoder {
+ 		&mut self,
+ 		frame: &RawFrame,
+ 		force_keyframe: bool,
+-	) -> Result<(Vec<u8>, bool), &'static str> {
++	) -> Result<(Vec<u8>, bool, crate::StreamCodec), &'static str> {
+ 		let (width, height) = (self.settings.width as usize, self.settings.height as usize);
+ 		let mut software_force = force_keyframe;
++		#[cfg(target_os = "macos")]
+ 		if let Some(hardware) = self.hardware.as_mut() {
+-			#[cfg(target_os = "macos")]
+-			let encoded = hardware.encode(&frame.data, (width, height), force_keyframe);
+-			#[cfg(target_os = "windows")]
+-			let encoded = hardware.encode_with(width * height * 3 / 2, force_keyframe, |picture| {
+-				convert::bgra_to_yuv420(
+-					&self.color_workers,
+-					frame,
+-					width,
+-					height,
+-					convert::Chroma::Interleaved,
+-					picture,
+-				)
+-			});
+-			if let Ok(encoded) = encoded {
+-				return Ok(encoded);
++			if let Ok((data, keyframe)) =
++				hardware.encode(&frame.data, (width, height), force_keyframe)
++			{
++				return Ok((data, keyframe, self.output_codec));
+ 			}
+-			// The viewer must restart from a keyframe once the software encoder takes over.
+ 			self.hardware = None;
+ 			self.diagnostics.set(None);
+ 			self.software = Some(encoder(self.settings, self.bitrate)?);
+ 			self.diagnostics.set(Some(false));
+ 			software_force = true;
+ 		}
++		#[cfg(target_os = "windows")]
++		if self.hardware.is_some() {
++			let color_workers = &self.color_workers;
++			let encode_hardware = |hardware: &mut crate::video_encode::hardware::Encoder,
++			                       force_keyframe| {
++				hardware.encode_with(width * height * 3 / 2, force_keyframe, |picture| {
++					convert::bgra_to_yuv420(
++						color_workers,
++						frame,
++						width,
++						height,
++						convert::Chroma::Interleaved,
++						picture,
++					)
++				})
++			};
++			let encoded = encode_hardware(
++				self.hardware.as_mut().expect("hardware encoder"),
++				force_keyframe,
++			);
++			if let Ok((data, keyframe)) = encoded {
++				return Ok((data, keyframe, self.output_codec));
++			}
++			self.hardware = None;
++			self.diagnostics.set(None);
++			if self.output_codec == crate::StreamCodec::Av1 {
++				self.codec_state.av1_failed.store(true, Ordering::Release);
++				self.output_codec = crate::StreamCodec::H264;
++				let config = crate::video_encode::Config {
++					width: self.settings.width,
++					height: self.settings.height,
++					fps: self.settings.fps,
++					bit_rate: self.bitrate,
++					max_bytes: MAX_ENCODED_BYTES,
++					profile: crate::video_encode::Profile::Main,
++				};
++				self.hardware = crate::video_encode::hardware::Encoder::new(config).ok();
++				if let Some(hardware) = self.hardware.as_mut()
++					&& let Ok((data, keyframe)) = encode_hardware(hardware, true)
++				{
++					self.diagnostics.set(Some(true));
++					return Ok((data, keyframe, crate::StreamCodec::H264));
++				}
++				self.hardware = None;
++			}
++			// The viewer must restart from a keyframe once OpenH264 takes over.
++			self.software = Some(encoder(self.settings, self.bitrate)?);
++			self.diagnostics.set(Some(false));
++			software_force = true;
++		}
+ 		self.i420.resize(width * height * 3 / 2, 0);
+ 		convert::bgra_to_yuv420(
+ 			&self.color_workers,
+@@ -916,7 +1148,7 @@ impl ScreenEncoder {
+ 		)?;
+ 		let (y, chroma) = self.i420.split_at(width * height);
+ 		let (u, v) = chroma.split_at(width * height / 4);
+-		encode_yuv(
++		let (data, keyframe) = encode_yuv(
+ 			self.software.as_mut().expect("software screen encoder"),
+ 			&openh264::formats::YUVSlices::new(
+ 				(y, u, v),
+@@ -924,7 +1156,8 @@ impl ScreenEncoder {
+ 				(width, width / 2, width / 2),
+ 			),
+ 			software_force,
+-		)
++		)?;
++		Ok((data, keyframe, self.output_codec))
+ 	}
+ }
+ 
+@@ -1269,4 +1502,27 @@ mod tests {
+ 		assert_eq!(nv12, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10, 12]);
+ 		assert!(i420_to_nv12(&[0; 4], &[0; 2], &[0; 2], &mut [0; 8]).is_err());
+ 	}
++	#[test]
++	fn av1_screen_encoder_requires_request_probe_and_no_prior_failure() {
++		use crate::StreamCodec::{Av1, H264};
++
++		assert!(av1_encoder_allowed(Av1, Av1, true, false));
++		assert!(!av1_encoder_allowed(H264, Av1, true, false));
++		assert!(!av1_encoder_allowed(Av1, H264, true, false));
++		assert!(!av1_encoder_allowed(Av1, Av1, false, false));
++		assert!(!av1_encoder_allowed(Av1, Av1, true, true));
++	}
++
++	#[test]
++	fn screen_frames_keep_the_codec_of_the_encoder_output() {
++		let av1 = encoded_screen_frame(vec![1], crate::StreamCodec::Av1, 90, true);
++		assert_eq!(av1.codec, crate::StreamCodec::Av1);
++		assert_eq!(av1.data.as_slice(), &[1]);
++		assert!(av1.keyframe);
++
++		let fallback = encoded_screen_frame(vec![2], crate::StreamCodec::H264, 180, true);
++		assert_eq!(fallback.codec, crate::StreamCodec::H264);
++		assert_eq!(fallback.data.as_slice(), &[2]);
++		assert!(fallback.keyframe);
++	}
+ }
+diff --git a/crates/discord-voice/src/screen/gstreamer.rs b/crates/discord-voice/src/screen/gstreamer.rs
+index 02400391..31da5a9c 100644
+--- a/crates/discord-voice/src/screen/gstreamer.rs
++++ b/crates/discord-voice/src/screen/gstreamer.rs
+@@ -5,9 +5,10 @@ use gst::prelude::*;
+ use gstreamer_app as app;
+ use gstreamer_video::{self as video, VideoFrameExt};
+ use std::sync::{
+-	Arc,
++	Arc, Condvar, LazyLock, Mutex,
+ 	atomic::{AtomicBool, AtomicU64, Ordering},
+ };
++use std::time::{Duration, Instant};
+ 
+ const INVALID: &str = "Screen capture returned an unsupported frame";
+ const UNAVAILABLE: &str = "Screen capture or encoder is unavailable";
+@@ -31,52 +32,82 @@ pub(super) enum Mode {
+ 	Nvidia,
+ 	NvidiaCopy,
+ 	Software,
++	Av1Va,
++	Av1VaCopy,
+ }
+ impl Mode {
+-	pub(super) const ALL: [Self; 6] = [
++	#[cfg(test)]
++	pub(super) const ALL: [Self; 8] = [
+ 		Self::Va,
+ 		Self::VaCopy,
+ 		Self::VaLegacy,
+ 		Self::Nvidia,
+ 		Self::NvidiaCopy,
+ 		Self::Software,
++		Self::Av1Va,
++		Self::Av1VaCopy,
+ 	];
+-	/// Attempt order for the installed GPU. When `copy_first` is set (COSMIC, whose portal
+-	/// stops a stream that fails to negotiate), the vendor's copy-based mode goes first:
+-	/// importing the portal's DMA-BUF straight into vapostproc or EGL fails on portals that
+-	/// only offer tiled/compressed formats, while a CPU copy into the same encoder works.
+-	pub(super) fn order(gpu: Gpu, copy_first: bool) -> [Self; 6] {
+-		if !copy_first {
+-			return Self::ALL;
+-		}
+-		match gpu {
+-			// The compositor usually renders on the integrated GPU, so VA-API goes first even
+-			// when a discrete NVIDIA card is present.
+-			Gpu::Va => [
+-				Self::VaCopy,
++	/// Attempt order for the installed GPU. A codec change starts its modes from the
++	/// beginning; COSMIC starts with copy-based modes because its portal offers DMA-BUF only.
++	pub(super) fn order(
++		gpu: Gpu,
++		copy_first: bool,
++		av1_wanted: bool,
++		av1_failed: bool,
++	) -> [Self; 8] {
++		let h264 = if !copy_first {
++			[
+ 				Self::Va,
+-				Self::VaLegacy,
+-				Self::Nvidia,
+-				Self::NvidiaCopy,
+-				Self::Software,
+-			],
+-			Gpu::Nvidia => [
+-				Self::NvidiaCopy,
+-				Self::Nvidia,
+ 				Self::VaCopy,
+-				Self::Va,
+ 				Self::VaLegacy,
+-				Self::Software,
+-			],
+-			Gpu::Other => [
+-				Self::VaCopy,
+-				Self::NvidiaCopy,
+-				Self::Va,
+ 				Self::Nvidia,
+-				Self::VaLegacy,
++				Self::NvidiaCopy,
+ 				Self::Software,
+-			],
++			]
++		} else {
++			match gpu {
++				// The compositor usually renders on the integrated GPU, so VA-API goes first
++				// even when a discrete NVIDIA card is present.
++				Gpu::Va => [
++					Self::VaCopy,
++					Self::Va,
++					Self::VaLegacy,
++					Self::Nvidia,
++					Self::NvidiaCopy,
++					Self::Software,
++				],
++				Gpu::Nvidia => [
++					Self::NvidiaCopy,
++					Self::Nvidia,
++					Self::VaCopy,
++					Self::Va,
++					Self::VaLegacy,
++					Self::Software,
++				],
++				Gpu::Other => [
++					Self::VaCopy,
++					Self::NvidiaCopy,
++					Self::Va,
++					Self::Nvidia,
++					Self::VaLegacy,
++					Self::Software,
++				],
++			}
++		};
++		let av1 = if copy_first {
++			[Self::Av1VaCopy, Self::Av1Va]
++		} else {
++			[Self::Av1Va, Self::Av1VaCopy]
++		};
++		let mut ordered = [Self::Va; 8];
++		if av1_wanted && !av1_failed {
++			ordered[..2].copy_from_slice(&av1);
++			ordered[2..].copy_from_slice(&h264);
++		} else {
++			ordered[..6].copy_from_slice(&h264);
++			ordered[6..].copy_from_slice(&av1);
+ 		}
++		ordered
+ 	}
+ 	pub(super) fn label(self) -> &'static str {
+ 		match self {
+@@ -86,6 +117,14 @@ impl Mode {
+ 			Self::Nvidia => "H.264 · NVENC hardware encoding",
+ 			Self::NvidiaCopy => "H.264 · NVENC hardware encoding · CPU scaling",
+ 			Self::Software => "H.264 · software encoding (higher CPU use)",
++			Self::Av1Va => "AV1 · VA-API hardware encoding",
++			Self::Av1VaCopy => "AV1 · VA-API hardware encoding · CPU scaling",
++		}
++	}
++	pub(super) fn codec(self) -> crate::StreamCodec {
++		match self {
++			Self::Av1Va | Self::Av1VaCopy => crate::StreamCodec::Av1,
++			_ => crate::StreamCodec::H264,
+ 		}
+ 	}
+ 	pub(super) fn shares_gl_frames(self) -> bool {
+@@ -95,15 +134,14 @@ impl Mode {
+ 	/// videoconvertscale only after GStreamer 1.29.2, and the GL mixer never does.
+ 	pub(super) fn applies_crop(self) -> bool {
+ 		match self {
+-			Self::Va => true,
++			Self::Va | Self::Av1Va => true,
+ 			Self::Nvidia => false,
+-			Self::VaCopy | Self::VaLegacy | Self::NvidiaCopy | Self::Software => {
++			Self::VaCopy | Self::VaLegacy | Self::NvidiaCopy | Self::Software | Self::Av1VaCopy => {
+ 				gst::version() >= (1, 29, 3, 0)
+ 			}
+ 		}
+ 	}
+ }
+-
+ pub(super) struct Capture {
+ 	pipeline: gst::Pipeline,
+ 	pub frames: app::AppSink,
+@@ -144,7 +182,7 @@ impl Capture {
+ 		);
+ 		let preview_size = format!("width={},height={}", settings.width, settings.height);
+ 		let (scale, preview_scale) = match mode {
+-			Mode::Va => (
++			Mode::Va | Mode::Av1Va => (
+ 				format!(
+ 					"vapostproc add-borders=true ! video/x-raw(memory:VAMemory),format=NV12,{size}"
+ 				),
+@@ -162,7 +200,7 @@ impl Capture {
+ 			),
+ 			// ponytail: CPU scaling avoids mixing VAMemory and legacy VASurface buffers;
+ 			// add legacy GPU postprocessing only if measured scaling cost warrants it.
+-			Mode::VaCopy | Mode::VaLegacy => (
++			Mode::VaCopy | Mode::VaLegacy | Mode::Av1VaCopy => (
+ 				format!("videoconvertscale add-borders=true ! video/x-raw,format=NV12,{size}"),
+ 				format!(
+ 					"videoconvertscale add-borders=true ! video/x-raw,format=BGRA,{preview_size}"
+@@ -186,6 +224,11 @@ impl Capture {
+ 				bitrate / 1000,
+ 				settings.fps * 2
+ 			),
++			Mode::Av1Va | Mode::Av1VaCopy => format!(
++				"vaav1enc name=encoder rate-control=cbr bitrate={} key-int-max={} hierarchical-level=1",
++				bitrate / 1000,
++				settings.fps * 2
++			),
+ 			Mode::Nvidia | Mode::NvidiaCopy => format!(
+ 				"nvh264enc name=encoder rc-mode=cbr bitrate={} gop-size={} bframes=0 rc-lookahead=0 zerolatency=true",
+ 				bitrate / 1000,
+@@ -193,12 +236,14 @@ impl Capture {
+ 			),
+ 			Mode::Software => String::new(),
+ 		};
+-		let encode = if mode == Mode::Software {
+-			String::new()
+-		} else {
+-			format!(
++		let encode = match mode {
++			Mode::Software => String::new(),
++			Mode::Av1Va | Mode::Av1VaCopy => format!(
++				"{encoder} ! av1parse ! video/x-av1,stream-format=obu-stream,alignment=tu,parsed=true !"
++			),
++			_ => format!(
+ 				"{encoder} ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline !"
+-			)
++			),
+ 		};
+ 		// Raw queues discard stale pictures. The encoded sink blocks upstream instead of
+ 		// discarding reference pictures; pressure then reaches the raw queue.
+@@ -357,6 +402,193 @@ impl Capture {
+ 		(width > 0 && height > 0).then_some((width, height))
+ 	}
+ }
++struct ProbePipeline(gst::Pipeline);
++impl Drop for ProbePipeline {
++	fn drop(&mut self) {
++		let _ = self.0.set_state(gst::State::Null);
++	}
++}
++
++#[derive(Default)]
++struct ProbeState {
++	started: bool,
++	result: Option<bool>,
++}
++
++struct ProbeCoordinator {
++	state: Mutex<ProbeState>,
++	completed: Condvar,
++}
++
++static AV1_PROBE: LazyLock<ProbeCoordinator> = LazyLock::new(|| ProbeCoordinator {
++	state: Mutex::new(ProbeState::default()),
++	completed: Condvar::new(),
++});
++
++/// Test whether the installed VA-API AV1 encoder produces a sequence header without
++/// waiting on a live source or an unbounded state transition.
++pub(super) fn probe_av1() -> bool {
++	std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe_av1_inner)).unwrap_or(false)
++}
++
++fn probe_av1_inner() -> bool {
++	let deadline = Instant::now() + Duration::from_secs(2);
++	let coordinator = &*AV1_PROBE;
++	let mut state = coordinator
++		.state
++		.lock()
++		.unwrap_or_else(|poisoned| poisoned.into_inner());
++	if let Some(result) = state.result {
++		return result;
++	}
++	if !state.started {
++		if Instant::now() >= deadline {
++			// Cache the failure like the waiting loop does: a later caller must not start the
++			// probe after this one already reported AV1 unavailable.
++			state.result = Some(false);
++			coordinator.completed.notify_all();
++			return false;
++		}
++		state.started = true;
++		let worker_coordinator = coordinator;
++		let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++			std::thread::Builder::new()
++				.name("av1-probe".to_owned())
++				.spawn(move || {
++					let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++						probe_av1_worker(deadline)
++					}))
++					.unwrap_or(false);
++					let mut state = worker_coordinator
++						.state
++						.lock()
++						.unwrap_or_else(|poisoned| poisoned.into_inner());
++					if state.result.is_none() {
++						state.result = Some(result && Instant::now() < deadline);
++						worker_coordinator.completed.notify_all();
++					}
++				})
++		}));
++		match spawned {
++			Ok(Ok(_)) => {}
++			Ok(Err(_)) | Err(_) => {
++				state.result = Some(false);
++				coordinator.completed.notify_all();
++			}
++		}
++	}
++	loop {
++		if let Some(result) = state.result {
++			return result;
++		}
++		let remaining = deadline.saturating_duration_since(Instant::now());
++		let timed_out = if remaining.is_zero() {
++			true
++		} else {
++			let (next_state, timeout) = coordinator
++				.completed
++				.wait_timeout(state, remaining)
++				.unwrap_or_else(|poisoned| poisoned.into_inner());
++			state = next_state;
++			timeout.timed_out() && state.result.is_none()
++		};
++		if timed_out {
++			// One cached failure for every caller: later shares must not wait again,
++			// and a late success must not replace it.
++			state.result = Some(false);
++			coordinator.completed.notify_all();
++			return false;
++		}
++	}
++}
++
++fn probe_av1_worker(deadline: Instant) -> bool {
++	if Instant::now() >= deadline || gst::init().is_err() {
++		return false;
++	}
++	let description = "videotestsrc num-buffers=3 ! \
++		video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 ! \
++		vaav1enc rate-control=cbr bitrate=2000 key-int-max=2 hierarchical-level=1 ! av1parse ! \
++		video/x-av1,stream-format=obu-stream,alignment=tu ! \
++		appsink name=av1-probe max-buffers=2 sync=false";
++	let Ok(bin) = gst::parse::bin_from_description(description, true) else {
++		return false;
++	};
++	let Some(sink) = bin
++		.by_name("av1-probe")
++		.and_then(|element| element.downcast::<app::AppSink>().ok())
++	else {
++		return false;
++	};
++	let pipeline = gst::Pipeline::new();
++	if pipeline.add(&bin).is_err() {
++		return false;
++	}
++	let pipeline = ProbePipeline(pipeline);
++	if pipeline.0.set_state(gst::State::Playing).is_err() {
++		return false;
++	}
++	let mut accepted = false;
++	for _ in 0..3 {
++		let remaining = deadline.saturating_duration_since(Instant::now());
++		if remaining.is_zero() {
++			break;
++		}
++		let timeout = gst::ClockTime::from_nseconds(remaining.as_nanos() as u64);
++		let Some(sample) = sink.try_pull_sample(timeout) else {
++			break;
++		};
++		let Some(buffer) = sample.buffer() else {
++			continue;
++		};
++		let Ok(data) = buffer.map_readable() else {
++			continue;
++		};
++		if starts_with_sequence_header(&data)
++			&& crate::video_av1::inspect(&data).is_some_and(|info| info.sequence)
++		{
++			accepted = true;
++			break;
++		}
++	}
++	drop(pipeline);
++	accepted
++}
++
++fn starts_with_sequence_header(mut data: &[u8]) -> bool {
++	let Some((kind, end)) = first_obu(data) else {
++		return false;
++	};
++	if kind == 1 {
++		return true;
++	}
++	if kind != 2 {
++		return false;
++	}
++	data = &data[end..];
++	first_obu(data).is_some_and(|(kind, _)| kind == 1)
++}
++
++fn first_obu(data: &[u8]) -> Option<(u8, usize)> {
++	let &header = data.first()?;
++	let kind = (header >> 3) & 15;
++	if header & 0x81 != 0 || kind == 0 {
++		return None;
++	}
++	let header_len = 1 + usize::from(header & 4 != 0);
++	if header & 4 != 0 && data.get(1)? & 31 != 0 {
++		return None;
++	}
++	let (len, size_len) = if header & 2 != 0 {
++		crate::video_av1::leb(data.get(header_len..)?)?
++	} else {
++		(data.len().checked_sub(header_len)?, 0)
++	};
++	let end = header_len.checked_add(size_len)?.checked_add(len)?;
++	data.get(..end)?;
++	Some((kind, end))
++}
++
+ fn sink(bin: &gst::Bin, name: &str) -> Result<app::AppSink, &'static str> {
+ 	bin.by_name(name)
+ 		.and_then(|element| element.downcast().ok())
+@@ -591,14 +823,17 @@ mod tests {
+ 	/// desktops keep the zero-copy order that costs less CPU.
+ 	#[test]
+ 	fn the_first_attempt_matches_the_gpu() {
+-		assert_eq!(Mode::order(Gpu::Va, true)[0], Mode::VaCopy);
+-		assert_eq!(Mode::order(Gpu::Nvidia, true)[0], Mode::NvidiaCopy);
+-		assert_eq!(Mode::order(Gpu::Other, true)[0], Mode::VaCopy);
+-		assert_eq!(Mode::order(Gpu::Va, false)[0], Mode::Va);
++		assert_eq!(Mode::order(Gpu::Va, true, false, false)[0], Mode::VaCopy);
++		assert_eq!(
++			Mode::order(Gpu::Nvidia, true, false, false)[0],
++			Mode::NvidiaCopy
++		);
++		assert_eq!(Mode::order(Gpu::Other, true, false, false)[0], Mode::VaCopy);
++		assert_eq!(Mode::order(Gpu::Va, false, false, false)[0], Mode::Va);
+ 		for copy_first in [true, false] {
+ 			for gpu in [Gpu::Va, Gpu::Nvidia, Gpu::Other] {
+-				let order = Mode::order(gpu, copy_first);
+-				assert_eq!(order.last(), Some(&Mode::Software), "{gpu:?}");
++				let order = Mode::order(gpu, copy_first, false, false);
++				assert_eq!(order[5], Mode::Software, "{gpu:?}");
+ 				for mode in Mode::ALL {
+ 					assert!(order.contains(&mode), "{mode:?} missing for {gpu:?}");
+ 				}
+@@ -606,6 +841,18 @@ mod tests {
+ 		}
+ 	}
+ 
++	#[test]
++	fn av1_order_leads_when_wanted_and_h264_leads_after_failure() {
++		let av1 = Mode::order(Gpu::Va, false, true, false);
++		assert_eq!(&av1[..2], &[Mode::Av1Va, Mode::Av1VaCopy]);
++		assert_eq!(&av1[2..], &Mode::order(Gpu::Va, false, false, false)[..6]);
++		let av1_copy_first = Mode::order(Gpu::Va, true, true, false);
++		assert_eq!(&av1_copy_first[..2], &[Mode::Av1VaCopy, Mode::Av1Va]);
++
++		let failed = Mode::order(Gpu::Va, true, true, true);
++		assert_eq!(&failed[..6], &Mode::order(Gpu::Va, true, false, false)[..6]);
++	}
++
+ 	/// The logged Hyprland format had no pixel aspect, and pipewiresrc's fixation of the
+ 	/// downstream range produced 1/2147483647.
+ 	#[test]
+diff --git a/crates/discord-voice/src/screen/linux.rs b/crates/discord-voice/src/screen/linux.rs
+index c35179e0..8e6a221b 100644
+--- a/crates/discord-voice/src/screen/linux.rs
++++ b/crates/discord-voice/src/screen/linux.rs
+@@ -106,7 +106,7 @@ use std::{
+ 	os::fd::AsRawFd,
+ 	sync::{
+ 		Arc, Mutex,
+-		atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
++		atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+ 	},
+ 	time::{Duration, Instant},
+ };
+@@ -272,12 +272,57 @@ pub(super) fn x11_source(
+ 	Ok(source)
+ }
+ 
++pub(super) struct Codes {
++	pub(super) codec: Arc<AtomicU8>,
++	pub(super) av1_failed: Arc<AtomicBool>,
++	pub(super) requested_codec: crate::StreamCodec,
++}
++fn negotiated_codec(codes: &Codes) -> crate::StreamCodec {
++	if codes.codec.load(Ordering::Acquire) == crate::StreamCodec::Av1.payload() {
++		crate::StreamCodec::Av1
++	} else {
++		crate::StreamCodec::H264
++	}
++}
++
++fn disable_av1(
++	codes: &Codes,
++	disabled: &mut bool,
++	gpu: Gpu,
++	copy_first: bool,
++	modes: &mut [Mode; 8],
++	mode_index: &mut usize,
++) {
++	*disabled = true;
++	codes.av1_failed.store(true, Ordering::Release);
++	*modes = Mode::order(gpu, copy_first, false, true);
++	*mode_index = 0;
++}
++fn disable_av1_after_last_mode(
++	mode: Mode,
++	codes: &Codes,
++	disabled: &mut bool,
++	gpu: Gpu,
++	copy_first: bool,
++	modes: &mut [Mode; 8],
++	mode_index: &mut usize,
++) {
++	if mode.codec() == crate::StreamCodec::Av1
++		&& !modes
++			.get(*mode_index)
++			.is_some_and(|next| next.codec() == crate::StreamCodec::Av1)
++	{
++		disable_av1(codes, disabled, gpu, copy_first, modes, mode_index);
++	}
++}
++
+ #[allow(clippy::too_many_arguments)] // The existing worker's bounded media outputs.
+ pub(super) fn run(
+ 	settings: Settings,
+ 	stop: Arc<AtomicBool>,
+ 	ready: Arc<AtomicBool>,
+ 	keyframe: Arc<AtomicBool>,
++	codes: Codes,
+ 	bitrate: Arc<AtomicU32>,
+ 	send: tokio::sync::mpsc::Sender<EncodedFrame>,
+ 	audio_send: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+@@ -304,6 +349,13 @@ pub(super) fn run(
+ 		return Err("That monitor moved or was disconnected. Pick it again.");
+ 	}
+ 	gst::init().map_err(|_| "GStreamer is unavailable")?;
++	let av1_available =
++		codes.requested_codec == crate::StreamCodec::Av1 && crate::screen::av1_encode_probe();
++	let mut av1_disabled = codes.av1_failed.load(Ordering::Acquire);
++	if codes.requested_codec == crate::StreamCodec::Av1 && !av1_available {
++		av1_disabled = true;
++		codes.av1_failed.store(true, Ordering::Release);
++	}
+ 	// This runtime belongs to the existing media worker, never the render thread.
+ 	let runtime = tokio::runtime::Builder::new_current_thread()
+ 		.enable_all()
+@@ -342,11 +394,45 @@ pub(super) fn run(
+ 					audio_linux::Worker::start(send, stop.clone(), ready.clone(), audio_epoch)
+ 				})
+ 				.transpose()?;
++			let gpu = gpu();
++			let copy_first = cosmic_session();
++			let mut ordered_codec = negotiated_codec(&codes);
+ 			let mut mode_index = 0;
+-			let modes = Mode::order(gpu(), cosmic_session());
++			let mut modes = Mode::order(
++				gpu,
++				copy_first,
++				ordered_codec == crate::StreamCodec::Av1 && av1_available && !av1_disabled,
++				av1_disabled,
++			);
+ 			let mut noted_capture = false;
+-			while let Some(&mode) = modes.get(mode_index) {
++			while mode_index < modes.len() {
++				if codes.av1_failed.load(Ordering::Acquire) && !av1_disabled {
++					av1_disabled = true;
++					modes = Mode::order(gpu, copy_first, false, true);
++					mode_index = 0;
++				}
++				let requested_codec = negotiated_codec(&codes);
++				if requested_codec != ordered_codec {
++					ordered_codec = requested_codec;
++					if ordered_codec == crate::StreamCodec::Av1 && av1_disabled {
++						codes.av1_failed.store(true, Ordering::Release);
++					}
++					modes = Mode::order(
++						gpu,
++						copy_first,
++						ordered_codec == crate::StreamCodec::Av1 && av1_available && !av1_disabled,
++						av1_disabled,
++					);
++					mode_index = 0;
++					keyframe.store(true, Ordering::Release);
++				}
++				let mode = modes[mode_index];
+ 				mode_index += 1;
++				if mode.codec() == crate::StreamCodec::Av1
++					&& (!av1_available || av1_disabled || ordered_codec != crate::StreamCodec::Av1)
++				{
++					continue;
++				}
+ 				if direct && mode.shares_gl_frames() {
+ 					continue;
+ 				}
+@@ -405,6 +491,15 @@ pub(super) fn run(
+ 					move || capacity.capacity() > 0,
+ 				) else {
+ 					note("mode_unavailable", mode.label());
++					disable_av1_after_last_mode(
++						mode,
++						&codes,
++						&mut av1_disabled,
++						gpu,
++						copy_first,
++						&mut modes,
++						&mut mode_index,
++					);
+ 					continue;
+ 				};
+ 				note("mode", mode.label());
+@@ -422,6 +517,7 @@ pub(super) fn run(
+ 				let mut first_frame = None;
+ 				let mut visible = true;
+ 				let mut first_preview = Some(Instant::now());
++				let mut cached_sequence_header = Vec::new();
+ 				let mut resized: Option<((u32, u32), Instant)> = None;
+ 				loop {
+ 					if stop.load(Ordering::Acquire) || send.is_closed() {
+@@ -430,6 +526,48 @@ pub(super) fn run(
+ 					if portal.as_mut().is_some_and(Portal::is_closed) {
+ 						return Err("The desktop stopped screen sharing");
+ 					}
++					if mode.codec() == crate::StreamCodec::Av1
++						&& codes.av1_failed.load(Ordering::Acquire)
++						&& !av1_disabled
++					{
++						disable_av1(
++							&codes,
++							&mut av1_disabled,
++							gpu,
++							copy_first,
++							&mut modes,
++							&mut mode_index,
++						);
++						break;
++					}
++					let requested_codec = negotiated_codec(&codes);
++					if requested_codec != ordered_codec {
++						ordered_codec = requested_codec;
++						if ordered_codec == crate::StreamCodec::Av1 && av1_disabled {
++							codes.av1_failed.store(true, Ordering::Release);
++						}
++						av1_disabled |= codes.av1_failed.load(Ordering::Acquire);
++						modes = Mode::order(
++							gpu,
++							copy_first,
++							ordered_codec == crate::StreamCodec::Av1
++								&& av1_available
++								&& !av1_disabled,
++							av1_disabled,
++						);
++						mode_index = if mode.codec() == requested_codec {
++							modes
++								.iter()
++								.position(|candidate| *candidate == mode)
++								.map_or(0, |index| index + 1)
++						} else {
++							0
++						};
++						keyframe.store(true, Ordering::Release);
++						if mode.codec() != requested_codec {
++							break;
++						}
++					}
+ 					// Application audio is an extra, not the share itself. If its worker stops,
+ 					// keep sending video and say so, rather than ending the screen share.
+ 					if audio
+@@ -485,6 +623,15 @@ pub(super) fn run(
+ 					}
+ 					if failed {
+ 						note("mode_failed", mode.label());
++						disable_av1_after_last_mode(
++							mode,
++							&codes,
++							&mut av1_disabled,
++							gpu,
++							copy_first,
++							&mut modes,
++							&mut mode_index,
++						);
+ 						break;
+ 					}
+ 					let target = bitrate
+@@ -536,6 +683,15 @@ pub(super) fn run(
+ 					if first_preview
+ 						.is_some_and(|start: Instant| start.elapsed() > Duration::from_secs(15))
+ 					{
++						disable_av1_after_last_mode(
++							mode,
++							&codes,
++							&mut av1_disabled,
++							gpu,
++							copy_first,
++							&mut modes,
++							&mut mode_index,
++						);
+ 						break;
+ 					}
+ 					if !ready.load(Ordering::Acquire) {
+@@ -598,6 +754,115 @@ pub(super) fn run(
+ 								)?;
+ 								metrics.finish(crate::diagnostics::Stage::Encode, start);
+ 								encoded
++							} else if mode.codec() == crate::StreamCodec::Av1 {
++								let Some(buffer) = sample.buffer() else {
++									disable_av1(
++										&codes,
++										&mut av1_disabled,
++										gpu,
++										copy_first,
++										&mut modes,
++										&mut mode_index,
++									);
++									break;
++								};
++								if buffer.size() > MAX_ENCODED_BYTES {
++									disable_av1(
++										&codes,
++										&mut av1_disabled,
++										gpu,
++										copy_first,
++										&mut modes,
++										&mut mode_index,
++									);
++									break;
++								}
++								let Ok(map) = buffer.map_readable() else {
++									disable_av1(
++										&codes,
++										&mut av1_disabled,
++										gpu,
++										copy_first,
++										&mut modes,
++										&mut mode_index,
++									);
++									break;
++								};
++								let Some(info) = crate::video_av1::inspect(&map) else {
++									disable_av1(
++										&codes,
++										&mut av1_disabled,
++										gpu,
++										copy_first,
++										&mut modes,
++										&mut mode_index,
++									);
++									break;
++								};
++								let Some((has_sequence, leading_sequence, header, obus)) =
++									av1_sequence_header(&map)
++								else {
++									disable_av1(
++										&codes,
++										&mut av1_disabled,
++										gpu,
++										copy_first,
++										&mut modes,
++										&mut mode_index,
++									);
++									break;
++								};
++								if info.sequence != has_sequence
++									|| (info.keyframe && has_sequence && !leading_sequence)
++								{
++									disable_av1(
++										&codes,
++										&mut av1_disabled,
++										gpu,
++										copy_first,
++										&mut modes,
++										&mut mode_index,
++									);
++									break;
++								}
++								if info.sequence {
++									cached_sequence_header.clear();
++									if let Some(header) = header {
++										cached_sequence_header.extend_from_slice(header);
++									}
++								}
++								let data = if info.keyframe && !info.sequence {
++									let Some(size) = map
++										.len()
++										.checked_add(cached_sequence_header.len())
++										.filter(|size| {
++											!cached_sequence_header.is_empty()
++												&& obus < 256
++												&& *size <= MAX_ENCODED_BYTES
++										})
++									else {
++										disable_av1(
++											&codes,
++											&mut av1_disabled,
++											gpu,
++											copy_first,
++											&mut modes,
++											&mut mode_index,
++										);
++										break;
++									};
++									let mut with_sequence = Vec::with_capacity(size);
++									let insert_at = av1_obu(&map)
++										.filter(|(kind, _)| *kind == 2)
++										.map_or(0, |(_, end)| end);
++									with_sequence.extend_from_slice(&map[..insert_at]);
++									with_sequence.extend_from_slice(&cached_sequence_header);
++									with_sequence.extend_from_slice(&map[insert_at..]);
++									with_sequence
++								} else {
++									map.to_vec()
++								};
++								(data, info.keyframe)
+ 							} else {
+ 								let buffer =
+ 									sample.buffer().ok_or("Screen encoder returned no buffer")?;
+@@ -622,6 +887,7 @@ pub(super) fn run(
+ 							if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
+ 								let frame = EncodedFrame {
+ 									settings: None,
++									codec: mode.codec(),
+ 									data,
+ 									keyframe: is_keyframe,
+ 									timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
+@@ -651,6 +917,15 @@ pub(super) fn run(
+ 						}
+ 						// Only startup has a frame deadline: an unchanged desktop can stop producing frames.
+ 						if waiting_keyframe && started.elapsed() > Duration::from_secs(15) {
++							disable_av1_after_last_mode(
++								mode,
++								&codes,
++								&mut av1_disabled,
++								gpu,
++								copy_first,
++								&mut modes,
++								&mut mode_index,
++							);
+ 							break;
+ 						}
+ 					}
+@@ -705,6 +980,61 @@ pub(super) fn run(
+ 	})
+ }
+ 
++const MAX_AV1_SEQUENCE_HEADER_BYTES: usize = 4 * 1024;
++
++fn av1_obu(data: &[u8]) -> Option<(u8, usize)> {
++	let &header = data.first()?;
++	let kind = (header >> 3) & 15;
++	if header & 0x81 != 0 || kind == 0 {
++		return None;
++	}
++	let header_len = 1 + usize::from(header & 4 != 0);
++	if header & 4 != 0 && data.get(1)? & 31 != 0 {
++		return None;
++	}
++	let (len, size_len) = if header & 2 != 0 {
++		crate::video_av1::leb(data.get(header_len..)?)?
++	} else {
++		(data.len().checked_sub(header_len)?, 0)
++	};
++	let end = header_len.checked_add(size_len)?.checked_add(len)?;
++	data.get(..end)?;
++	Some((kind, end))
++}
++/// Return the last complete sequence-header OBU, if it fits the cache bound, with
++/// whether a header exists, whether it leads, and the unit's OBU count. Inspect has
++/// already validated the temporal unit; this scan retains only the bounded original OBU.
++fn av1_sequence_header(mut data: &[u8]) -> Option<(bool, bool, Option<&[u8]>, usize)> {
++	let mut count = 0;
++	let mut first = true;
++	let mut first_kind = None;
++	let mut found = false;
++	let mut leading = false;
++	let mut cached = None;
++	while !data.is_empty() {
++		count += 1;
++		if count > 256 {
++			return None;
++		}
++		let (kind, end) = av1_obu(data)?;
++		if kind == 5 || (kind == 2 && !first) {
++			return None;
++		}
++		let obu = data.get(..end)?;
++		if kind == 1 {
++			found = true;
++			leading |= first || (count == 2 && first_kind == Some(2));
++			cached = (obu.len() <= MAX_AV1_SEQUENCE_HEADER_BYTES).then_some(obu);
++		}
++		if first {
++			first_kind = Some(kind);
++		}
++		data = data.get(end..)?;
++		first = false;
++	}
++	(count > 0).then_some((found, leading, cached, count))
++}
++
+ /// How long a portal stream's new size must hold before the capture is re-fitted to it.
+ const RESIZE_SETTLE: Duration = Duration::from_millis(500);
+ 
+@@ -721,6 +1051,45 @@ fn negotiated_size(source: &gst::Element) -> Option<(u32, u32)> {
+ mod tests {
+ 	use super::*;
+ 
++	#[test]
++	fn first_av1_mode_failure_preserves_the_second_mode() {
++		let codes = Codes {
++			codec: Arc::new(AtomicU8::new(crate::StreamCodec::Av1.payload())),
++			av1_failed: Arc::new(AtomicBool::new(false)),
++			requested_codec: crate::StreamCodec::Av1,
++		};
++		let mut disabled = false;
++		let mut modes = Mode::order(Gpu::Va, false, true, false);
++		let mut mode_index = 1;
++		disable_av1_after_last_mode(
++			Mode::Av1Va,
++			&codes,
++			&mut disabled,
++			Gpu::Va,
++			false,
++			&mut modes,
++			&mut mode_index,
++		);
++		assert_eq!(modes[mode_index], Mode::Av1VaCopy);
++		assert!(!disabled);
++		assert!(!codes.av1_failed.load(Ordering::Acquire));
++
++		mode_index = 2;
++		disable_av1_after_last_mode(
++			Mode::Av1VaCopy,
++			&codes,
++			&mut disabled,
++			Gpu::Va,
++			false,
++			&mut modes,
++			&mut mode_index,
++		);
++		assert!(disabled);
++		assert!(codes.av1_failed.load(Ordering::Acquire));
++		assert_eq!(mode_index, 0);
++		assert_eq!(modes[0], Mode::Va);
++	}
++
+ 	#[test]
+ 	fn mirrored_monitors_are_listed_once() {
+ 		let monitor = |name: &str, width, height| X11Monitor {
+diff --git a/crates/discord-voice/src/test_stream.rs b/crates/discord-voice/src/test_stream.rs
+index 5d881756..e41e1297 100644
+--- a/crates/discord-voice/src/test_stream.rs
++++ b/crates/discord-voice/src/test_stream.rs
+@@ -28,12 +28,51 @@ async fn message(ws: &mut TestSocket) -> Message {
+ 		return message;
+ 	}
+ }
++fn synthetic_av1_temporal_unit() -> Vec<u8> {
++	// Reduced-still-picture Main profile sequence header for 320x240.
++	let mut bits = Vec::new();
++	let mut put = |value: u32, count: usize| {
++		bits.extend((0..count).rev().map(|bit| value & (1 << bit) != 0));
++	};
++	put(0, 3);
++	put(1, 1);
++	put(1, 1);
++	put(0, 5);
++	put(15, 4);
++	put(15, 4);
++	put(319, 16);
++	put(239, 16);
++	put(0, 6);
++	put(0, 1);
++	put(0, 1);
++	put(0, 1);
++	put(0, 5);
++	put(1, 1);
++	let sequence: Vec<u8> = bits
++		.chunks(8)
++		.map(|chunk| {
++			chunk.iter().enumerate().fold(0, |value, (index, bit)| {
++				value | (u8::from(*bit) << (7 - index))
++			})
++		})
++		.collect();
++	let mut unit = Vec::with_capacity(sequence.len() + 1506);
++	unit.extend_from_slice(&[0x0a, sequence.len() as u8]);
++	unit.extend_from_slice(&sequence);
++	// This bounded synthetic frame marker exercises framing, not native AV1 picture decoding.
++	unit.extend_from_slice(&[0x32, 0xdd, 0x0b, 0x10]);
++	unit.resize(unit.len() + 1500, 0);
++	unit
++}
+ 
+ async fn connect(
+ 	listener: &TcpListener,
+ 	delivery: &crate::test_mls::Delivery,
+ 	user: u64,
+ 	drop_first_probe: bool,
++	codec: Codec,
++	sender: bool,
++	av1_decode: bool,
+ ) -> (TestSocket, UdpSocket, SocketAddr, Vec<u8>, bool) {
+ 	let (tcp, _) = listener.accept().await.unwrap();
+ 	let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+@@ -65,15 +104,38 @@ async fn connect(
+ 	assert_eq!(selected["op"], 1);
+ 	assert_eq!(selected["d"]["codecs"][0]["payload_type"], 120);
+ 	let codecs = selected["d"]["codecs"].as_array().unwrap();
+-	let h264 = codecs.iter().find(|codec| codec["name"] == "H264").unwrap();
++	let h264 = codecs.iter().find(|value| value["name"] == "H264").unwrap();
+ 	assert_eq!(h264["payload_type"], 101);
++	if sender {
++		assert_eq!(h264["encode"], true);
++		assert_eq!(h264["decode"], false);
++		if codec == Codec::Av1 {
++			let av1 = codecs.iter().find(|value| value["name"] == "AV1").unwrap();
++			assert_eq!(av1["payload_type"], 105);
++			assert_eq!(av1["rtx_payload_type"], 106);
++			assert_eq!(av1["encode"], true);
++			assert_eq!(av1["decode"], false);
++		}
++	} else {
++		assert_eq!(h264["decode"], true);
++		if av1_decode {
++			let av1 = codecs.iter().find(|value| value["name"] == "AV1").unwrap();
++			assert_eq!(av1["payload_type"], 105);
++			assert_eq!(av1["decode"], true);
++		}
++	}
++	let codec_name = match codec {
++		Codec::H264 => "H264",
++		Codec::Av1 => "AV1",
++		Codec::H265 => unreachable!(),
++	};
+ 	ws.send(Message::Binary(
+ 		[&[0, 1, 25], delivery.external.as_slice()].concat().into(),
+ 	))
+ 	.await
+ 	.unwrap();
+ 	event(&mut ws, json!({"op":11,"d":{"user_ids":["1","2"]}})).await;
+-	event(&mut ws, json!({"op":4,"d":{"mode":MODE,"secret_key":vec![7;32],"dave_protocol_version":1,"video_codec":"H264"}})).await;
++	event(&mut ws, json!({"op":4,"d":{"mode":MODE,"secret_key":vec![7;32],"dave_protocol_version":1,"video_codec":codec_name}})).await;
+ 	let mut soundshare = false;
+ 	let package = loop {
+ 		match message(&mut ws).await {
+@@ -90,6 +152,31 @@ async fn connect(
+ 	(ws, udp, client, package, soundshare)
+ }
+ 
++#[tokio::test]
++async fn local_stream_sender_and_viewer_deliver_audio_and_video() {
++	timeout(Duration::from_secs(15), exchange(false, Codec::H264, false))
++		.await
++		.expect("Synthetic Go Live exchange timed out");
++}
++
++#[tokio::test]
++async fn local_stream_sender_and_viewer_deliver_av1_video() {
++	let av1_decode = Codec::available_av1();
++	timeout(
++		Duration::from_secs(20),
++		exchange(false, Codec::Av1, av1_decode),
++	)
++	.await
++	.expect("Synthetic AV1 Go Live exchange timed out");
++}
++
++#[tokio::test]
++async fn established_streams_bound_missing_rekey_execution_and_welcome() {
++	timeout(Duration::from_secs(45), exchange(true, Codec::H264, false))
++		.await
++		.expect("Stream rekey must time out while signaling remains healthy");
++}
++
+ fn credentials(user: u64) -> VoiceConnection {
+ 	VoiceConnection {
+ 		channel: Id(3),
+@@ -103,21 +190,7 @@ fn credentials(user: u64) -> VoiceConnection {
+ 	}
+ }
+ 
+-#[tokio::test]
+-async fn local_stream_sender_and_viewer_deliver_audio_and_video() {
+-	timeout(Duration::from_secs(15), exchange(false))
+-		.await
+-		.expect("Synthetic Go Live exchange timed out");
+-}
+-
+-#[tokio::test]
+-async fn established_streams_bound_missing_rekey_execution_and_welcome() {
+-	timeout(Duration::from_secs(45), exchange(true))
+-		.await
+-		.expect("Stream rekey must time out while signaling remains healthy");
+-}
+-
+-async fn exchange(rekey_timeout: bool) {
++async fn exchange(rekey_timeout: bool, codec: Codec, av1_decode: bool) {
+ 	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+ 	let url = format!("ws://{}", listener.local_addr().unwrap());
+ 	let (frames_tx, frames) = tokio::sync::mpsc::channel(3);
+@@ -139,6 +212,9 @@ async fn exchange(rekey_timeout: bool) {
+ 		frames,
+ 		ready: ready.clone(),
+ 		keyframe: keyframe.clone(),
++		codec: Arc::new(std::sync::atomic::AtomicU8::new(codec.payload())),
++		av1_failed: Arc::new(AtomicBool::new(false)),
++		requested_codec: codec,
+ 		bitrate: Arc::new(std::sync::atomic::AtomicU32::new(1_000_000)),
+ 		audio: Some(audio),
+ 		audio_epoch: epoch.clone(),
+@@ -159,7 +235,7 @@ async fn exchange(rekey_timeout: bool) {
+ 	});
+ 	let delivery = crate::test_mls::Delivery::new();
+ 	let (mut send_ws, send_udp, send_addr, _, mut soundshare) =
+-		connect(&listener, &delivery, 1, !rekey_timeout).await;
++		connect(&listener, &delivery, 1, !rekey_timeout, codec, true, false).await;
+ 	let (playback_tx, playback_rx) = std::sync::mpsc::sync_channel(8);
+ 	let (picture_tx, picture_rx) = std::sync::mpsc::sync_channel(1);
+ 	let sink: VideoSink = Arc::new(move |frame| {
+@@ -184,8 +260,16 @@ async fn exchange(rekey_timeout: bool) {
+ 		)
+ 		.await
+ 	});
+-	let (mut view_ws, view_udp, view_addr, package, _) =
+-		connect(&listener, &delivery, 2, !rekey_timeout).await;
++	let (mut view_ws, view_udp, view_addr, package, _) = connect(
++		&listener,
++		&delivery,
++		2,
++		!rekey_timeout,
++		if av1_decode { Codec::Av1 } else { Codec::H264 },
++		false,
++		av1_decode,
++	)
++	.await;
+ 	// An external MLS Add needs only the existing group ID and epoch; both clients
+ 	// negotiate their actual commit/welcome rather than receiving precomputed media keys.
+ 	let mut group = Dave::new(1, Some(2), 3).unwrap();
+@@ -345,15 +429,23 @@ async fn exchange(rekey_timeout: bool) {
+ 		reception_reports > 0,
+ 		"viewer sent no authenticated reception reports"
+ 	);
+-	let mut encoder = openh264::encoder::Encoder::with_api_config(
+-		openh264::OpenH264API::from_source(),
+-		openh264::encoder::EncoderConfig::new(),
+-	)
+-	.unwrap();
+-	let source = openh264::formats::YUVBuffer::new(320, 240);
+-	let mut encoded = Vec::new();
+-	encoder.encode(&source).unwrap().write_vec(&mut encoded);
+-	assert!(is_keyframe(&encoded));
++	let encoded = if codec == Codec::Av1 {
++		let data = synthetic_av1_temporal_unit();
++		let info = crate::video_av1::inspect(&data).expect("Synthetic AV1 temporal unit");
++		assert!(info.keyframe && info.sequence);
++		data
++	} else {
++		let mut encoder = openh264::encoder::Encoder::with_api_config(
++			openh264::OpenH264API::from_source(),
++			openh264::encoder::EncoderConfig::new(),
++		)
++		.unwrap();
++		let source = openh264::formats::YUVBuffer::new(320, 240);
++		let mut data = Vec::new();
++		encoder.encode(&source).unwrap().write_vec(&mut data);
++		assert!(is_keyframe(&data));
++		data
++	};
+ 	let mut tick = tokio::time::interval(Duration::from_millis(20));
+ 	tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+ 	let transport = Encryption::new(&[7; 32]);
+@@ -363,6 +455,12 @@ async fn exchange(rekey_timeout: bool) {
+ 	let mut picture = None;
+ 	let mut audio_packets = 0;
+ 	let mut video_packets = 0;
++	let mut av1_packets = 0;
++	let mut av1_nonmarker_packets = 0;
++	let mut av1_frames = 0;
++	let mut last_av1_sequence = None;
++	let mut av1_fragments = crate::video_av1::Fragments::default();
++	let mut av1_reassembled = Vec::new();
+ 	let mut previous_audio: Option<(u16, u32)> = None;
+ 	let mut last_sent_video = 0;
+ 	let mut last_video = (0, 0, false);
+@@ -372,13 +470,14 @@ async fn exchange(rekey_timeout: bool) {
+ 				assert!(ready.load(Ordering::Acquire));
+ 				let samples = (0..STREAM_AUDIO_FRAME).map(|i| ((i/2) as f32 * if i%2 == 0 {0.06} else {0.1}).sin() * 0.3).collect();
+ 				let _ = audio_tx.try_send(AudioChunk { samples, epoch: epoch.load(Ordering::Acquire) });
+-				if frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp, keyframe: true, settings: Some(settings) }).is_ok() {
++				if frames_tx.try_send(EncodedFrame { codec, data: encoded.clone(), timestamp, keyframe: true, settings: Some(settings) }).is_ok() {
+ 					last_sent_video = timestamp;
+ 				}
+ 				timestamp += 1800;
+ 				while let Ok(frame) = playback_rx.try_recv() { heard |= frame.samples.iter().any(|sample| sample.abs() > 0.01); }
+ 				if let Ok(frame) = picture_rx.try_recv() { picture = Some(frame); }
+-				if heard && picture.is_some() && audio_packets >= 3 { break; }
++				let video_received = if codec == Codec::Av1 { av1_frames > 0 } else { picture.is_some() };
++				if heard && video_received && audio_packets >= 3 { break; }
+ 			}
+ 			result = send_udp.recv_from(&mut packet) => {
+ 				let (length, address) = result.unwrap();
+@@ -401,22 +500,107 @@ async fn exchange(rekey_timeout: bool) {
+ 						previous_audio = Some((rtp.sequence, rtp.timestamp));
+ 						audio_packets += 1;
+ 					}
+-					101 => {
++					101 if codec == Codec::H264 => {
+ 						assert_eq!(rtp.ssrc, 51);
+ 						last_video = (rtp.sequence, rtp.timestamp, rtp.marker);
+ 						video_packets += 1;
+ 					}
++					105 if codec == Codec::Av1 => {
++						assert_eq!(rtp.ssrc, 51);
++						last_av1_sequence = Some(rtp.sequence);
++						av1_packets += 1;
++						video_packets += 1;
++						if !rtp.marker {
++							av1_nonmarker_packets += 1;
++						}
++						av1_fragments
++							.append(&rtp.payload, rtp.marker, &mut av1_reassembled)
++							.expect("AV1 RTP fragments must reassemble");
++						if rtp.marker {
++							assert!(!av1_fragments.pending());
++							assert!(!av1_reassembled.is_empty());
++							av1_frames += 1;
++							av1_fragments.clear();
++							av1_reassembled.clear();
++						}
++					}
+ 					other => panic!("Unexpected RTP payload type: {other}"),
+ 				}
+-				view_udp.send_to(&packet[..length], view_addr).await.unwrap();
++				assert_eq!(
++					view_udp.send_to(&packet[..length], view_addr).await.unwrap(),
++					length,
++					"Fake Discord must forward each media packet to the viewer",
++				);
+ 			}
+ 			_ = message(&mut send_ws) => {},
+ 			_ = message(&mut view_ws) => {},
+ 		}
+ 	}
+ 	assert!(audio_packets > 0 && video_packets > 0);
+-	assert_eq!(picture.unwrap(), (1, 320, 240, 320 * 240 * 3 / 2));
+-	if !rekey_timeout {
++	if codec == Codec::Av1 {
++		assert!(
++			av1_packets >= 3,
++			"AV1 keyframe must span multiple payload-105 RTP packets"
++		);
++		assert!(av1_nonmarker_packets > 0 && av1_frames > 0);
++		if av1_decode {
++			// A report block proves the viewer accepted every forwarded AV1 fragment.
++			let mut report_packet = [0; MAX_PACKET + 1];
++			timeout(Duration::from_secs(3), async {
++				loop {
++					let (length, address) = view_udp.recv_from(&mut report_packet).await.unwrap();
++					assert_eq!(address, view_addr);
++					if length == 8 {
++						assert_eq!(&report_packet[..4], &[0x13, 0x37, 0xca, 0xfe]);
++						report_packet[..4].copy_from_slice(&[0x13, 0x37, 0xf0, 0x0d]);
++						view_udp
++							.send_to(&report_packet[..8], view_addr)
++							.await
++							.unwrap();
++						continue;
++					}
++					let Some(control) = transport.open_rtcp(&report_packet[..length]) else {
++						continue;
++					};
++					if control.get(1) != Some(&201) {
++						continue;
++					}
++					let blocks = usize::from(control[0] & 31);
++					if control.len() < 8 + blocks * 24 {
++						continue;
++					}
++					if let Some(at) = (0..blocks).find_map(|index| {
++						let at = 8 + index * 24;
++						(u32::from_be_bytes(control[at..at + 4].try_into().unwrap()) == 51)
++							.then_some(at)
++					}) {
++						let lost = u32::from_be_bytes(control[at + 4..at + 8].try_into().unwrap());
++						let highest =
++							u32::from_be_bytes(control[at + 8..at + 12].try_into().unwrap());
++						// `highest` is the viewer's extended 32-bit count and reports may be
++						// queued before later packets; only a report reaching the last
++						// forwarded packet (modulo 16-bit wrap) proves loss-free delivery.
++						let last = last_av1_sequence.expect("Forwarded AV1 sequence");
++						if (highest as u16).wrapping_sub(last) >= 32768 {
++							continue;
++						}
++						assert_eq!(lost, 0, "Viewer must receive every forwarded AV1 fragment");
++						break;
++					}
++				}
++			})
++			.await
++			.expect("AV1 viewer did not report receiving the AV1 video SSRC");
++		} else {
++			eprintln!(
++				"AV1 loopback delivered payload-105 packets; no GStreamer AV1 decoder is available, so native decode was skipped."
++			);
++		}
++	} else {
++		assert_eq!(picture.unwrap(), (1, 320, 240, 320 * 240 * 3 / 2));
++	}
++	// Serein Mods: the live quality change (patch 0004) is exercised on H.264.
++	if !rekey_timeout && codec == Codec::H264 {
+ 		let next_video = || async {
+ 			let mut packet = [0; MAX_PACKET + 1];
+ 			loop {
+@@ -447,6 +631,7 @@ async fn exchange(rekey_timeout: bool) {
+ 		keyframe.store(false, Ordering::Release);
+ 		frames_tx
+ 			.send(EncodedFrame {
++				codec,
+ 				data: vec![0xff],
+ 				timestamp,
+ 				keyframe: false,
+@@ -474,6 +659,7 @@ async fn exchange(rekey_timeout: bool) {
+ 		assert!(is_keyframe(&data));
+ 		frames_tx
+ 			.send(EncodedFrame {
++				codec,
+ 				data,
+ 				timestamp: timestamp + 6000,
+ 				keyframe: true,
+@@ -495,7 +681,8 @@ async fn exchange(rekey_timeout: bool) {
+ 		let (sequence, new_timestamp, _) = next_video().await;
+ 		assert_eq!(sequence, last_video.0.wrapping_add(1));
+ 		assert_eq!(new_timestamp, timestamp + 6000);
+-	} else {
++	}
++	if rekey_timeout {
+ 		// Both have cleared their initial negotiation deadline. Keep acknowledging
+ 		// heartbeats, but withhold the sender's Execute and viewer's new Welcome.
+ 		event(
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index a65c01e8..ff68af59 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -219,29 +219,176 @@ fn h264_negotiated(data: &Value) -> bool {
+ 		.is_some_and(|codec| codec.eq_ignore_ascii_case("H264"))
+ }
+ /// Unofficial Go Live codec signaling; payload assignments are chosen by this client.
+-/// HEVC/AV1 are receive-only. The sender/camera path continues to encode H.264.
+-fn stream_codecs(sending: bool, receiving: bool, hevc: bool, av1: bool) -> Vec<Value> {
+-	let hevc = hevc && receiving && !sending;
+-	let av1 = av1 && receiving && !sending;
++/// H.264 and, when available, AV1 can be sent; H.265 remains receive-only.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++struct OfferedCodecs {
++	encode: [bool; 3],
++	decode: [bool; 3],
++}
++impl OfferedCodecs {
++	fn from_codecs(codecs: &[Value]) -> Self {
++		let mut offered = Self::default();
++		for value in codecs {
++			let Some(codec) = value["name"].as_str().and_then(Codec::from_name) else {
++				continue;
++			};
++			let index = codec_index(codec);
++			offered.encode[index] = value["encode"].as_bool().unwrap_or(false);
++			offered.decode[index] = value["decode"].as_bool().unwrap_or(false);
++		}
++		offered
++	}
++
++	fn contains(self, codec: Codec, sending: bool) -> bool {
++		let index = codec_index(codec);
++		if sending {
++			self.encode[index]
++		} else {
++			self.decode[index]
++		}
++	}
++
++	fn withdraw_av1(&mut self) {
++		self.encode[codec_index(Codec::Av1)] = false;
++	}
++}
++
++const fn codec_index(codec: Codec) -> usize {
++	match codec {
++		Codec::H264 => 0,
++		Codec::H265 => 1,
++		Codec::Av1 => 2,
++	}
++}
++
++fn sending_codec(requested: Codec, av1_encode: bool) -> Codec {
++	if requested == Codec::Av1 && av1_encode {
++		Codec::Av1
++	} else {
++		Codec::H264
++	}
++}
++
++fn stream_codecs(sending: Option<Codec>, receiving: bool, hevc: bool, av1: bool) -> Vec<Value> {
++	let receiving_only = sending.is_none();
++	let receive_av1 = receiving_only && receiving && av1;
++	let receive_hevc = receiving_only && receiving && hevc;
++	let sending_av1 = sending == Some(Codec::Av1);
+ 	let mut codecs = vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120})];
+-	if av1 {
++	if sending_av1 {
++		codecs.push(json!({"name":"AV1","type":"video","priority":1000,"payload_type":105,"rtx_payload_type":106,"encode":true,"decode":false}));
++	} else if receive_av1 {
+ 		codecs.push(json!({"name":"AV1","type":"video","priority":1000,"payload_type":105,"rtx_payload_type":106,"encode":false,"decode":true}));
+ 	}
+-	if hevc && receiving && !sending {
+-		codecs.push(json!({"name":"H265","type":"video","priority":if av1 {2000}else{1000},"payload_type":103,"rtx_payload_type":104,"encode":false,"decode":true}));
++	if receive_hevc {
++		codecs.push(json!({"name":"H265","type":"video","priority":if receive_av1 {2000}else{1000},"payload_type":103,"rtx_payload_type":104,"encode":false,"decode":true}));
+ 	}
+-	codecs.push(json!({"name":"H264","type":"video","priority":if av1 {3000}else if hevc {2000}else{1000},"payload_type":101,"rtx_payload_type":102,"encode":sending,"decode":receiving}));
++	let priority = match sending {
++		Some(Codec::Av1) => 2000,
++		Some(Codec::H264 | Codec::H265) => 1000,
++		None if receive_av1 => 3000,
++		None if receive_hevc => 2000,
++		None => 1000,
++	};
++	let encode = matches!(sending, Some(Codec::H264 | Codec::Av1));
++	let decode = receiving_only && receiving;
++	codecs.push(json!({"name":"H264","type":"video","priority":priority,"payload_type":101,"rtx_payload_type":102,"encode":encode,"decode":decode}));
+ 	codecs
+ }
+-fn stream_codec(data: &Value, hevc: bool, av1: bool) -> Option<Codec> {
++
++fn stream_codec(data: &Value, offered: &OfferedCodecs, sending: bool) -> Option<Codec> {
+ 	let codec = Codec::from_name(data["video_codec"].as_str()?)?;
+-	match codec {
+-		Codec::H264 => Some(codec),
+-		Codec::H265 if hevc => Some(codec),
+-		Codec::Av1 if av1 => Some(codec),
+-		_ => None,
++	offered.contains(codec, sending).then_some(codec)
++}
++
++fn negotiated_sender_codec(current: Codec, offered: Option<Codec>) -> (Codec, bool) {
++	let next = offered.unwrap_or(current);
++	(next, next != current)
++}
++
++fn can_send_frame(frame: Codec, keyframe: bool, sending: Codec, awaiting_keyframe: bool) -> bool {
++	frame == sending && (!awaiting_keyframe || keyframe)
++}
++fn switch_send_codec(
++	video: Option<&crate::screen::Video>,
++	current: &mut Codec,
++	next: Codec,
++	awaiting_keyframe: &mut bool,
++	outgoing: &mut crate::video::Pacer,
++	history: &mut crate::video::History,
++	outgoing_keyframe: &mut bool,
++) -> bool {
++	if *current == next {
++		return false;
++	}
++	*current = next;
++	if let Some(video) = video {
++		video.codec.store(next.payload(), Ordering::Release);
++		video.keyframe.store(true, Ordering::Release);
++	}
++	*awaiting_keyframe = true;
++	outgoing.clear();
++	history.clear();
++	*outgoing_keyframe = false;
++	true
++}
++
++fn invalid_av1_input(data: &[u8]) -> bool {
++	let mut remaining = data;
++	let mut first = true;
++	let mut temporal_delimiter = false;
++	while !remaining.is_empty() {
++		let Some(&header) = remaining.first() else {
++			return true;
++		};
++		let kind = (header >> 3) & 15;
++		if kind == 5 {
++			return true;
++		}
++		if kind == 2 {
++			if temporal_delimiter || !first {
++				return true;
++			}
++			temporal_delimiter = true;
++		}
++		let header_len = 1 + usize::from(header & 4 != 0);
++		let Some(after_header) = remaining.get(header_len..) else {
++			return true;
++		};
++		if header & 2 == 0 {
++			return false;
++		}
++		let Some((length, leb_len)) = crate::video_av1::leb(after_header) else {
++			return true;
++		};
++		let Some(end) = header_len
++			.checked_add(leb_len)
++			.and_then(|end| end.checked_add(length))
++		else {
++			return true;
++		};
++		let Some(next) = remaining.get(end..) else {
++			return true;
++		};
++		remaining = next;
++		first = false;
+ 	}
++	false
+ }
++
++fn av1_withdrawal_payload(codecs: &[Value]) -> Value {
++	let mut codecs = codecs.to_vec();
++	for codec in &mut codecs {
++		if codec["name"].as_str() == Some("AV1") {
++			codec["encode"] = Value::Bool(false);
++		}
++	}
++	json!({"op":14,"d":{"codecs":codecs}})
++}
++fn av1_withdrawal_deadline_for(send_codec: Codec, now: Instant) -> Option<Instant> {
++	(send_codec == Codec::Av1).then(|| now + Duration::from_secs(5))
++}
++
+ /// Route authenticated video using our advertised receive payload assignments, not
+ /// the session's outgoing codec. Return a user only when that source changed format.
+ pub(super) fn stream_video_packet(
+@@ -1448,13 +1595,34 @@ async fn run_stream_inner(
+ 		Some((decoder, lost)) => (Some(decoder), Some(lost)),
+ 		None => (None, None),
+ 	};
+-	let [hevc, av1] = if video.is_none() && decoder.is_some() {
+-		tokio::task::spawn_blocking(|| [Codec::available_h265(), Codec::available_av1()])
+-			.await
+-			.unwrap_or([false; 2])
++	let receive_codecs = decoder.is_some();
++	let requested_codec = video
++		.as_ref()
++		.map_or(Codec::H264, |video| video.requested_codec);
++	let probe_av1_encoder = video.is_some() && requested_codec == Codec::Av1;
++	let [hevc, av1, av1_encode] = if receive_codecs || probe_av1_encoder {
++		tokio::task::spawn_blocking(move || {
++			let av1_encode = probe_av1_encoder && crate::screen::av1_encode_probe();
++			[
++				receive_codecs && Codec::available_h265(),
++				receive_codecs && Codec::available_av1(),
++				av1_encode,
++			]
++		})
++		.await
++		.unwrap_or([false; 3])
+ 	} else {
+-		[false; 2]
++		[false; 3]
+ 	};
++	#[cfg(test)]
++	// The fake-Discord loopback sets this per-video field to exercise AV1 without VA-API.
++	let av1_encode = av1_encode
++		|| video
++			.as_ref()
++			.is_some_and(|video| video.codec.load(Ordering::Acquire) == Codec::Av1.payload());
++	let sending_offer = video
++		.as_ref()
++		.map(|_| sending_codec(requested_codec, av1_encode));
+ 	let mut receivers = Receivers::default();
+ 	let mut metrics = crate::diagnostics::Metrics::new(if video.is_some() {
+ 		crate::diagnostics::Scope::StreamSend
+@@ -1567,6 +1735,10 @@ async fn run_stream_inner(
+ 	let mut announced = false;
+ 	let mut waiting_announced = false;
+ 	let mut awaiting_keyframe = true;
++	let mut send_codec = Codec::H264;
++	let mut offered_codecs: Option<Vec<Value>> = None;
++	let mut offered_snapshot: Option<OfferedCodecs> = None;
++	let mut av1_withdrawal_deadline: Option<Instant> = None;
+ 	let mut outgoing = crate::video::Pacer::new();
+ 	let mut playout = crate::video_playout::Playout::default();
+ 	let mut outgoing_keyframe = false;
+@@ -1658,6 +1830,23 @@ async fn run_stream_inner(
+ 			_=tick.tick()=>{
+ 				let now=Instant::now();
+ 				history.expire(now);
++				if av1_withdrawal_deadline.is_some_and(|at| now >= at) {
++					return Err("Discord did not switch the stream codec after AV1 failed");
++				}
++				if let Some(video) = video.as_ref()
++					&& let Some(offered) = offered_snapshot.as_mut()
++					&& offered.encode[codec_index(Codec::Av1)]
++					&& video.av1_failed.load(Ordering::Acquire)
++				{
++					let codecs = offered_codecs
++						.as_deref()
++						.ok_or("Missing stream codec offer")?;
++					json_send(&mut ws, av1_withdrawal_payload(codecs)).await?;
++					video.av1_failed.store(false, Ordering::Release);
++					offered.withdraw_av1();
++					av1_withdrawal_deadline =
++						av1_withdrawal_deadline_for(send_codec, Instant::now());
++				}
+ 				if deadline.is_some_and(|at| now>=at) {return Err(negotiation_timeout(heartbeat_ms.is_some(),udp.is_some(),encryption.is_some(),&dave,false));}
+ 				if discovering && now>=discovery_deadline {return Err("Discord stream UDP discovery timed out");}
+ 				if discovering && now>=next_discovery_probe && let Some(socket)=&udp {
+@@ -1837,11 +2026,25 @@ async fn run_stream_inner(
+ 					video.bitrate.store(rate.target,Ordering::Release);
+ 					json_send(&mut ws,screen_video_announcement(video,audio_ssrc,video_ssrc,rtx_ssrc)).await?;
+ 				}
+-				if awaiting_keyframe && !frame.keyframe {continue;}
++				if !can_send_frame(frame.codec, frame.keyframe, send_codec, awaiting_keyframe) {continue;}
+ 				let start=metrics.start();
+-				let normalized=crate::video_sps::normalize(&frame.data)?;
+-				let encrypted=dave.session.encrypt(davey::MediaType::VIDEO,davey::Codec::H264,&normalized).map_err(|_|"DAVE H264 encryption failed")?;
+-				let packets=crate::video::packetize(&encrypted,&mut sequence,frame.timestamp,video_ssrc)?;
++				let packets = match frame.codec {
++					Codec::H264 => {
++						let normalized=crate::video_sps::normalize(&frame.data)?;
++						let encrypted=dave.session.encrypt(davey::MediaType::VIDEO,davey::Codec::H264,&normalized).map_err(|_|"DAVE H264 encryption failed")?;
++						crate::video::packetize(&encrypted,&mut sequence,frame.timestamp,video_ssrc)?
++					}
++					Codec::Av1 => {
++						let filtered=crate::video_av1::strip_dave_obus(&frame.data).ok_or("Malformed AV1 screen temporal unit")?;
++						let info=crate::video_av1::inspect(&filtered).ok_or("Malformed AV1 screen temporal unit")?;
++						if info.keyframe!=frame.keyframe || (frame.keyframe && !info.sequence) || invalid_av1_input(&frame.data) {
++							return Err("AV1 screen frames must be metadata-free temporal units with sequence headers on keyframes");
++						}
++						let encrypted=dave.session.encrypt(davey::MediaType::VIDEO,davey::Codec::AV1,&filtered).map_err(|_|"DAVE AV1 encryption failed")?;
++						crate::video::packetize_av1(&encrypted,frame.keyframe,&mut sequence,frame.timestamp,video_ssrc,Codec::Av1.payload())?
++					}
++					Codec::H265 => return Err("H.265 stream sending is unavailable"),
++				};
+ 				outgoing.queue(packets,Instant::now());
+ 				outgoing_keyframe=frame.keyframe;
+ 				metrics.finish(crate::diagnostics::Stage::VideoSend,start);
+@@ -1851,7 +2054,10 @@ async fn run_stream_inner(
+ 				let received_at=Instant::now().into_std();
+ 				if discovering {
+ 					let (address,port)=discovery(&packet[..length],audio_ssrc)?;
+-					json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.is_some(),decoder.is_some(),hevc,av1)}})).await?;
++					let codecs=stream_codecs(sending_offer,decoder.is_some(),hevc,av1);
++					offered_snapshot=Some(OfferedCodecs::from_codecs(&codecs));
++					offered_codecs=Some(codecs.clone());
++					json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":codecs}})).await?;
+ 					discovering=false;
+ 					continue;
+ 				}
+@@ -1944,7 +2150,19 @@ async fn run_stream_inner(
+ 							},
+ 							4=>{
+ 								if encryption.is_some()||udp.is_none()||discovering{return Err("Unexpected stream session description");}
+-								let codec=stream_codec(data,hevc,av1).ok_or("Discord selected an unavailable stream codec")?;
++								let offered=offered_snapshot.as_ref().ok_or("Missing stream codec offer")?;
++								let codec=if video.is_some() {
++									let candidate=stream_codec(data,offered,true);
++									if candidate.is_none() {tracing::warn!(requested=?data["video_codec"].as_str().and_then(Codec::from_name),retained=?send_codec,"Discord selected an unoffered outgoing stream codec; retaining the current codec");}
++									let (next,changed)=negotiated_sender_codec(send_codec,candidate);
++									if changed && switch_send_codec(video.as_ref(),&mut send_codec,next,&mut awaiting_keyframe,&mut outgoing,&mut history,&mut outgoing_keyframe) {
++										av1_withdrawal_deadline=None;
++										metrics.video(Video::CodecSwitches,1);
++									}
++									send_codec
++								} else {
++									stream_codec(data,offered,false).ok_or("Discord selected an unavailable stream codec")?
++								};
+ 								if data["mode"].as_str()!=Some(MODE)||data["dave_protocol_version"].as_u64()!=Some(1){return Err("Discord did not negotiate encrypted stream media");}
+ 								metrics.video(match codec {Codec::H265=>Video::SessionH265,Codec::Av1=>Video::SessionAv1,Codec::H264=>Video::SessionH264},1);
+ 								let values=data["secret_key"].take();let values=values.as_array().ok_or("Missing stream transport key")?;if values.len()!=32{return Err("Invalid stream transport key");}
+@@ -1954,7 +2172,19 @@ async fn run_stream_inner(
+ 							14=>{
+ 								if encryption.is_none() {return Err("Stream codec update preceded session description");}
+ 								if data.get("video_codec").is_some() {
+-									let codec=stream_codec(data,hevc,av1).ok_or("Discord selected an unavailable stream codec")?;
++									let offered=offered_snapshot.as_ref().ok_or("Missing stream codec offer")?;
++									let codec=if video.is_some() {
++										let candidate=stream_codec(data,offered,true);
++										if candidate.is_none() {tracing::warn!(requested=?data["video_codec"].as_str().and_then(Codec::from_name),retained=?send_codec,"Discord selected an unoffered outgoing stream codec; retaining the current codec");}
++										let (next,changed)=negotiated_sender_codec(send_codec,candidate);
++										if changed && switch_send_codec(video.as_ref(),&mut send_codec,next,&mut awaiting_keyframe,&mut outgoing,&mut history,&mut outgoing_keyframe) {
++											av1_withdrawal_deadline=None;
++											metrics.video(Video::CodecSwitches,1);
++										}
++										send_codec
++									} else {
++										stream_codec(data,offered,false).ok_or("Discord selected an unavailable stream codec")?
++									};
+ 									metrics.video(match codec {Codec::H265=>Video::SessionH265,Codec::Av1=>Video::SessionAv1,Codec::H264=>Video::SessionH264},1);
+ 								}
+ 							},
+@@ -2015,66 +2245,159 @@ mod tests {
+ 		assert!(video.accepts(&frame(4, true)));
+ 	}
+ 	#[test]
+-	fn stream_negotiation_advertises_only_available_receive_codecs_and_keeps_h264_senders() {
+-		for (sending, receiving, available) in [
+-			(false, true, true),
+-			(false, true, false),
+-			(true, true, true),
+-			(false, false, true),
+-		] {
+-			let codecs = stream_codecs(sending, receiving, available, false);
+-			let hevc = codecs.iter().find(|c| c["name"] == "H265");
+-			assert_eq!(hevc.is_some(), available && receiving && !sending);
+-			if let Some(hevc) = hevc {
+-				assert_eq!(hevc["encode"], false);
+-				assert!(
+-					hevc["priority"].as_u64().unwrap()
+-						< codecs.iter().find(|c| c["name"] == "H264").unwrap()["priority"]
+-							.as_u64()
+-							.unwrap()
+-				);
+-			}
+-			let offered = hevc.is_some();
+-			assert_eq!(
+-				stream_codec(&json!({"video_codec":"H265"}), offered, false),
+-				offered.then_some(Codec::H265)
+-			);
+-			assert_eq!(
+-				stream_codec(&json!({"video_codec":"H264"}), offered, false),
+-				Some(Codec::H264)
+-			);
+-			assert_eq!(
+-				stream_codec(&json!({"video_codec":"AV1"}), offered, false),
+-				None
+-			);
+-			assert_eq!(stream_codec(&json!({"sdp":"H265"}), offered, false), None);
+-			let codecs = stream_codecs(sending, receiving, available, available);
+-			let av1 = codecs.iter().find(|c| c["name"] == "AV1");
+-			assert_eq!(av1.is_some(), available && receiving && !sending);
+-			if let Some(codec) = av1 {
+-				assert_eq!(codec["encode"], false);
+-				assert!(
+-					codec["priority"].as_u64().unwrap()
+-						< codecs.iter().find(|c| c["name"] == "H265").unwrap()["priority"]
+-							.as_u64()
+-							.unwrap()
+-				);
+-				assert_eq!(
+-					stream_codec(&json!({"video_codec":"AV1X"}), false, true),
+-					Some(Codec::Av1)
+-				);
+-			}
+-			assert_eq!(
+-				stream_codec(&json!({"video_codec":"H265"}), false, true),
+-				None
+-			);
+-		}
++	fn sender_offer_prioritizes_av1_and_keeps_h264_fallback() {
++		let codecs = stream_codecs(Some(sending_codec(Codec::Av1, true)), false, false, false);
++		let video = codecs
++			.iter()
++			.filter(|codec| codec["type"] == "video")
++			.collect::<Vec<_>>();
++		assert_eq!(video.len(), 2);
++		assert_eq!(video[0]["name"], "AV1");
++		assert_eq!(video[0]["priority"], 1000);
++		assert_eq!(video[0]["payload_type"], 105);
++		assert_eq!(video[0]["rtx_payload_type"], 106);
++		assert_eq!(video[0]["encode"], true);
++		assert_eq!(video[0]["decode"], false);
++		assert_eq!(video[1]["name"], "H264");
++		assert_eq!(video[1]["priority"], 2000);
++		assert_eq!(video[1]["encode"], true);
++
++		let codecs = stream_codecs(Some(Codec::H264), false, true, true);
++		let video = codecs
++			.iter()
++			.filter(|codec| codec["type"] == "video")
++			.collect::<Vec<_>>();
++		assert_eq!(video.len(), 1);
++		assert_eq!(video[0]["name"], "H264");
++		assert_eq!(video[0]["priority"], 1000);
++		assert_eq!(video[0]["encode"], true);
++		assert_eq!(video[0]["payload_type"], 101);
++		assert_eq!(video[0]["rtx_payload_type"], 102);
++		assert_eq!(video[0]["decode"], false);
++	}
++	#[test]
++	fn failed_av1_encode_probe_offers_h264_only() {
++		let requested = Codec::requested(Some("av1"));
++		let codecs = stream_codecs(Some(sending_codec(requested, false)), false, false, false);
++		let video = codecs
++			.iter()
++			.filter(|codec| codec["type"] == "video")
++			.collect::<Vec<_>>();
++		assert_eq!(video.len(), 1);
++		assert_eq!(video[0]["name"], "H264");
++		assert_eq!(video[0]["encode"], true);
++		assert_eq!(
++			sending_codec(Codec::requested(Some("h264")), true),
++			Codec::H264
++		);
++	}
++
++	#[test]
++	fn av1_failure_with_h264_selected_has_no_withdrawal_deadline() {
++		let now = Instant::now();
++		assert_eq!(av1_withdrawal_deadline_for(Codec::H264, now), None);
++		assert_eq!(
++			av1_withdrawal_deadline_for(Codec::Av1, now),
++			Some(now + Duration::from_secs(5))
++		);
++	}
++
++	#[test]
++	fn receiver_snapshot_contains_only_offered_decode_codecs() {
++		let codecs = stream_codecs(None, true, true, true);
++		let offered = OfferedCodecs::from_codecs(&codecs);
++		let hevc = codecs.iter().find(|codec| codec["name"] == "H265").unwrap();
++		let av1 = codecs.iter().find(|codec| codec["name"] == "AV1").unwrap();
++		assert_eq!(hevc["encode"], false);
++		assert_eq!(hevc["decode"], true);
++		assert_eq!(av1["encode"], false);
++		assert_eq!(av1["decode"], true);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"H265"}), &offered, false),
++			Some(Codec::H265)
++		);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"AV1X"}), &offered, false),
++			Some(Codec::Av1)
++		);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"H264"}), &offered, false),
++			Some(Codec::H264)
++		);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"H265"}), &offered, true),
++			None
++		);
++		let codecs = stream_codecs(None, true, false, false);
++		let offered = OfferedCodecs::from_codecs(&codecs);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"AV1"}), &offered, false),
++			None
++		);
++	}
++
++	#[test]
++	fn sender_keeps_its_current_codec_when_discord_selects_an_unoffered_codec() {
++		let codecs = stream_codecs(Some(Codec::Av1), false, false, false);
++		let offered = OfferedCodecs::from_codecs(&codecs);
++		let (current, changed) = negotiated_sender_codec(
++			Codec::H264,
++			stream_codec(&json!({"video_codec":"AV1"}), &offered, true),
++		);
++		assert_eq!(current, Codec::Av1);
++		assert!(changed);
++
++		let (current, changed) = negotiated_sender_codec(
++			current,
++			stream_codec(&json!({"video_codec":"H265"}), &offered, true),
++		);
++		assert_eq!(current, Codec::Av1);
++		assert!(!changed);
++	}
++
++	#[test]
++	fn sender_codec_switch_drops_old_frames_until_the_new_keyframe() {
++		let codecs = stream_codecs(Some(Codec::Av1), false, false, false);
++		let offered = OfferedCodecs::from_codecs(&codecs);
++		let (sending, switched) = negotiated_sender_codec(
++			Codec::H264,
++			stream_codec(&json!({"video_codec":"AV1"}), &offered, true),
++		);
++		assert_eq!(sending, Codec::Av1);
++		assert!(switched);
++		assert!(!can_send_frame(Codec::H264, true, sending, switched));
++		assert!(!can_send_frame(Codec::Av1, false, sending, switched));
++		assert!(can_send_frame(Codec::Av1, true, sending, switched));
++	}
++
++	#[test]
++	fn av1_withdrawal_disables_av1_encode_and_retains_h264() {
++		let codecs = stream_codecs(Some(Codec::Av1), false, false, false);
++		let payload = av1_withdrawal_payload(&codecs);
++		assert_eq!(payload["op"], 14);
++		let codecs = payload["d"]["codecs"].as_array().unwrap();
++		let av1 = codecs.iter().find(|codec| codec["name"] == "AV1").unwrap();
++		let h264 = codecs.iter().find(|codec| codec["name"] == "H264").unwrap();
++		assert_eq!(av1["encode"], false);
++		assert_eq!(av1["decode"], false);
++		assert_eq!(h264["encode"], true);
++		let offered = OfferedCodecs::from_codecs(codecs);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"AV1"}), &offered, true),
++			None
++		);
++		assert_eq!(
++			stream_codec(&json!({"video_codec":"H264"}), &offered, true),
++			Some(Codec::H264)
++		);
+ 	}
+ 
+ 	#[test]
+ 	fn incoming_hevc_uses_its_payload_independently_of_h264_session_selection_and_other_sources() {
++		let codecs = stream_codecs(None, true, true, true);
++		let offered = OfferedCodecs::from_codecs(&codecs);
+ 		assert_eq!(
+-			stream_codec(&json!({"video_codec":"H264"}), true, false),
++			stream_codec(&json!({"video_codec":"H264"}), &offered, false),
+ 			Some(Codec::H264)
+ 		);
+ 		let mut receivers = Receivers::default();
+@@ -2231,8 +2554,10 @@ mod tests {
+ 			crypto::{Dave, Encryption},
+ 			test_mls::Delivery,
+ 		};
++		let codecs = stream_codecs(None, true, true, true);
++		let offered = OfferedCodecs::from_codecs(&codecs);
+ 		assert_eq!(
+-			stream_codec(&json!({"video_codec":"H264"}), true, false),
++			stream_codec(&json!({"video_codec":"H264"}), &offered, false),
+ 			Some(Codec::H264)
+ 		);
+ 		let delivery = Delivery::new();
+@@ -2852,6 +3177,9 @@ mod tests {
+ 			frames,
+ 			ready: Arc::new(AtomicBool::new(true)),
+ 			keyframe: Arc::new(AtomicBool::new(false)),
++			codec: Arc::new(std::sync::atomic::AtomicU8::new(101)),
++			av1_failed: Arc::new(AtomicBool::new(false)),
++			requested_codec: Codec::H264,
+ 			bitrate: Arc::new(std::sync::atomic::AtomicU32::new(4_000_000)),
+ 			audio_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+ 			audio: Some(receive),
+diff --git a/crates/discord-voice/src/video.rs b/crates/discord-voice/src/video.rs
+index e3b54ba3..6283d08b 100644
+--- a/crates/discord-voice/src/video.rs
++++ b/crates/discord-voice/src/video.rs
+@@ -1,4 +1,4 @@
+-//! Small Annex-B H.264 packetizer for a single Go Live video stream.
++//! Small H.264 and AV1 packetizers for a single Go Live video stream.
+ use std::{collections::VecDeque, time::Duration};
+ use tokio::time::Instant;
+ 
+@@ -6,8 +6,9 @@ const MTU: usize = 1200;
+ const RTP_HEADER: usize = 12;
+ // XChaCha20-Poly1305 tag plus the rtpsize nonce trailer.
+ const TRANSPORT_OVERHEAD: usize = 20;
+-// Reserve the original sequence number added by RFC 4588 retransmission.
+-const MAX_PAYLOAD: usize = MTU - RTP_HEADER - TRANSPORT_OVERHEAD - 2;
++// Media packets reserve the two-byte RTX original-sequence prefix.
++const MAX_PAYLOAD: usize = MTU - RTP_HEADER - TRANSPORT_OVERHEAD;
++const MAX_MEDIA_PAYLOAD: usize = MAX_PAYLOAD - 2;
+ pub(crate) const MAX_FRAGMENTS: usize = 2048;
+ const MAX_DAVE_FRAME: usize = 2 * 1024 * 1024 + 64 * 1024;
+ 
+@@ -299,10 +300,16 @@ impl History {
+ 			if sent.retries >= 2 {
+ 				continue;
+ 			}
++			let payload_type = match sent.packet.header[1] & 0x7f {
++				101 => crate::video_codec::Codec::H264.rtx_payload(),
++				103 => crate::video_codec::Codec::H265.rtx_payload(),
++				105 => crate::video_codec::Codec::Av1.rtx_payload(),
++				_ => continue,
++			};
+ 			sent.retries += 1;
+ 			sent.last_retry = Some(now);
+ 			let mut header = sent.packet.header;
+-			header[1] = (header[1] & 0x80) | 102;
++			header[1] = (header[1] & 0x80) | payload_type;
+ 			header[2..4].copy_from_slice(&sequence.to_be_bytes());
+ 			header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+ 			*sequence = sequence.wrapping_add(1);
+@@ -332,12 +339,13 @@ pub(crate) fn packetize(
+ 			continue;
+ 		}
+ 		let last_nalu = index + 1 == nalus.len();
+-		if nalu.len() <= MAX_PAYLOAD {
++		if nalu.len() <= MAX_MEDIA_PAYLOAD {
+ 			push(
+ 				&mut packets,
+ 				sequence,
+ 				timestamp,
+ 				ssrc,
++				101,
+ 				nalu.to_vec(),
+ 				last_nalu,
+ 			)?;
+@@ -350,7 +358,7 @@ pub(crate) fn packetize(
+ 		let kind = nalu[0] & 0x1f;
+ 		let mut offset = 1;
+ 		while offset < nalu.len() {
+-			let take = (nalu.len() - offset).min(MAX_PAYLOAD - 2);
++			let take = (nalu.len() - offset).min(MAX_MEDIA_PAYLOAD - 2);
+ 			let mut payload = Vec::with_capacity(take + 2);
+ 			payload.push(indicator);
+ 			payload.push(
+@@ -359,7 +367,7 @@ pub(crate) fn packetize(
+ 			);
+ 			payload.extend_from_slice(&nalu[offset..offset + take]);
+ 			let last = last_nalu && offset + take == nalu.len();
+-			push(&mut packets, sequence, timestamp, ssrc, payload, last)?;
++			push(&mut packets, sequence, timestamp, ssrc, 101, payload, last)?;
+ 			offset += take;
+ 		}
+ 	}
+@@ -369,6 +377,147 @@ pub(crate) fn packetize(
+ 	Ok(packets)
+ }
+ 
++/// Packetize a DAVE-encrypted AV1 temporal unit using AOM RTP v1.0 aggregation.
++pub(crate) fn packetize_av1(
++	frame: &[u8],
++	keyframe: bool,
++	sequence: &mut u16,
++	timestamp: u32,
++	ssrc: u32,
++	payload_type: u8,
++) -> Result<Vec<Packet>, &'static str> {
++	if frame.len() > MAX_DAVE_FRAME {
++		return Err("DAVE AV1 frame exceeds the sharing limit");
++	}
++	if payload_type > 127 {
++		return Err("Invalid AV1 RTP payload type");
++	}
++	let elements =
++		crate::video_av1::send_elements(frame).ok_or("Malformed or oversized AV1 temporal unit")?;
++	let mut packets = Vec::new();
++	let mut next_sequence = *sequence;
++	let mut start = 0;
++	while start < elements.len() {
++		let first = &elements[start];
++		if first.byte_len() + 1 > MAX_MEDIA_PAYLOAD {
++			let chunk_size = MAX_MEDIA_PAYLOAD - 1;
++			let mut offset = 0;
++			while offset < first.byte_len() {
++				let end = (offset + chunk_size).min(first.byte_len());
++				let first_fragment = offset == 0;
++				let last_fragment = end == first.byte_len();
++				let n = packets.is_empty() && first_fragment && keyframe && first.kind == 1;
++				let mut payload = Vec::with_capacity(1 + end - offset);
++				payload.push(
++					(u8::from(!first_fragment) << 7)
++						| (u8::from(!last_fragment) << 6)
++						| 0x10
++						| (u8::from(n) << 3),
++				);
++				append_element_range(first, offset, end, &mut payload);
++				push(
++					&mut packets,
++					&mut next_sequence,
++					timestamp,
++					ssrc,
++					payload_type,
++					payload,
++					last_fragment && start + 1 == elements.len(),
++				)?;
++				offset = end;
++			}
++			start += 1;
++			continue;
++		}
++
++		let mut end = start;
++		let mut element_bytes = 0;
++		let mut length_bytes = 0;
++		let mut packet_size = 0;
++		while end < elements.len() && end - start < 64 {
++			let element = &elements[end];
++			let count = end - start + 1;
++			let prefix_bytes = if count <= 3 {
++				length_bytes
++			} else {
++				length_bytes + leb_len(element.byte_len())
++			};
++			let candidate = 1 + element_bytes + element.byte_len() + prefix_bytes;
++			if candidate > MAX_MEDIA_PAYLOAD {
++				break;
++			}
++			element_bytes += element.byte_len();
++			length_bytes += leb_len(element.byte_len());
++			packet_size = candidate;
++			end += 1;
++		}
++		let count = end - start;
++		let w = if count <= 3 { count as u8 } else { 0 };
++		let first_packet = packets.is_empty();
++		let n = first_packet && keyframe && first.kind == 1;
++		let mut payload = Vec::with_capacity(packet_size);
++		payload.push((w << 4) | (u8::from(n) << 3));
++		for (index, element) in elements[start..end].iter().enumerate() {
++			if w == 0 || index + 1 < count {
++				append_leb(element.byte_len(), &mut payload);
++			}
++			append_element_range(element, 0, element.byte_len(), &mut payload);
++		}
++		push(
++			&mut packets,
++			&mut next_sequence,
++			timestamp,
++			ssrc,
++			payload_type,
++			payload,
++			end == elements.len(),
++		)?;
++		start = end;
++	}
++	*sequence = next_sequence;
++	Ok(packets)
++}
++
++fn append_element_range(
++	element: &crate::video_av1::Element<'_>,
++	start: usize,
++	end: usize,
++	out: &mut Vec<u8>,
++) {
++	if start == 0 {
++		out.push(element.header);
++	}
++	if let Some(extension) = element.extension
++		&& start <= 1
++		&& end > 1
++	{
++		out.push(extension);
++	}
++	let prefix = 1 + usize::from(element.extension.is_some());
++	let payload_start = start.saturating_sub(prefix);
++	let payload_end = end.saturating_sub(prefix).min(element.payload.len());
++	if payload_start < payload_end {
++		out.extend_from_slice(&element.payload[payload_start..payload_end]);
++	}
++}
++
++fn leb_len(mut value: usize) -> usize {
++	let mut length = 1;
++	while value >= 128 {
++		length += 1;
++		value >>= 7;
++	}
++	length
++}
++
++fn append_leb(mut value: usize, out: &mut Vec<u8>) {
++	while value >= 128 {
++		out.push((value as u8 & 127) | 128);
++		value >>= 7;
++	}
++	out.push(value as u8);
++}
++
+ pub(crate) fn validate_source(frame: &[u8]) -> Result<(), &'static str> {
+ 	if frame.len() > 2 * 1024 * 1024 {
+ 		return Err("H264 frame exceeds the sharing limit");
+@@ -381,15 +530,19 @@ fn push(
+ 	sequence: &mut u16,
+ 	timestamp: u32,
+ 	ssrc: u32,
++	payload_type: u8,
+ 	payload: Vec<u8>,
+ 	marker: bool,
+ ) -> Result<(), &'static str> {
+ 	if packets.len() == MAX_FRAGMENTS {
+-		return Err("H264 frame exceeds fragment limit");
++		return Err("Video frame exceeds fragment limit");
++	}
++	if payload.len() > MAX_PAYLOAD {
++		return Err("Video RTP payload exceeds packet limit");
+ 	}
+ 	let mut header = [0; RTP_HEADER];
+ 	header[0] = 0x80;
+-	header[1] = 101 | u8::from(marker) << 7;
++	header[1] = payload_type | u8::from(marker) << 7;
+ 	header[2..4].copy_from_slice(&sequence.to_be_bytes());
+ 	header[4..8].copy_from_slice(&timestamp.to_be_bytes());
+ 	header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+@@ -534,4 +687,279 @@ mod tests {
+ 			original
+ 		);
+ 	}
++	fn append_av1_obu(frame: &mut Vec<u8>, kind: u8, payload: &[u8]) {
++		frame.push((kind << 3) | 2);
++		append_leb(payload.len(), frame);
++		frame.extend_from_slice(payload);
++	}
++
++	fn reassemble_av1(packets: &[Packet]) -> Vec<u8> {
++		let mut fragments = crate::video_av1::Fragments::default();
++		let mut frame = Vec::new();
++		for packet in packets {
++			fragments
++				.append(&packet.payload, packet.header[1] & 0x80 != 0, &mut frame)
++				.unwrap();
++		}
++		assert!(!fragments.pending());
++		frame
++	}
++
++	fn av1_obu_types(mut data: &[u8]) -> Vec<u8> {
++		let mut kinds = Vec::new();
++		while !data.is_empty() {
++			let header = data[0];
++			let header_len = 1 + usize::from(header & 4 != 0);
++			let (len, leb_len) = if header & 2 != 0 {
++				crate::video_av1::leb(&data[header_len..]).unwrap()
++			} else {
++				(data.len() - header_len, 0)
++			};
++			let end = header_len + leb_len + len;
++			assert!(end <= data.len());
++			kinds.push((header >> 3) & 15);
++			data = &data[end..];
++		}
++		kinds
++	}
++
++	#[test]
++	fn dave_av1_roundtrip_aggregates_filtered_obus() {
++		let server = Delivery::new();
++		let mut alice = Dave::new(1, Some(2), 3).unwrap();
++		let mut bob = Dave::new(2, Some(1), 3).unwrap();
++		alice.session.set_external_sender(&server.external).unwrap();
++		bob.session.set_external_sender(&server.external).unwrap();
++		let (commit, welcome) = server.add(&mut alice, &bob.key_package().unwrap());
++		let mut committed = vec![0, 5];
++		committed.extend(commit);
++		let mut welcomed = vec![0, 5];
++		welcomed.extend(welcome);
++		assert_eq!(alice.group_changed(29, &committed).unwrap(), 5);
++		assert_eq!(bob.group_changed(30, &welcomed).unwrap(), 5);
++		alice.execute(5).unwrap();
++		bob.execute(5).unwrap();
++
++		let mut original = Vec::new();
++		append_av1_obu(&mut original, 2, &[]);
++		append_av1_obu(&mut original, 8, &[0x44]);
++		append_av1_obu(&mut original, 15, &[0]);
++		append_av1_obu(&mut original, 1, &[0x81]);
++		append_av1_obu(&mut original, 6, &[0x10, 0x22]);
++		let filtered = crate::video_av1::strip_dave_obus(&original).unwrap();
++		assert_eq!(av1_obu_types(&filtered), vec![1, 6]);
++		let reference = alice
++			.session
++			.encrypt(davey::MediaType::VIDEO, davey::Codec::AV1, &filtered)
++			.unwrap()
++			.into_owned();
++		let encrypted = alice
++			.session
++			.encrypt(davey::MediaType::VIDEO, davey::Codec::AV1, &filtered)
++			.unwrap()
++			.into_owned();
++		assert_eq!((encrypted[0] >> 3) & 15, 1);
++		assert_eq!(av1_obu_types(&encrypted), vec![1, 6]);
++		let direct = bob
++			.session
++			.decrypt(1, davey::MediaType::VIDEO, &reference)
++			.unwrap();
++
++		let mut sequence = 7;
++		let packets = packetize_av1(&encrypted, true, &mut sequence, 90_000, 11, 105).unwrap();
++		assert_eq!(packets.len(), 1);
++		assert_eq!(packets[0].header[1] & 0x7f, 105);
++		assert_eq!(packets[0].payload[0] & 0x30, 0x20);
++		assert_eq!(packets[0].payload[0] & 8, 8);
++		let (_, length_bytes) = crate::video_av1::leb(&packets[0].payload[1..]).unwrap();
++		assert_eq!(packets[0].payload[1 + length_bytes] & 2, 0);
++		assert_ne!(packets[0].header[1] & 0x80, 0);
++		let restored = reassemble_av1(&packets);
++		let decrypted = bob
++			.session
++			.decrypt(1, davey::MediaType::VIDEO, &restored)
++			.unwrap();
++		assert_eq!(decrypted, direct);
++	}
++
++	#[test]
++	fn av1_dave_padding_filter_preserves_final_obu_authentication() {
++		let server = Delivery::new();
++		let mut alice = Dave::new(1, Some(2), 3).unwrap();
++		let mut bob = Dave::new(2, Some(1), 3).unwrap();
++		alice.session.set_external_sender(&server.external).unwrap();
++		bob.session.set_external_sender(&server.external).unwrap();
++		let (commit, welcome) = server.add(&mut alice, &bob.key_package().unwrap());
++		let mut committed = vec![0, 5];
++		committed.extend(commit);
++		let mut welcomed = vec![0, 5];
++		welcomed.extend(welcome);
++		assert_eq!(alice.group_changed(29, &committed).unwrap(), 5);
++		assert_eq!(bob.group_changed(30, &welcomed).unwrap(), 5);
++		alice.execute(5).unwrap();
++		bob.execute(5).unwrap();
++
++		let mut frame_obu = Vec::new();
++		append_av1_obu(&mut frame_obu, 6, &[0x10, 0x22]);
++		let mut original = Vec::new();
++		append_av1_obu(&mut original, 2, &[]);
++		append_av1_obu(&mut original, 8, &[0x44]);
++		original.extend_from_slice(&frame_obu);
++		append_av1_obu(&mut original, 15, &[0]);
++		let filtered = crate::video_av1::strip_dave_obus(&original).unwrap();
++		assert_eq!(filtered, frame_obu);
++		let filtered_types = av1_obu_types(&filtered);
++		assert_eq!(filtered_types.last().copied(), Some(6));
++		let mut misplaced_delimiter = frame_obu.clone();
++		append_av1_obu(&mut misplaced_delimiter, 2, &[]);
++		assert!(crate::video_av1::strip_dave_obus(&[0x32, 2, 0x55]).is_none());
++		assert!(crate::video_av1::strip_dave_obus(&misplaced_delimiter).is_none());
++
++		let reference = alice
++			.session
++			.encrypt(davey::MediaType::VIDEO, davey::Codec::AV1, &filtered)
++			.unwrap()
++			.into_owned();
++		let direct = bob
++			.session
++			.decrypt(1, davey::MediaType::VIDEO, &reference)
++			.unwrap();
++		let encrypted = alice
++			.session
++			.encrypt(davey::MediaType::VIDEO, davey::Codec::AV1, &filtered)
++			.unwrap()
++			.into_owned();
++		assert_eq!(encrypted[0] & 2, 0);
++		let mut sequence = 0;
++		let packets = packetize_av1(&encrypted, false, &mut sequence, 90_000, 11, 105).unwrap();
++		let restored = reassemble_av1(&packets);
++		assert_eq!(restored, encrypted);
++		let decrypted = bob
++			.session
++			.decrypt(1, davey::MediaType::VIDEO, &restored)
++			.unwrap();
++		assert_eq!(decrypted, direct);
++	}
++
++	#[test]
++	fn av1_packetizer_drops_temporal_delimiter_tile_list_and_padding() {
++		let mut frame = Vec::new();
++		append_av1_obu(&mut frame, 2, &[]);
++		append_av1_obu(&mut frame, 8, &[0x55]);
++		append_av1_obu(&mut frame, 15, &[0]);
++		append_av1_obu(&mut frame, 1, &[0x80]);
++		append_av1_obu(&mut frame, 6, &[0x10]);
++		let mut sequence = 0;
++		let packets = packetize_av1(&frame, false, &mut sequence, 90_000, 11, 105).unwrap();
++		let restored = reassemble_av1(&packets);
++		assert_eq!(av1_obu_types(&restored), vec![1, 6]);
++	}
++
++	#[test]
++	fn av1_packetizer_fragments_large_obus_and_limits_the_n_bit() {
++		let large = vec![0x55; MAX_PAYLOAD * 2];
++		let mut frame = Vec::new();
++		append_av1_obu(&mut frame, 1, &[0x81]);
++		append_av1_obu(&mut frame, 6, &large);
++		let mut sequence = 0;
++		let packets = packetize_av1(&frame, true, &mut sequence, 90_000, 11, 105).unwrap();
++		assert!(packets.len() >= 3);
++		assert_eq!(packets[0].payload[0] & 8, 8);
++		assert!(packets[1..].iter().all(|packet| packet.payload[0] & 8 == 0));
++		assert_eq!(packets[1].payload[0] & 0xc0, 0x40);
++		for (index, packet) in packets.iter().enumerate() {
++			assert!(packet.payload.len() <= MAX_MEDIA_PAYLOAD);
++			assert!(packet.header.len() + packet.payload.len() + TRANSPORT_OVERHEAD <= MTU);
++			if index >= 2 {
++				assert_ne!(packet.payload[0] & 0x80, 0);
++			} else {
++				assert_eq!(packet.payload[0] & 0x80, 0);
++			}
++			assert_eq!(packet.header[1] & 0x80 != 0, index + 1 == packets.len());
++		}
++		let restored = reassemble_av1(&packets);
++		assert_eq!(av1_obu_types(&restored), vec![1, 6]);
++
++		let mut sequence = 0;
++		let packets = packetize_av1(&frame, false, &mut sequence, 90_000, 11, 105).unwrap();
++		assert!(packets.iter().all(|packet| packet.payload[0] & 8 == 0));
++		let mut frame_without_sequence = Vec::new();
++		append_av1_obu(&mut frame_without_sequence, 6, &[0x10]);
++		let packets = packetize_av1(
++			&frame_without_sequence,
++			true,
++			&mut sequence,
++			90_000,
++			11,
++			105,
++		)
++		.unwrap();
++		assert!(packets.iter().all(|packet| packet.payload[0] & 8 == 0));
++		let mut sequence_not_first = Vec::new();
++		append_av1_obu(&mut sequence_not_first, 6, &[0x10]);
++		append_av1_obu(&mut sequence_not_first, 1, &[0x81]);
++		let packets =
++			packetize_av1(&sequence_not_first, true, &mut sequence, 90_000, 11, 105).unwrap();
++		assert!(packets.iter().all(|packet| packet.payload[0] & 8 == 0));
++	}
++
++	#[test]
++	fn av1_packetizer_uses_w_zero_for_more_than_three_elements() {
++		let mut frame = Vec::new();
++		for kind in [1, 3, 4, 5, 6] {
++			append_av1_obu(&mut frame, kind, &[kind]);
++		}
++		let mut sequence = 0;
++		let packets = packetize_av1(&frame, false, &mut sequence, 90_000, 11, 105).unwrap();
++		assert_eq!(packets.len(), 1);
++		assert_eq!(packets[0].payload[0] & 0x30, 0);
++		assert_eq!(
++			av1_obu_types(&reassemble_av1(&packets)),
++			vec![1, 3, 4, 5, 6]
++		);
++	}
++
++	#[test]
++	fn av1_packetizer_rejects_malformed_and_unbounded_units_without_partial_packets() {
++		let mut malformed = Vec::new();
++		append_av1_obu(&mut malformed, 6, &[0x10]);
++		malformed.extend([0x32, 2, 0x55]);
++		let mut sequence = 19;
++		assert!(packetize_av1(&malformed, false, &mut sequence, 0, 1, 105).is_err());
++		assert_eq!(sequence, 19);
++		assert!(crate::video_av1::send_elements(&[0xb2, 0]).is_none());
++		assert!(crate::video_av1::send_elements(&[0x01]).is_none());
++		assert!(crate::video_av1::send_elements(&[0x0e]).is_none());
++		assert!(crate::video_av1::send_elements(&[0x0e, 1, 0]).is_none());
++
++		let mut too_many = Vec::new();
++		for _ in 0..257 {
++			append_av1_obu(&mut too_many, 6, &[0]);
++		}
++		assert!(crate::video_av1::send_elements(&too_many).is_none());
++		assert!(crate::video_av1::send_elements(&vec![0; MAX_DAVE_FRAME + 1]).is_none());
++	}
++
++	#[test]
++	fn av1_history_repair_uses_payload_type_106() {
++		let large = vec![0x10; MAX_PAYLOAD * 2];
++		let mut frame = Vec::new();
++		append_av1_obu(&mut frame, 6, &large);
++		let mut media_sequence = 42;
++		let packets = packetize_av1(&frame, false, &mut media_sequence, 90_000, 11, 105).unwrap();
++		let packet = packets.into_iter().next().unwrap();
++		let original_sequence = u16::from_be_bytes([packet.header[2], packet.header[3]]);
++		let original_payload = packet.payload.clone();
++		assert!(original_payload.len() <= MAX_MEDIA_PAYLOAD);
++		let now = Instant::now();
++		let mut history = History::default();
++		history.remember(packet, now);
++		assert!(!history.request(&[original_sequence], now));
++		let mut rtx_sequence = 7;
++		let repair = history.repair(99, &mut rtx_sequence, now).unwrap();
++		assert!(repair.payload.len() <= MAX_PAYLOAD);
++		assert_eq!(repair.header[1], 106);
++		assert_eq!(&repair.payload[..2], &original_sequence.to_be_bytes());
++		assert_eq!(&repair.payload[2..], original_payload.as_slice());
++	}
+ }
+diff --git a/crates/discord-voice/src/video_av1.rs b/crates/discord-voice/src/video_av1.rs
+index 973b96bd..548ae85c 100644
+--- a/crates/discord-voice/src/video_av1.rs
++++ b/crates/discord-voice/src/video_av1.rs
+@@ -27,7 +27,7 @@ fn size(mut value: usize, out: &mut Vec<u8>) {
+ }
+ fn header(obu: &[u8]) -> Option<usize> {
+ 	let &h = obu.first()?;
+-	if h & 0x81 != 0 || matches!((h >> 3) & 15, 0 | 8) {
++	if h & 0x81 != 0 || (h >> 3) & 15 == 0 {
+ 		return None;
+ 	}
+ 	if h & 4 != 0 {
+@@ -42,6 +42,9 @@ fn header(obu: &[u8]) -> Option<usize> {
+ }
+ fn body(obu: &[u8]) -> Option<(usize, &[u8])> {
+ 	let h = header(obu)?;
++	if (obu[0] >> 3) & 15 == 8 {
++		return None;
++	}
+ 	if obu[0] & 2 == 0 {
+ 		return Some((h, &obu[h..]));
+ 	}
+@@ -141,7 +144,13 @@ impl Fragments {
+ 	}
+ }
+ 
+-fn obus(mut data: &[u8], mut visit: impl FnMut(u8, &[u8]) -> Option<()>) -> Option<()> {
++fn obus<'a>(
++	mut data: &'a [u8],
++	mut visit: impl FnMut(u8, &'a [u8], &'a [u8], &'a [u8]) -> Option<()>,
++) -> Option<()> {
++	if data.len() > MAX_FRAME_BYTES {
++		return None;
++	}
+ 	let mut count = 0;
+ 	while !data.is_empty() {
+ 		count += 1;
+@@ -155,31 +164,133 @@ fn obus(mut data: &[u8], mut visit: impl FnMut(u8, &[u8]) -> Option<()>) -> Opti
+ 			(data.len() - h, 0)
+ 		};
+ 		let end = h.checked_add(n)?.checked_add(len)?;
+-		visit((data[0] >> 3) & 15, data.get(h + n..end)?)?;
++		let kind = (data[0] >> 3) & 15;
++		let header = data.get(..h)?;
++		let payload = data.get(h + n..end)?;
++		let obu = data.get(..end)?;
++		visit(kind, header, payload, obu)?;
+ 		data = data.get(end..)?;
+ 	}
+ 	(count > 0).then_some(())
+ }
++
++/// Remove OBUs that DAVE discards, preserving the exact bytes of every retained OBU.
++pub(super) fn strip_dave_obus(data: &[u8]) -> Option<Vec<u8>> {
++	if data.len() > MAX_FRAME_BYTES {
++		return None;
++	}
++	let mut filtered = Vec::with_capacity(data.len());
++	let mut first = true;
++	obus(data, |kind, _, _, obu| {
++		if kind == 2 && !first {
++			return None;
++		}
++		if !matches!(kind, 2 | 8 | 15) {
++			filtered.extend_from_slice(obu);
++		}
++		first = false;
++		Some(())
++	})?;
++	(!filtered.is_empty()).then_some(filtered)
++}
++/// A borrowed OBU with its size field removed for AOM RTP packetization.
++pub(crate) struct Element<'a> {
++	pub kind: u8,
++	pub header: u8,
++	pub extension: Option<u8>,
++	pub payload: &'a [u8],
++}
++impl Element<'_> {
++	pub(crate) fn byte_len(&self) -> usize {
++		1 + usize::from(self.extension.is_some()) + self.payload.len()
++	}
++}
++
++/// Parse one bounded temporal unit into size-less OBU elements for RTP sending.
++pub(crate) fn send_elements(data: &[u8]) -> Option<Vec<Element<'_>>> {
++	let mut elements = Vec::new();
++	obus(data, |kind, header, payload, _| {
++		if matches!(kind, 2 | 8 | 15) {
++			return Some(());
++		}
++		elements.push(Element {
++			kind,
++			header: header[0] & !2,
++			extension: header.get(1).copied(),
++			payload,
++		});
++		Some(())
++	})?;
++	(!elements.is_empty()).then_some(elements)
++}
+ #[derive(Default)]
+ pub(super) struct Info {
+ 	pub keyframe: bool,
+ 	pub sequence: bool,
+ }
++
+ pub(super) fn inspect(data: &[u8]) -> Option<Info> {
++	inspect_obus(data, false)
++}
++
++fn inspect_obus(data: &[u8], encoded_output: bool) -> Option<Info> {
+ 	let mut info = Info::default();
+ 	let mut reduced = false;
+-	obus(data, |kind, payload| {
++	let mut first = true;
++	let mut delimiter = false;
++	let mut first_media_is_sequence = false;
++	let mut media_seen = false;
++	let mut frame_seen = false;
++	obus(data, |kind, _, payload, _| {
++		if kind == 8 || (encoded_output && kind == 5) {
++			return None;
++		}
++		if encoded_output && kind == 2 {
++			if delimiter || !first {
++				return None;
++			}
++			delimiter = true;
++		}
+ 		if kind == 1 {
+ 			reduced = sequence(payload)?;
+ 			info.sequence = true;
+ 		}
+ 		if matches!(kind, 3 | 6) {
++			// Encoder output must carry a complete frame header, not only the
++			// show_existing_frame bit: a one-byte repeat header is legal on the wire.
++			if encoded_output && payload.len() < 2 {
++				return None;
++			}
++			frame_seen = true;
+ 			info.keyframe |= reduced || payload.first().is_some_and(|b| b & 0xf0 == 0x10);
+ 		}
++		if encoded_output {
++			if !matches!(kind, 2 | 8 | 15) && !media_seen {
++				first_media_is_sequence = kind == 1;
++				media_seen = true;
++			}
++			first = false;
++		}
+ 		Some(())
+ 	})?;
++	if encoded_output
++		&& (!frame_seen || (info.keyframe && (!info.sequence || !first_media_is_sequence)))
++	{
++		return None;
++	}
+ 	Some(info)
+ }
++
++/// Validate the bounded AV1 temporal unit returned by a screen encoder before queuing it.
++/// The transport strips a leading temporal delimiter and padding; metadata OBUs are not sent.
++#[cfg_attr(not(any(test, target_os = "windows")), expect(dead_code))]
++pub(super) fn validate_encoded(data: &[u8], max_bytes: usize) -> Option<Info> {
++	if data.len() > max_bytes {
++		return None;
++	}
++	inspect_obus(data, true)
++}
++
+ /// GStreamer's TU-aligned obu-stream needs a temporal delimiter, omitted by RTP,
+ /// and explicit sizes, including on the final plaintext OBU. Normalize after DAVE.
+ pub(super) fn normalize(mut data: &[u8]) -> Option<Vec<u8>> {
+@@ -416,4 +527,52 @@ mod tests {
+ 			assert!(sequence(&valid[..end]).is_none());
+ 		}
+ 	}
++	#[test]
++	fn encoded_output_requires_bounded_metadata_free_keyframes_with_sequence_headers() {
++		let sequence = reduced(320, 240, false);
++		let mut valid = vec![0x0a];
++		size(sequence.len(), &mut valid);
++		valid.extend_from_slice(&sequence);
++		valid.extend_from_slice(&[0x32, 2, 0x10, 0x00]);
++		let mut sequence_only = vec![0x0a];
++		size(sequence.len(), &mut sequence_only);
++		sequence_only.extend_from_slice(&sequence);
++		assert!(validate_encoded(&sequence_only, sequence_only.len()).is_none());
++
++		let info = validate_encoded(&valid, valid.len()).unwrap();
++		assert!(info.keyframe && info.sequence);
++
++		let mut transport_stripped = vec![0x12, 0];
++		transport_stripped.extend_from_slice(&valid);
++		transport_stripped.extend_from_slice(&[0x7a, 1, 0]);
++		assert!(validate_encoded(&transport_stripped, transport_stripped.len()).is_some());
++
++		assert!(validate_encoded(&valid, valid.len() - 1).is_none());
++		assert!(validate_encoded(&[0x32, 1, 0x10], 16).is_none());
++		// An empty frame OBU is rejected even after a valid sequence header.
++		let mut empty_frame = sequence_only;
++		empty_frame.extend_from_slice(&[0x32, 0]);
++		assert!(validate_encoded(&empty_frame, empty_frame.len()).is_none());
++		let mut metadata = valid.clone();
++		metadata.extend_from_slice(&[0x2a, 1, 0]);
++		assert!(validate_encoded(&metadata, metadata.len()).is_none());
++		assert!(validate_encoded(&[0x32, 4, 0x10], 16).is_none());
++		// A keyframe's sequence header must come first, and an inter frame needs none.
++		let mut late_sequence = vec![0x32, 2, 0x10, 0x00];
++		late_sequence.extend_from_slice(&valid);
++		assert!(validate_encoded(&late_sequence, late_sequence.len()).is_none());
++		let inter = [0x32, 2, 0x30, 0x00];
++		let info = validate_encoded(&inter, inter.len()).unwrap();
++		assert!(!info.keyframe && !info.sequence);
++	}
++
++	#[test]
++	fn receive_inspect_accepts_a_one_byte_show_existing_frame_header() {
++		// OBU_FRAME_HEADER with show_existing_frame=1, frame_to_show_map_idx=0, trailing bit:
++		// a legal one-byte repeat header that OBU_FRAME may not carry.
++		let repeat = [0x1a, 1, 0x88];
++		assert!(inspect(&repeat).is_some());
++		assert!(validate_encoded(&repeat, repeat.len()).is_none());
++		assert!(crate::video_codec::Codec::Av1.bounded_parameters(&repeat));
++	}
+ }
+diff --git a/crates/discord-voice/src/video_codec.rs b/crates/discord-voice/src/video_codec.rs
+index 15d91be0..3adba65e 100644
+--- a/crates/discord-voice/src/video_codec.rs
++++ b/crates/discord-voice/src/video_codec.rs
+@@ -1,7 +1,8 @@
+ //! Go Live codec selection. Payload numbers are our advertised assignments, not
+-//! fixed Discord constants. H.265 and AV1 are receive-only on capable Linux systems.
++//! fixed Discord constants. H.265 remains receive-only. AV1 encoding is probed on Linux
++//! and Windows.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+-pub(crate) enum Codec {
++pub enum Codec {
+ 	#[default]
+ 	H264,
+ 	H265,
+@@ -20,6 +21,13 @@ impl Codec {
+ 			None
+ 		}
+ 	}
++	pub fn requested(env: Option<&str>) -> Self {
++		if env.is_some_and(|value| value.eq_ignore_ascii_case("av1")) {
++			Self::Av1
++		} else {
++			Self::H264
++		}
++	}
+ 	pub fn payload(self) -> u8 {
+ 		match self {
+ 			Self::H264 => 101,
+@@ -27,6 +35,13 @@ impl Codec {
+ 			Self::Av1 => 105,
+ 		}
+ 	}
++	pub fn rtx_payload(self) -> u8 {
++		match self {
++			Self::H264 => 102,
++			Self::H265 => 104,
++			Self::Av1 => 106,
++		}
++	}
+ 	pub fn available_h265() -> bool {
+ 		#[cfg(target_os = "linux")]
+ 		return platform::video::live::H264Decoder::new_h265_timed(Box::new(|_, _| {})).is_ok();
+@@ -39,6 +54,24 @@ impl Codec {
+ 		#[cfg(not(target_os = "linux"))]
+ 		false
+ 	}
++	/// Whether an AV1 encoder can be used. Linux checks installed GStreamer elements;
++	/// other platforms return false.
++	pub fn available_av1_encode() -> bool {
++		#[cfg(target_os = "linux")]
++		{
++			static AVAILABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++				std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++					::gstreamer::init().is_ok()
++						&& ::gstreamer::ElementFactory::find("vaav1enc").is_some()
++						&& ::gstreamer::ElementFactory::find("av1parse").is_some()
++				}))
++				.unwrap_or(false)
++			});
++			*AVAILABLE
++		}
++		#[cfg(not(target_os = "linux"))]
++		false
++	}
+ 	pub fn is_keyframe(self, frame: &[u8]) -> bool {
+ 		if self == Self::Av1 {
+ 			return crate::video_av1::inspect(frame).is_some_and(|info| info.keyframe);
+@@ -120,4 +153,11 @@ mod tests {
+ 		assert!(!Codec::H265.has_parameter_sets(&frame));
+ 		assert!(Codec::H265.is_keyframe(&frame));
+ 	}
++
++	#[test]
++	fn av1_is_requested_only_by_explicit_case_insensitive_opt_in() {
++		assert_eq!(Codec::requested(None), Codec::H264);
++		assert_eq!(Codec::requested(Some("h264")), Codec::H264);
++		assert_eq!(Codec::requested(Some("aV1")), Codec::Av1);
++	}
+ }
+diff --git a/crates/discord-voice/src/video_encode.rs b/crates/discord-voice/src/video_encode.rs
+index 8b254e66..e408d1f8 100644
+--- a/crates/discord-voice/src/video_encode.rs
++++ b/crates/discord-voice/src/video_encode.rs
+@@ -1,8 +1,9 @@
+-//! Platform hardware H.264 encoders shared by screen sharing and the camera.
++//! Platform hardware video encoders shared by screen sharing and the camera.
+ //!
+ //! Media Foundation on Windows and VideoToolbox on macOS; Linux encodes inside its GStreamer
+-//! pipelines instead. Every backend is optional: callers keep an openh264 encoder for the
+-//! machines and formats the hardware refuses, and fall back mid-stream when one fails.
++//! pipelines instead. Windows AV1 reuses the Media Foundation MFT path rather than adding an
++//! FFmpeg/AMF native dependency. Every backend is optional: callers keep an openh264 encoder for
++//! the machines and formats the hardware refuses, and fall back mid-stream when one fails.
+ 
+ #[cfg(target_os = "macos")]
+ #[path = "video_encode_macos.rs"]
+diff --git a/crates/discord-voice/src/video_encode_windows.rs b/crates/discord-voice/src/video_encode_windows.rs
+index deb402b3..e0d2e155 100644
+--- a/crates/discord-voice/src/video_encode_windows.rs
++++ b/crates/discord-voice/src/video_encode_windows.rs
+@@ -1,4 +1,4 @@
+-//! Bounded Media Foundation hardware H.264 encoder for Windows screen sharing and camera video.
++//! Bounded Media Foundation hardware H.264/AV1 encoder for Windows screen sharing and camera video.
+ #![allow(unsafe_code)]
+ 
+ use super::{Config, Profile};
+@@ -20,6 +20,12 @@ use windows::{
+ const UNAVAILABLE: &str = "Windows hardware video encoding is unavailable";
+ const FAILED: &str = "Windows hardware video encoding failed";
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum OutputCodec {
++	H264,
++	Av1,
++}
++
+ struct Runtime(PhantomData<Rc<()>>);
+ 
+ impl Runtime {
+@@ -52,6 +58,7 @@ pub(crate) struct Encoder {
+ 	transform: IMFTransform,
+ 	events: IMFMediaEventGenerator,
+ 	codec: ICodecAPI,
++	output_codec: OutputCodec,
+ 	_activate: Activated,
+ 	_runtime: Runtime,
+ 	frame: i64,
+@@ -76,11 +83,25 @@ impl Drop for Activated {
+ 
+ impl Encoder {
+ 	pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
++		Self::new_with_output(config, MFVideoFormat_H264, OutputCodec::H264)
++	}
++
++	/// Reuse Media Foundation's bounded MFT path instead of adding a separate AMF/FFmpeg
++	/// native dependency and build stack.
++	pub(crate) fn new_av1(config: Config) -> Result<Self, &'static str> {
++		Self::new_with_output(config, MFVideoFormat_AV1, OutputCodec::Av1)
++	}
++
++	fn new_with_output(
++		config: Config,
++		output_subtype: windows::core::GUID,
++		output_codec: OutputCodec,
++	) -> Result<Self, &'static str> {
+ 		let runtime = Runtime::open()?;
+ 		// SAFETY: Media Foundation owns returned COM objects; the activation array is cleared
+ 		// before its CoTaskMem allocation is released.
+ 		unsafe {
+-			let activate = Activated(hardware_encoder()?);
++			let activate = Activated(hardware_encoder(output_subtype)?);
+ 			let transform: IMFTransform = activate.0.ActivateObject().map_err(|_| UNAVAILABLE)?;
+ 			let attributes = transform.GetAttributes().map_err(|_| UNAVAILABLE)?;
+ 			if attributes.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 0 {
+@@ -92,12 +113,10 @@ impl Encoder {
+ 			let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+ 			let codec: ICodecAPI = transform.cast().map_err(|_| UNAVAILABLE)?;
+ 			let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+-			// Strict CBR makes AMD's encoder pad every picture to exactly bit_rate / fps with
+-			// filler NAL units, so the link runs at the full target even on a still desktop and
+-			// the encoder ignores the buffer size, letting each IDR overshoot several times over.
+-			// Every keyframe then loses packets, each loss requests another keyframe, and the
+-			// pacer spends the stream on IDRs. Peak-constrained VBR sends no filler, leaving
+-			// headroom for the keyframes viewers request.
++			// Request peak-constrained VBR for both output formats. On AMD's H.264 MFT, strict
++			// CBR padded every picture with filler NAL units and let IDRs overshoot the buffer,
++			// driving packet loss and repeated keyframe requests. VBR avoids that observed
++			// H.264 behavior and leaves headroom for viewer-requested keyframes.
+ 			let _ = codec.SetValue(
+ 				&CODECAPI_AVEncCommonRateControlMode,
+ 				&VARIANT::from(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32),
+@@ -120,18 +139,20 @@ impl Encoder {
+ 				&VARIANT::from(config.fps.saturating_mul(keyframe_seconds(config.profile))),
+ 			);
+ 
+-			let output = video_type(config, MFVideoFormat_H264)?;
++			let output = video_type(config, output_subtype)?;
+ 			output
+ 				.SetUINT32(&MF_MT_AVG_BITRATE, config.bit_rate)
+ 				.map_err(|_| UNAVAILABLE)?;
+-			// Advisory: an encoder that rejects the attribute keeps its own default profile.
+-			let _ = output.SetUINT32(
+-				&MF_MT_MPEG2_PROFILE,
+-				match config.profile {
+-					Profile::Baseline => eAVEncH264VProfile_Base.0 as u32,
+-					Profile::Main => eAVEncH264VProfile_Main.0 as u32,
+-				},
+-			);
++			if output_codec == OutputCodec::H264 {
++				// Advisory: an encoder that rejects the attribute keeps its own default profile.
++				let _ = output.SetUINT32(
++					&MF_MT_MPEG2_PROFILE,
++					match config.profile {
++						Profile::Baseline => eAVEncH264VProfile_Base.0 as u32,
++						Profile::Main => eAVEncH264VProfile_Main.0 as u32,
++					},
++				);
++			}
+ 			transform
+ 				.SetOutputType(0, &output, 0)
+ 				.map_err(|_| UNAVAILABLE)?;
+@@ -172,6 +193,7 @@ impl Encoder {
+ 				transform,
+ 				events,
+ 				codec,
++				output_codec,
+ 				_activate: activate,
+ 				_runtime: runtime,
+ 				frame: 0,
+@@ -185,6 +207,30 @@ impl Encoder {
+ 		}
+ 	}
+ 
++	pub(crate) fn probe_av1() -> bool {
++		let (width, height) = (320_u32, 240_u32);
++		let config = Config {
++			width,
++			height,
++			fps: 30,
++			bit_rate: 500_000,
++			max_bytes: 256 * 1024,
++			profile: Profile::Main,
++		};
++		let Ok(mut encoder) = Self::new_av1(config) else {
++			return false;
++		};
++		let length = (width * height * 3 / 2) as usize;
++		encoder
++			.encode_with(length, true, |picture| {
++				let (luma, chroma) = picture.split_at_mut((width * height) as usize);
++				luma.fill(16);
++				chroma.fill(128);
++				Ok(())
++			})
++			.is_ok_and(|(_, keyframe)| keyframe)
++	}
++
+ 	pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), &'static str> {
+ 		// SAFETY: Dynamic codec control stays on the encoder's owning worker.
+ 		unsafe { rate(&self.codec, bitrate).map_err(|_| FAILED) }
+@@ -333,16 +379,29 @@ impl Encoder {
+ 			result.map_err(|_| FAILED)?;
+ 			let sample = sample.ok_or(FAILED)?;
+ 			let data = sample_bytes(&sample, self.max_bytes)?;
+-			crate::video::validate_source(&data).map_err(|_| FAILED)?;
+-			let keyframe = crate::video_receive::is_keyframe(&data);
++			let keyframe = match self.output_codec {
++				OutputCodec::H264 => {
++					crate::video::validate_source(&data).map_err(|_| FAILED)?;
++					crate::video_receive::is_keyframe(&data)
++				}
++				OutputCodec::Av1 => crate::video_av1::validate_encoded(&data, self.max_bytes)
++					.map(|info| info.keyframe)
++					.ok_or(FAILED)?,
++			};
+ 			Ok((data, keyframe))
+ 		}
+ 	}
+ }
+ 
+-/// Seconds between periodic IDRs. Screen sharing (the only Main-profile caller) keeps a
++pub(crate) fn probe_av1_cached() -> bool {
++	static AVAILABLE: std::sync::LazyLock<bool> =
++		std::sync::LazyLock::new(|| std::panic::catch_unwind(Encoder::probe_av1).unwrap_or(false));
++	*AVAILABLE
++}
++
++/// Seconds between periodic keyframes. Screen sharing (the only Main-profile caller) keeps a
+ /// rare safety refresh: viewers request keyframes on join and on loss, and every periodic
+-/// IDR is a burst the pacer must absorb. The camera keeps its documented cadence.
++/// keyframe is a burst the pacer must absorb. The camera keeps its documented cadence.
+ const SCREEN_KEYFRAME_SECONDS: u32 = 10;
+ 
+ fn keyframe_seconds(profile: Profile) -> u32 {
+@@ -407,7 +466,9 @@ impl Drop for Encoder {
+ 	}
+ }
+ 
+-unsafe fn hardware_encoder() -> Result<IMFActivate, &'static str> {
++unsafe fn hardware_encoder(
++	output_subtype: windows::core::GUID,
++) -> Result<IMFActivate, &'static str> {
+ 	unsafe {
+ 		let input = MFT_REGISTER_TYPE_INFO {
+ 			guidMajorType: MFMediaType_Video,
+@@ -415,7 +476,7 @@ unsafe fn hardware_encoder() -> Result<IMFActivate, &'static str> {
+ 		};
+ 		let output = MFT_REGISTER_TYPE_INFO {
+ 			guidMajorType: MFMediaType_Video,
+-			guidSubtype: MFVideoFormat_H264,
++			guidSubtype: output_subtype,
+ 		};
+ 		let mut entries = std::ptr::null_mut();
+ 		let mut count = 0;
+@@ -428,6 +489,15 @@ unsafe fn hardware_encoder() -> Result<IMFActivate, &'static str> {
+ 			&mut count,
+ 		)
+ 		.map_err(|_| UNAVAILABLE)?;
++		select_activation(entries, count)
++	}
++}
++
++unsafe fn select_activation(
++	entries: *mut Option<IMFActivate>,
++	count: u32,
++) -> Result<IMFActivate, &'static str> {
++	unsafe {
+ 		if entries.is_null() {
+ 			return Err(UNAVAILABLE);
+ 		}
+@@ -565,6 +635,35 @@ mod tests {
+ 		assert_eq!(keyframes.len(), 1, "only the requested IDR: {keyframes:?}");
+ 	}
+ 
++	#[test]
++	#[ignore = "requires AMD Windows hardware with an AV1-capable Media Foundation MFT"]
++	fn hardware_av1_encoder_emits_a_bounded_keyframe() {
++		let (width, height) = (320_u32, 240_u32);
++		let config = Config {
++			width,
++			height,
++			fps: 30,
++			bit_rate: 500_000,
++			max_bytes: 256 * 1024,
++			profile: Profile::Main,
++		};
++		let mut encoder = Encoder::new_av1(config).expect("AV1 hardware MFT");
++		let length = (width * height * 3 / 2) as usize;
++		let (data, keyframe) = encoder
++			.encode_with(length, true, |picture| {
++				let (luma, chroma) = picture.split_at_mut((width * height) as usize);
++				luma.fill(16);
++				chroma.fill(128);
++				Ok(())
++			})
++			.expect("synthetic AV1 keyframe");
++		assert!(keyframe);
++		assert!(
++			crate::video_av1::validate_encoded(&data, config.max_bytes)
++				.is_some_and(|info| info.keyframe && info.sequence)
++		);
++	}
++
+ 	#[test]
+ 	fn larger_native_buffer_does_not_relax_encoded_sample_limit() {
+ 		let _runtime = Runtime::open().unwrap();
+@@ -612,4 +711,16 @@ mod tests {
+ 			assert_eq!(u32::try_from(&value).unwrap(), 1);
+ 		}
+ 	}
++	#[test]
++	fn missing_av1_mft_activation_returns_unavailable() {
++		let result = unsafe { select_activation(std::ptr::null_mut(), 0) };
++		assert_eq!(result.err(), Some(UNAVAILABLE));
++	}
++	#[test]
++	fn av1_mft_enumeration_failure_returns_unavailable_without_panicking() {
++		let _runtime = Runtime::open().expect("Media Foundation runtime");
++		if let Err(error) = unsafe { hardware_encoder(MFVideoFormat_AV1) } {
++			assert_eq!(error, UNAVAILABLE);
++		}
++	}
+ }

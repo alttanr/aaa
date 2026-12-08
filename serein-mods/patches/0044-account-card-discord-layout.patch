@@ -1,0 +1,459 @@
+diff --git a/crates/ui/src/account_menu.rs b/crates/ui/src/account_menu.rs
+index 66ecd7bf..66614b3b 100644
+--- a/crates/ui/src/account_menu.rs
++++ b/crates/ui/src/account_menu.rs
+@@ -222,7 +222,7 @@ impl MessagingUi {
+ 			.open_bool(&mut open)
+ 			.align(egui::RectAlign::TOP_START)
+ 			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+-			.width(340.0)
++			.width(300.0)
+ 			.frame(
+ 				egui::Frame::popup(&anchor.ctx.style_of(anchor.ctx.theme()))
+ 					.fill(colors.raised)
+@@ -230,7 +230,7 @@ impl MessagingUi {
+ 					.corner_radius(10),
+ 			)
+ 			.show(|ui| {
+-				ui.set_width(340.0);
++				ui.set_width(300.0);
+ 				let height = available_height;
+ 				egui::ScrollArea::vertical()
+ 					.min_scrolled_height(height)
+@@ -267,8 +267,9 @@ impl MessagingUi {
+ 		commands: &mut Vec<Command>,
+ 	) {
+ 		let colors = design::palette(ui);
++		// Serein Mods: Discord's popout banner, 80 px avatar and status thought bubble.
+ 		let (banner, _) =
+-			ui.allocate_exact_size(vec2(ui.available_width(), 64.0), egui::Sense::hover());
++			ui.allocate_exact_size(vec2(ui.available_width(), 90.0), egui::Sense::hover());
+ 		let corner = egui::CornerRadius {
+ 			nw: 10,
+ 			ne: 10,
+@@ -287,28 +288,30 @@ impl MessagingUi {
+ 		}
+ 		if let Some(user) = &state.user {
+ 			let avatar = egui::Rect::from_min_size(
+-				banner.left_bottom() + vec2(14.0, -38.0),
+-				vec2(72.0, 72.0),
++				banner.left_bottom() + vec2(16.0, -44.0),
++				vec2(80.0, 80.0),
+ 			);
+ 			// Thick popover-coloured ring, as Discord punches the avatar out of the banner.
+ 			ui.painter()
+-				.circle_filled(avatar.center(), 42.0, colors.raised);
++				.circle_filled(avatar.center(), 46.0, colors.raised);
+ 			ui.scope_builder(egui::UiBuilder::new().max_rect(avatar), |ui| {
+ 				self.avatars.with_avatar_animation(true, |avatars| {
+-					avatars.show(ui, user, 72.0, state.demo)
++					avatars.show(ui, user, 80.0, state.demo)
+ 				});
+ 			});
+ 			// Same 6 px ring as the avatar, so the dot is cut out of the banner alike.
+-			let dot = avatar.right_bottom() - egui::Vec2::splat(12.0);
+-			ui.painter().circle_filled(dot, 17.5, colors.raised);
++			let dot = avatar.right_bottom() - egui::Vec2::splat(13.0);
++			ui.painter().circle_filled(dot, 18.0, colors.raised);
+ 			presence_dot(
+ 				ui.painter(),
+ 				dot,
+-				11.5,
++				12.0,
+ 				self.shown_presence_status(),
+ 				colors.raised,
+ 			);
+-			ui.add_space((avatar.bottom() + 12.0 - ui.cursor().top()).max(0.0));
++			let bubble = self.account_status_bubble(ui, avatar, banner, state.demo);
++			let bottom = bubble.map_or(avatar.bottom(), |rect| rect.bottom().max(avatar.bottom()));
++			ui.add_space((bottom + 12.0 - ui.cursor().top()).max(0.0));
+ 		} else {
+ 			ui.add_space(12.0);
+ 		}
+@@ -322,6 +325,7 @@ impl MessagingUi {
+ 			.show(ui, |ui| {
+ 				ui.set_width(ui.available_width());
+ 				self.account_identity_card(ui, state, commands);
++				let mut join = None;
+ 				if let Some(user) = &state.user {
+ 					let guild = state
+ 						.selected
+@@ -339,18 +343,43 @@ impl MessagingUi {
+ 							(colors.base, colors.muted),
+ 						);
+ 					}
++					// Serein Mods: Discord's "In voice" card, as on the account's own profile.
++					let blocked = self.calls_unavailable(state);
++					if let Some(spot) = profiles::voice_spot(state, user.id, blocked) {
++						ui.add_space(8.0);
++						let theme = profiles::Theme::new(&colors, None);
++						join = profiles::voice_card(
++							ui,
++							state,
++							user,
++							&spot,
++							&mut self.avatars,
++							(&theme, colors.base),
++						);
++					}
+ 				}
+-				// Serein Mods: Discord's popout groups status and accounts on two rounded cards.
++				if let Some(profiles::Action::JoinVoice { guild, channel }) = join {
++					match self.join_from_profile(state, guild, channel, commands) {
++						Ok(()) => self.account_menu.close = true,
++						Err(reason) => self.toasts.push(design::Level::Error, reason),
++					}
++				}
++				// Serein Mods: Discord's popout groups its rows on two rounded cards with
++				// hairlines between rows; the custom status lives in the bubble instead.
+ 				ui.add_space(12.0);
+ 				menu_card(ui, colors.base, |ui| {
+-					ui.spacing_mut().item_spacing.y = 2.0;
++					ui.spacing_mut().item_spacing.y = 0.0;
++					self.edit_profile_row(ui);
++					row_divider(ui);
+ 					self.account_status_row(ui);
+-					self.account_custom_status_row(ui);
+ 				});
+ 				ui.add_space(8.0);
+ 				menu_card(ui, colors.base, |ui| {
+-					ui.spacing_mut().item_spacing.y = 2.0;
++					ui.spacing_mut().item_spacing.y = 0.0;
+ 					self.account_switch_entry(ui, state);
++					if state.user.is_some() {
++						row_divider(ui);
++					}
+ 					self.copy_user_id_row(ui, state);
+ 				});
+ 			});
+@@ -601,7 +630,7 @@ impl MessagingUi {
+ 		}
+ 	}
+ 
+-	/// Name, handle and current custom status, grouped on the sunken card Discord uses.
++	/// Name, handle, badges, pronouns and the start of the bio, as Discord's popout shows them.
+ 	fn account_identity_card(
+ 		&mut self,
+ 		ui: &mut egui::Ui,
+@@ -625,17 +654,47 @@ impl MessagingUi {
+ 						.wrap(),
+ 				);
+ 				if let Some(profile) = profile {
+-					ui.add(
+-						egui::Label::new(
+-							design::medium(
+-								ui,
+-								crate::streamer_mode::personal(&profile.username),
+-								14.0,
++					// Serein Mods: Discord lists the badges on a bordered pill after the username.
++					let catalog = profile.badge_catalog.as_deref();
++					let badges: Vec<_> = model::badges::displayed_badges(&profile.badges, catalog)
++						.into_iter()
++						.filter(|badge| badge.icon_key().is_some())
++						.collect();
++					ui.horizontal_wrapped(|ui| {
++						ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
++						ui.add(
++							egui::Label::new(
++								design::medium(
++									ui,
++									crate::streamer_mode::personal(&profile.username),
++									14.0,
++								)
++								.color(colors.text),
+ 							)
+-							.color(colors.muted),
+-						)
+-						.wrap(),
+-					);
++							.wrap(),
++						);
++						if !badges.is_empty() {
++							egui::Frame::new()
++								.stroke(egui::Stroke::new(1.0, colors.border))
++								.corner_radius(6)
++								.inner_margin(egui::Margin::symmetric(4, 2))
++								.show(ui, |ui| {
++									ui.horizontal(|ui| {
++										ui.spacing_mut().item_spacing.x = 2.0;
++										for badge in &badges {
++											crate::badges::badge_icon(
++												ui,
++												&mut self.avatars,
++												badge,
++												catalog,
++												18.0,
++												state.demo,
++											);
++										}
++									});
++								});
++						}
++					});
+ 					if !profile.pronouns.is_empty() {
+ 						ui.add(
+ 							egui::Label::new(
+@@ -646,6 +705,22 @@ impl MessagingUi {
+ 							.wrap(),
+ 						);
+ 					}
++					// Serein Mods: the start of "About Me", as Discord's popout shows it.
++					let bio = profile.bio.trim();
++					if !bio.is_empty() {
++						ui.add_space(6.0);
++						let mut job = egui::text::LayoutJob::single_section(
++							bio.to_owned(),
++							egui::TextFormat::simple(egui::FontId::proportional(14.0), colors.text),
++						);
++						job.wrap = egui::text::TextWrapping {
++							max_width: ui.available_width(),
++							max_rows: 4,
++							break_anywhere: false,
++							overflow_character: Some('…'),
++						};
++						ui.add(egui::Label::new(job).selectable(false));
++					}
+ 				} else if state.own_profile.loading {
+ 					// The username line every loaded profile adds under the name. Only a first
+ 					// load is sketched: a reload keeps the shown profile silently (owner decision).
+@@ -667,26 +742,6 @@ impl MessagingUi {
+ 						},
+ 					);
+ 				}
+-				if !self.own_presence.custom_status.is_empty() {
+-					ui.add_space(10.0);
+-					let (line, _) = ui
+-						.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+-					ui.painter().rect_filled(line, 0, colors.border);
+-					ui.add_space(10.0);
+-					let status = &self.own_presence.custom_status;
+-					let art =
+-						crate::status_emoji::art(ui.ctx(), &mut self.avatars, status, 20.0, state.demo);
+-					ui.horizontal_wrapped(|ui| {
+-						ui.spacing_mut().item_spacing.x = 6.0;
+-						let text = crate::status_emoji::lead(ui, art, status, 20.0);
+-						if !text.is_empty() {
+-							ui.add(
+-								egui::Label::new(RichText::new(text).size(14.0).color(colors.text))
+-									.wrap(),
+-							);
+-						}
+-					});
+-				}
+ 				if let Some(error) = state.own_profile.error {
+ 					ui.add_space(6.0);
+ 					ui.add(
+@@ -819,24 +874,123 @@ impl MessagingUi {
+ 		}
+ 	}
+ 
+-	/// Custom status row: smiley to write one, pencil once a status is set.
+-	fn account_custom_status_row(&mut self, ui: &mut egui::Ui) {
++	/// Serein Mods: Discord's thought bubble beside the avatar, showing the custom status or a
++	/// prompt to set one. Clicking it opens the custom status editor. Returns its bounds.
++	fn account_status_bubble(
++		&mut self,
++		ui: &mut egui::Ui,
++		avatar: egui::Rect,
++		banner: egui::Rect,
++		demo: bool,
++	) -> Option<egui::Rect> {
+ 		let colors = design::palette(ui);
+-		let set = !self.own_presence.custom_status.is_empty();
+-		let label = if set {
++		let left = avatar.right() + 10.0;
++		let right = banner.right() - 12.0;
++		if right - left < 80.0 {
++			return None;
++		}
++		let status = self.own_presence.custom_status.clone();
++		let set = !status.trim().is_empty();
++		let art = if set {
++			crate::status_emoji::art(ui.ctx(), &mut self.avatars, &status, 16.0, demo)
++		} else {
++			None
++		};
++		let (emoji, rest) = model::split_custom_status(&status);
++		let art = art.filter(|_| emoji.is_some());
++		let plain = crate::status_emoji::plain(&status);
++		let prompt =
++			crate::i18n::translate("account-menu-custom-status-editor-what-s-on-your-mind");
++		let (text, color, italics): (&str, egui::Color32, bool) = if !set {
++			(prompt.as_str(), colors.muted, true)
++		} else if art.is_some() {
++			(rest, colors.text, false)
++		} else {
++			(&*plain, colors.text, false)
++		};
++		let lead = if art.is_some() || !set { 20.0 } else { 0.0 };
++		let mut format = egui::TextFormat::simple(egui::FontId::proportional(13.0), color);
++		format.italics = italics;
++		let mut job = egui::text::LayoutJob::default();
++		job.append(text, lead, format);
++		job.wrap = egui::text::TextWrapping {
++			max_width: right - left - 32.0,
++			max_rows: 2,
++			break_anywhere: false,
++			overflow_character: Some('…'),
++		};
++		let galley = ui.painter().layout_job(job);
++		let size = galley.size() + vec2(24.0, 16.0);
++		let bubble = egui::Rect::from_min_size(
++			egui::pos2(left + 8.0, banner.bottom() + 2.0),
++			vec2(size.x.max(48.0), size.y.max(34.0)),
++		);
++		let label = crate::i18n::translate(if set {
+ 			"account-menu-custom-status-edit"
+ 		} else {
+ 			"account-menu-custom-status-set"
++		});
++		let response = ui
++			.interact(
++				bubble,
++				ui.id().with("account-status-bubble"),
++				egui::Sense::click(),
++			)
++			.on_hover_cursor(egui::CursorIcon::PointingHand);
++		response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
++		let hot = response.hovered() || response.has_focus();
++		let stroke = egui::Stroke::new(1.0, if hot { colors.muted } else { colors.border });
++		let painter = ui.painter();
++		painter.circle(
++			egui::pos2(left + 1.0, bubble.top() + 1.0),
++			4.0,
++			colors.base,
++			stroke,
++		);
++		painter.rect(bubble, 14, colors.base, stroke, egui::StrokeKind::Inside);
++		let text_at = egui::pos2(
++			bubble.left() + 12.0,
++			bubble.center().y - galley.size().y * 0.5,
++		);
++		let first_row = egui::pos2(text_at.x + 8.0, text_at.y + 8.5);
++		painter.galley(text_at, galley, color);
++		if let Some(art) = art {
++			art.paint_at(
++				ui,
++				egui::Rect::from_center_size(first_row, egui::Vec2::splat(16.0)),
++			);
++		} else if !set {
++			painter.circle_filled(first_row, 8.0, colors.muted);
++			icons::paint(
++				painter,
++				icons::Icon::Plus,
++				egui::Rect::from_center_size(first_row, egui::Vec2::splat(12.0)),
++				colors.base,
++			);
++		}
++		let response = if set {
++			response.on_hover_text(plain.into_owned())
++		} else {
++			response.on_hover_text(label)
+ 		};
+-		let text = design::medium(ui, crate::i18n::translate_if_key(label), 14.0)
+-			.color(colors.text_strong);
++		if response.clicked() {
++			self.open_custom_status_editor();
++		}
++		Some(bubble)
++	}
++
++	/// Serein Mods: Discord's "Edit Profile" row, opening the Profile settings page.
++	fn edit_profile_row(&mut self, ui: &mut egui::Ui) {
++		let colors = design::palette(ui);
+ 		let response = ui
+ 			.scope(|ui| {
+ 				let width = ui.available_width();
+ 				ui.spacing_mut().button_padding = vec2(34.0, 10.0);
+ 				ui.add(
+ 					egui::Button::new(())
+-						.left_text(text)
++						.left_text(
++							design::medium(ui, "Edit Profile", 14.0).color(colors.text_strong),
++						)
+ 						.frame_when_inactive(false)
+ 						.corner_radius(6)
+ 						.min_size(vec2(width, 40.0)),
+@@ -845,19 +999,16 @@ impl MessagingUi {
+ 			.inner;
+ 		icons::paint(
+ 			ui.painter(),
+-			if set {
+-				icons::Icon::Pencil
+-			} else {
+-				icons::Icon::Smile
+-			},
++			icons::Icon::Pencil,
+ 			egui::Rect::from_center_size(
+ 				egui::pos2(response.rect.left() + 17.0, response.rect.center().y),
+-				egui::Vec2::splat(17.0),
++				egui::Vec2::splat(16.0),
+ 			),
+ 			colors.muted,
+ 		);
+ 		if response.clicked() {
+-			self.open_custom_status_editor();
++			self.account_menu.close = true;
++			self.open_profile_settings(None);
+ 		}
+ 	}
+ 	/// Opens the custom status dialog on the current status, as its pencil does.
+@@ -1020,9 +1171,12 @@ impl MessagingUi {
+ 						self.account_menu.picker.dismiss(state, &mut Vec::new());
+ 						self.account_menu.picking = false;
+ 					} else {
+-						self.account_menu
+-							.picker
+-							.open_choice(state, channel, &button, emoji.is_some());
++						self.account_menu.picker.open_choice(
++							state,
++							channel,
++							&button,
++							emoji.is_some(),
++						);
+ 						self.account_menu.picking = true;
+ 					}
+ 				}
+@@ -1187,6 +1341,20 @@ fn menu_card(ui: &mut egui::Ui, fill: egui::Color32, add: impl FnOnce(&mut egui:
+ 		});
+ }
+ 
++/// Serein Mods: the hairline Discord draws between rows on a popout card.
++fn row_divider(ui: &mut egui::Ui) {
++	let colors = design::palette(ui);
++	let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
++	let y = rect.center().y;
++	ui.painter().line_segment(
++		[
++			egui::pos2(rect.left() + 10.0, y),
++			egui::pos2(rect.right() - 10.0, y),
++		],
++		egui::Stroke::new(1.0, colors.border),
++	);
++}
++
+ pub(super) fn presence_status_key(status: PresenceStatus) -> &'static str {
+ 	match status {
+ 		PresenceStatus::Online => "status-online",
+@@ -1508,7 +1676,7 @@ mod tests {
+ 					&mut view,
+ 					&mut state,
+ 					size,
+-					locate(&text, "Set a custom status"),
++					locate(&text, "What's on your mind?"),
+ 				);
+ 				assert!(view.account_menu.custom_open);
+ 				// A bounded draft is separate from the value published by the host.
+diff --git a/crates/ui/src/profiles.rs b/crates/ui/src/profiles.rs
+index 60dc4845..9d991143 100644
+--- a/crates/ui/src/profiles.rs
++++ b/crates/ui/src/profiles.rs
+@@ -543,7 +543,7 @@ pub(crate) fn activity_list(
+ }
+ 
+ /// Discord's "In voice" card: who is there, the channel and its server, and a Join button.
+-fn voice_card(
++pub(crate) fn voice_card(
+ 	ui: &mut egui::Ui,
+ 	state: &State,
+ 	user: &User,

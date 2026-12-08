@@ -1,0 +1,49 @@
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index b91a3f9b..7741e644 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -1124,7 +1124,18 @@ impl MessagingUi {
+ 								} else if response.clicked() {
+ 									selected = Some(channel.id);
+ 								}
+-								if !open_chat && response.double_clicked() {
++								// As in Discord, one click on a voice channel joins it as well as opening
++								// it; the channel already joined only opens. The join path rechecks
++								// permissions, capacity and call switching, as a double click did.
++								let in_this_call = state
++									.voice
++									.active
++									.as_ref()
++									.is_some_and(|call| call.channel == channel.id);
++								if !open_chat
++									&& !in_this_call
++									&& (response.clicked() || response.double_clicked())
++								{
+ 									self.voice_join = Some(channel.id);
+ 								}
+ 								paint_shelf_rule(
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index c6dd4664..c19109e2 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -990,7 +990,19 @@ impl MessagingUi {
+ 				if entry.participant.streaming {
+ 					self.stream_preview_popup(ui, &row, state, entry);
+ 				}
+-				if let Some(user) = user {
++				// As in Discord, clicking someone who is live (their row or LIVE pill) opens the
++				// stream: the preview's Watch path joins the call first when needed, then
++				// watches and brings the stage into view. Other rows keep the profile popout.
++				let watch_click = entry.participant.streaming
++					&& !own
++					&& row.clicked()
++					&& (self.watching(state, entry.channel, entry.participant.user)
++						|| self.can_watch(state, entry.channel, entry.participant.user));
++				if watch_click {
++					self.stream_preview_watch = Some((entry.channel, entry.participant.user));
++					self.stream_preview_hover = None;
++					self.stream_preview_open = None;
++				} else if let Some(user) = user {
+ 					self.profile.person_click(ui, &row, None, user);
+ 				}
+ 			},

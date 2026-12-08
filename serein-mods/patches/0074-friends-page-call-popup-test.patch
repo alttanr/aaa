@@ -1,0 +1,13 @@
+diff --git a/crates/ui/src/interface_ui.rs b/crates/ui/src/interface_ui.rs
+index 099cbdd6..d19be503 100644
+--- a/crates/ui/src/interface_ui.rs
++++ b/crates/ui/src/interface_ui.rs
+@@ -1742,6 +1742,8 @@ mod tests {
+ 		state.gateway_connected = true;
+ 		client.view.voice_available = true;
+ 		state.voice.incoming = Some(Id(40));
++		// Serein Mods: the ringing popup (patch 0056) is laid out invisibly on its first frame.
++		client.frame(&mut state, vec![]);
+ 		click(&mut client, &mut state, "Answer");
+ 		assert_eq!(
+ 			state.voice.active.as_ref().map(|call| call.channel),

@@ -1,0 +1,630 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 5d22b10..24b88ad 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -2365,7 +2365,8 @@ impl Desktop {
+ 			} else {
+ 				ui::design::Channel::Stable
+ 			},
+-			version: env!("CARGO_PKG_VERSION"),
++			// Serein Mods: an aaa release shows its own release version.
++			version: updater::VERSION,
+ 		};
+ 		messaging.notification_test_available =
+ 			demo && std::env::args().any(|arg| arg == "--demo-system-notifications");
+diff --git a/apps/desktop/src/updater.rs b/apps/desktop/src/updater.rs
+index ee2436b..f175b1b 100644
+--- a/apps/desktop/src/updater.rs
++++ b/apps/desktop/src/updater.rs
+@@ -19,9 +19,33 @@ mod delta;
+ mod install;
+ 
+ const RELEASES: &str = "https://api.github.com/repos/ViceVerse-cz/Serein/releases";
++/// Serein Mods: the aaa build (`SEREIN_MODS_AAA` set) updates itself from its own GitHub
++/// releases: it downloads quietly, and the new aaa.exe replaces the old one when aaa closes.
++pub(crate) const AAA: bool = option_env!("SEREIN_MODS_AAA").is_some();
++/// Serein Mods: the `owner/name` repository whose releases aaa.exe updates from.
++const AAA_REPO: &str = match option_env!("SEREIN_MODS_UPDATE_REPO") {
++	Some(repo) => repo,
++	None => "alttanr/aaa",
++};
++/// The running version: an aaa release build carries its release version (`1.YYYYMMDD.N`).
++pub(crate) const VERSION: &str = match option_env!("SEREIN_MODS_AAA_VERSION") {
++	Some(version) => version,
++	None => env!("CARGO_PKG_VERSION"),
++};
++/// What the status lines call this app.
++const APP: &str = if AAA { "aaa" } else { "Serein" };
++fn releases_url() -> String {
++	if AAA {
++		format!("https://api.github.com/repos/{AAA_REPO}/releases")
++	} else {
++		RELEASES.to_owned()
++	}
++}
+ const MAX_METADATA: usize = 2 * 1024 * 1024;
+ const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
+-const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
++/// How often a running app checks again; it also checks once at launch. Serein Mods: aaa
++/// checks every 6 hours, otherwise only when "Check for updates" is clicked.
++const CHECK_INTERVAL: Duration = Duration::from_secs(if AAA { 6 * 60 * 60 } else { 60 * 60 });
+ const LOG_RELEASES: usize = 30;
+ const LOG_NOTES: usize = 16 * 1024;
+ const LOG_ITEMS: usize = 60;
+@@ -85,6 +109,12 @@ pub struct Updater {
+ 	demo_available: bool,
+ 	demo_ready: bool,
+ 	log: Option<Vec<ui::updates::LogEntry>>,
++	/// Serein Mods (aaa): the install helper is being prepared in the background.
++	preparing: bool,
++	/// Serein Mods (aaa): preparing the helper failed; retried after the next download.
++	prepare_failed: bool,
++	/// Serein Mods (aaa): reopen aaa after installing (Restart to update), not just on close.
++	relaunch: bool,
+ }
+ impl Updater {
+ 	pub fn new(demo: bool) -> Self {
+@@ -105,6 +135,9 @@ impl Updater {
+ 			demo_available: false,
+ 			demo_ready: false,
+ 			log: None,
++			preparing: false,
++			prepare_failed: false,
++			relaunch: false,
+ 		}
+ 	}
+ 
+@@ -149,9 +182,36 @@ impl Updater {
+ 			view.supported = true;
+ 			return false;
+ 		}
+-		// Serein Mods: an in-app update would replace this build and drop the mods, so the
+-		// Serein Mods updater rebuilds new releases instead.
+-		let supported = false;
++		// Serein Mods: an in-app update from upstream would replace this build and drop the
++		// mods, so only the aaa build updates in-app, from its own releases; it always
++		// downloads automatically and has one channel.
++		let supported = AAA && cfg!(windows);
++		// Serein Mods: other builds never check upstream Serein at all; new Serein versions
++		// arrive as patches.
++		if !AAA {
++			if let Some(job) = &self.job {
++				job.cancel.store(true, Ordering::Relaxed);
++			}
++			view.supported = false;
++			view.busy = false;
++			view.available = false;
++			view.ready = false;
++			view.progress = None;
++			view.status = "This build doesn't update itself; Serein updates arrive as patches.".into();
++			return false;
++		}
++		if AAA {
++			view.auto_update = true;
++			view.nightly = false;
++			// Restart to update: install now and reopen. Before the helper is ready, this
++			// waits for it; once it is, the app closes for the install.
++			if restart && self.staged.is_some() {
++				self.relaunch = true;
++				if self.armed {
++					self.close_requested = true;
++				}
++			}
++		}
+ 		view.supported = supported;
+ 		view.flatpak = install::flatpak_session();
+ 		view.linux_update_cmd = install::linux_package_manager_update_command().map(str::to_owned);
+@@ -205,9 +265,17 @@ impl Updater {
+ 							Ok(Outcome::Checked(package, log)) => {
+ 								self.log = Some(log);
+ 								self.status = package.as_ref().map_or_else(
+-									|| "Serein is up to date on this channel.".into(),
++									|| {
++										if AAA {
++											"aaa is up to date.".into()
++										} else {
++											"Serein is up to date on this channel.".into()
++										}
++									},
+ 									|p| {
+-										if install::flatpak_session() {
++										if AAA {
++											format!("aaa {} is available. Downloading…", p.version)
++										} else if install::flatpak_session() {
+ 											format!(
+ 												"Serein {} is available. Update with `flatpak update` or your Software center.",
+ 												p.version,
+@@ -234,11 +302,25 @@ impl Updater {
+ 							}
+ 							Ok(Outcome::Downloaded(stage)) => {
+ 								self.staged = Some(stage);
++								self.prepare_failed = false;
+ 								self.status =
+ 									"Update downloaded and verified. Restart when you are ready."
+ 										.into();
+ 							}
+ 							Ok(Outcome::Cleaned) => {}
++							Ok(Outcome::Prepared(helper)) if AAA => {
++								// Serein Mods: armed quietly; the install runs when aaa closes.
++								self.preparing = false;
++								self.helper = Some(helper);
++								self.armed = true;
++								self.close_requested = self.relaunch;
++								self.status = format!(
++									"aaa {} is ready. It installs when aaa closes, or restart now.",
++									self.package
++										.as_ref()
++										.map_or("update", |package| package.version.as_str())
++								);
++							}
+ 							Ok(Outcome::Prepared(helper)) => {
+ 								self.helper = Some(helper);
+ 								self.armed = true;
+@@ -247,6 +329,10 @@ impl Updater {
+ 									"Update ready. Close Serein to install and restart.".into();
+ 							}
+ 							Err(error) => {
++								if std::mem::take(&mut self.preparing) {
++									self.prepare_failed = true;
++									self.relaunch = false;
++								}
+ 								self.auto_download = false;
+ 								self.status = error;
+ 								self.next_check = Instant::now() + CHECK_INTERVAL;
+@@ -275,7 +361,15 @@ impl Updater {
+ 					.map_err(|_| "Could not clear old update storage.".to_owned())?;
+ 					Ok(Outcome::Cleaned)
+ 				});
+-			} else if restart && self.staged.is_some() && !self.armed {
++			} else if self.staged.is_some()
++				&& !self.armed
++				&& (if AAA {
++					// Serein Mods: a verified download gets its install helper straight away.
++					self.helper.is_none() && !self.prepare_failed
++				} else {
++					restart
++				}) {
++				self.preparing = AAA;
+ 				let stage = self.staged.as_ref().expect("checked stage");
+ 				let directory = stage.directory.clone();
+ 				let installation = stage.installation.clone();
+@@ -295,7 +389,12 @@ impl Updater {
+ 					.map_err(|_| "Could not prepare the update restart.".to_owned())??;
+ 					Ok(Outcome::Prepared(helper))
+ 				});
+-				self.status = "Preparing to restart…".into();
++				self.status = if AAA {
++					"Getting the update ready…"
++				} else {
++					"Preparing to restart…"
++				}
++				.into();
+ 			} else if supported
+ 				&& (download || (view.auto_update && self.auto_download))
+ 				&& self.package.is_some()
+@@ -308,7 +407,7 @@ impl Updater {
+ 					.expect("a supported platform's checked package has a downloadable archive")
+ 					.size;
+ 				self.auto_download = false;
+-				self.status = format!("Downloading Serein {}…", package.version);
++				self.status = format!("Downloading {APP} {}…", package.version);
+ 				self.start(runtime, ctx, total, move |cancel, progress| {
+ 					download_package(package, cancel, progress)
+ 				});
+@@ -393,6 +492,12 @@ impl Updater {
+ 	}
+ 
+ 	pub fn cancel_restart(&mut self) {
++		// Serein Mods: aaa stays armed to install on close; only the immediate restart stops.
++		if AAA {
++			self.relaunch = false;
++			self.close_requested = false;
++			return;
++		}
+ 		self.armed = false;
+ 		self.close_requested = false;
+ 		if let Some(job) = &self.job {
+@@ -407,13 +512,19 @@ impl Updater {
+ 		}
+ 		let handing_off = self.staged.is_some();
+ 		if handing_off {
++			// Serein Mods: aaa's helper reopens the app only after Restart to update.
++			let contents: &[u8] = match (AAA, self.relaunch) {
++				(false, _) => b"",
++				(true, true) => b"restart",
++				(true, false) => b"close",
++			};
+ 			std::fs::write(
+ 				&self
+ 					.helper
+ 					.as_ref()
+ 					.ok_or("No update helper is ready.")?
+ 					.marker,
+-				[],
++				contents,
+ 			)
+ 			.map_err(|_| "Could not hand off the update to the installer.".to_owned())?;
+ 			self.staged = None; // The helper owns cleanup after this handoff.
+@@ -447,7 +558,11 @@ fn client() -> Result<wreq::Client, String> {
+ 	wreq::Client::builder()
+ 		.https_only(true)
+ 		.no_proxy()
+-		.user_agent(concat!("Serein/", env!("CARGO_PKG_VERSION")))
++		.user_agent(if AAA {
++			"aaa-updater"
++		} else {
++			concat!("Serein/", env!("CARGO_PKG_VERSION"))
++		})
+ 		.connect_timeout(Duration::from_secs(10))
+ 		.read_timeout(Duration::from_secs(30))
+ 		.timeout(Duration::from_secs(600))
+@@ -537,6 +652,10 @@ fn release_version(tag: &str) -> Option<semver::Version> {
+ 	semver::Version::parse(tag.strip_prefix('v')?).ok()
+ }
+ fn asset_name(tag: &str) -> Option<String> {
++	if AAA {
++		return (cfg!(windows) && cfg!(target_arch = "x86_64"))
++			.then(|| format!("aaa-{tag}-Windows-X64.zip"));
++	}
+ 	if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+ 		return install::appimage_session().then(|| format!("serein-{tag}-Linux-X64.AppImage"));
+ 	}
+@@ -557,6 +676,10 @@ fn asset_name(tag: &str) -> Option<String> {
+ 	Some(format!("serein-{tag}-{os}-{arch}.zip"))
+ }
+ fn on_channel(release: &Release, version: &semver::Version, nightly: bool) -> bool {
++	// Serein Mods: aaa has one channel, its published (non-draft, non-prerelease) releases.
++	if AAA {
++		return !release.draft && !release.prerelease && version.pre.is_empty();
++	}
+ 	let is_nightly = version.pre.as_str().starts_with("nightly.");
+ 	!release.draft
+ 		&& ((nightly && release.prerelease && is_nightly)
+@@ -693,11 +816,12 @@ fn select_release(
+ 			return Err("The release asset metadata is invalid.".into());
+ 		}
+ 		let expected = format!(
+-			"https://github.com/ViceVerse-cz/Serein/releases/download/{}/{name}",
++			"https://github.com/{}/releases/download/{}/{name}",
++			if AAA { AAA_REPO } else { "ViceVerse-cz/Serein" },
+ 			release.tag_name
+ 		);
+ 		if asset.browser_download_url != expected {
+-			return Err("The asset is not from the Serein release repository.".into());
++			return Err(format!("The asset is not from the {APP} release repository."));
+ 		}
+ 		Ok(asset.clone())
+ 	};
+@@ -723,19 +847,22 @@ async fn check_release(
+ 	cancel: Arc<AtomicBool>,
+ ) -> Result<(Option<Package>, Vec<ui::updates::LogEntry>), String> {
+ 	let client = client()?;
+-	let endpoint = if nightly {
+-		format!("{RELEASES}?per_page=100")
++	let releases = releases_url();
++	// Serein Mods: aaa reads its release list so the update log shows every new version.
++	let list = nightly || AAA;
++	let endpoint = if list {
++		format!("{releases}?per_page=100")
+ 	} else {
+-		format!("{RELEASES}/latest")
++		format!("{releases}/latest")
+ 	};
+ 	let body = bounded_body(&client, &endpoint, MAX_METADATA, &cancel).await?;
+-	let releases = if nightly {
++	let releases = if list {
+ 		serde_json::from_slice::<Vec<Release>>(&body)
+ 	} else {
+ 		serde_json::from_slice::<Release>(&body).map(|r| vec![r])
+ 	}
+ 	.map_err(|_| "GitHub returned invalid release metadata.".to_owned())?;
+-	let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
++	let current = semver::Version::parse(VERSION)
+ 		.map_err(|_| "This build has an invalid version.".to_owned())?;
+ 	let log = release_log(&releases, nightly, &current);
+ 	select_release(releases, nightly, &current).map(|package| (package, log))
+@@ -966,5 +1093,52 @@ pub fn debug_check() -> Result<(), String> {
+ 		)] {
+ 		return Err(format!("Release notes parsed as {notes:?}."));
+ 	}
++	// Serein Mods: aaa takes the newest published release of its own repository only.
++	if AAA && cfg!(windows) && cfg!(target_arch = "x86_64") {
++		let asset = |name: String, repo: &str, tag: &str| Asset {
++			browser_download_url: format!("https://github.com/{repo}/releases/download/{tag}/{name}"),
++			name,
++			size: 10,
++		};
++		let release = |tag: &str, prerelease: bool, repo: &str| Release {
++			tag_name: tag.into(),
++			draft: false,
++			prerelease,
++			assets: vec![
++				asset(format!("aaa-{tag}-Windows-X64.zip"), repo, tag),
++				asset("SHA256SUMS.txt".into(), repo, tag),
++			],
++			published_at: None,
++			body: None,
++		};
++		let current = semver::Version::new(1, 20261208, 1);
++		let picked = select_release(
++			vec![
++				release("v1.20261208.2", false, AAA_REPO),
++				release("v1.20261209.1", true, AAA_REPO),
++			],
++			false,
++			&current,
++		)?
++		.ok_or("aaa: the newer release was not offered.")?;
++		if picked.version != "1.20261208.2"
++			|| picked
++				.archive
++				.as_ref()
++				.is_none_or(|archive| archive.name != "aaa-v1.20261208.2-Windows-X64.zip")
++		{
++			return Err("aaa: the wrong release or package was picked.".into());
++		}
++		if select_release(vec![release("v1.20261208.1", false, AAA_REPO)], false, &current)?
++			.is_some()
++		{
++			return Err("aaa: the running version was offered again.".into());
++		}
++		if select_release(vec![release("v1.20261208.3", false, "someone/else")], false, &current)
++			.is_ok()
++		{
++			return Err("aaa: a package from another repository was accepted.".into());
++		}
++	}
+ 	install::debug_check()
+ }
+diff --git a/apps/desktop/src/updater_install.rs b/apps/desktop/src/updater_install.rs
+index 17f4c17..acfbeb3 100644
+--- a/apps/desktop/src/updater_install.rs
++++ b/apps/desktop/src/updater_install.rs
+@@ -174,6 +174,14 @@ fn installation() -> Result<PathBuf, String> {
+ 			exe
+ 		}
+ 	};
++	// Serein Mods: aaa.exe is a single file that may sit in any folder and have any name; the
++	// update replaces just that file.
++	if super::AAA && cfg!(windows) {
++		return exe
++			.parent()
++			.map(Path::to_owned)
++			.ok_or_else(|| "Cannot locate the folder aaa.exe is in.".to_owned());
++	}
+ 	if cfg!(target_os = "macos") {
+ 		let app = exe
+ 			.parent()
+@@ -211,6 +219,19 @@ fn installation() -> Result<PathBuf, String> {
+ 	}
+ }
+ 
++/// Serein Mods: the running aaa.exe's file name, which the update keeps (it may be renamed).
++fn aaa_exe_name() -> Result<String, String> {
++	std::env::current_exe()
++		.ok()
++		.and_then(|exe| exe.file_name()?.to_str().map(str::to_owned))
++		.filter(|name| {
++			name.to_ascii_lowercase().ends_with(".exe")
++				&& !name.contains(['/', '\\', ':'])
++				&& name.len() <= 200
++		})
++		.ok_or_else(|| "Cannot read aaa.exe's file name.".to_owned())
++}
++
+ pub(super) fn create_stage() -> Result<Staged, String> {
+ 	let installation = installation()?;
+ 	let parent = if cfg!(any(target_os = "macos", target_os = "linux")) {
+@@ -651,7 +672,12 @@ pub(super) fn unpack(
+ 			.next()
+ 			.and_then(|p| p.as_os_str().to_str())
+ 			.ok_or("Invalid package path.")?;
+-		if cfg!(target_os = "macos") {
++		if super::AAA && cfg!(windows) {
++			// Serein Mods: an aaa package holds aaa.exe and nothing else.
++			if path != Path::new("aaa.exe") {
++				return Err("The update contains unexpected package content.".into());
++			}
++		} else if cfg!(target_os = "macos") {
+ 			if top != "Serein.app" && !WINDOWS_FILES.contains(&top) {
+ 				return Err("The update contains unexpected package content.".into());
+ 			}
+@@ -719,7 +745,18 @@ pub(super) fn unpack(
+ 			let _ = mode;
+ 		}
+ 	}
+-	if cfg!(target_os = "macos") {
++	if super::AAA && cfg!(windows) {
++		// Serein Mods: the aaa package is aaa.exe alone; it takes the running file's name.
++		let exe = destination.join("aaa.exe");
++		if !exe.is_file() {
++			return Err("The update does not contain aaa.exe.".into());
++		}
++		let name = aaa_exe_name()?;
++		if name != "aaa.exe" {
++			fs::rename(&exe, destination.join(&name))
++				.map_err(|_| "Cannot stage the new aaa.exe.".to_owned())?;
++		}
++	} else if cfg!(target_os = "macos") {
+ 		if !destination
+ 			.join("Serein.app/Contents/MacOS/serein")
+ 			.is_file()
+@@ -863,15 +900,35 @@ pub(super) fn prepare_restart(
+ 	#[cfg(windows)]
+ 	let mut child = {
+ 		let script = directory.join("install.ps1");
+-		fs::write(&script, WINDOWS_HELPER)
+-			.map_err(|_| "Cannot prepare the update helper.".to_owned())?;
+-		let plan = serde_json::json!({
+-			"installation": installation,
+-			"parent": std::process::id(),
+-			"files": WINDOWS_FILES,
+-			"marker": marker,
+-			"version": version,
+-		});
++		fs::write(
++			&script,
++			if super::AAA {
++				AAA_HELPER
++			} else {
++				WINDOWS_HELPER
++			},
++		)
++		.map_err(|_| "Cannot prepare the update helper.".to_owned())?;
++		let plan = if super::AAA {
++			let name = aaa_exe_name()?;
++			if !directory.join("package").join(&name).is_file() {
++				return Err("The staged aaa.exe is missing.".into());
++			}
++			serde_json::json!({
++				"installation": installation,
++				"parent": std::process::id(),
++				"exe": name,
++				"marker": marker,
++			})
++		} else {
++			serde_json::json!({
++				"installation": installation,
++				"parent": std::process::id(),
++				"files": WINDOWS_FILES,
++				"marker": marker,
++				"version": version,
++			})
++		};
+ 		fs::write(
+ 			directory.join("plan.json"),
+ 			serde_json::to_vec(&plan).map_err(|_| "Cannot encode the update plan.".to_owned())?,
+@@ -900,7 +957,8 @@ pub(super) fn prepare_restart(
+ 	}
+ 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+ 	{
+-		for _ in 0..200 {
++		// Serein Mods: aaa prepares in the background, so a cold PowerShell start may take longer.
++		for _ in 0..if super::AAA { 1000 } else { 200 } {
+ 			if ready.is_file() {
+ 				return Ok(Prepared { marker, child });
+ 			}
+@@ -966,6 +1024,70 @@ fi
+ #[cfg(target_os = "linux")]
+ const LINUX_HELPER: &str = include_str!("updater_linux.sh");
+ 
++/// Serein Mods: aaa's install helper. It waits, hidden, until aaa exits after writing the
++/// commit marker ("close" or "restart"); a marker-less exit (crash, shutdown) installs nothing.
++/// It swaps in the new aaa.exe, keeping the old one until the new one is in place, and reopens
++/// aaa only for "restart" (or to put things back after a failed swap).
++#[cfg(windows)]
++const AAA_HELPER: &str = r#"$ErrorActionPreference = 'Stop'
++$stage = $PSScriptRoot
++$plan = Get-Content -LiteralPath (Join-Path $stage 'plan.json') -Raw -Encoding UTF8 | ConvertFrom-Json
++$installation = [string]$plan.installation
++$exe = [string]$plan.exe
++[IO.File]::WriteAllText((Join-Path $stage 'helper-ready'), [string]$PID)
++while (!(Test-Path -LiteralPath $plan.marker)) {
++  if (!(Get-Process -Id $plan.parent -ErrorAction SilentlyContinue)) {
++    if (Test-Path -LiteralPath $plan.marker) { break }
++    exit
++  }
++  Start-Sleep -Seconds 1
++}
++$reopen = ([IO.File]::ReadAllText([string]$plan.marker)).Trim() -eq 'restart'
++$process = Get-Process -Id $plan.parent -ErrorAction SilentlyContinue
++if ($process -and !$process.WaitForExit(120000)) { exit }
++$target = Join-Path $installation $exe
++$source = Join-Path (Join-Path $stage 'package') $exe
++$backup = Join-Path $stage 'previous'
++[IO.Directory]::CreateDirectory($backup) | Out-Null
++$saved = Join-Path $backup $exe
++$moved = $false
++try {
++  for ($try = 0; $try -lt 20; $try++) {
++    try { Move-Item -LiteralPath $target -Destination $saved; $moved = $true; break }
++    catch { Start-Sleep -Milliseconds 500 }
++  }
++  if (!$moved) { throw 'aaa.exe is still in use' }
++  Move-Item -LiteralPath $source -Destination $target
++  if ($reopen) { Start-Process -FilePath $target -WorkingDirectory $installation }
++} catch {
++  if ($moved) {
++    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
++    Move-Item -LiteralPath $saved -Destination $target -ErrorAction SilentlyContinue
++  }
++  if ($reopen) { Start-Process -FilePath $target -WorkingDirectory $installation -ErrorAction SilentlyContinue }
++  exit 1
++}
++try {
++  [IO.File]::WriteAllText((Join-Path $stage 'installed'), '')
++} catch {
++}
++Get-ChildItem -LiteralPath $stage -Force |
++  Where-Object { $_.Name -notin @('owner', 'installed') } |
++  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
++$remaining = @(Get-ChildItem -LiteralPath $stage -Force |
++  Where-Object { $_.Name -notin @('owner', 'installed') })
++if ($remaining.Count -eq 0) {
++  Remove-Item -LiteralPath (Join-Path $stage 'installed') -Force -ErrorAction SilentlyContinue
++  if (Test-Path -LiteralPath (Join-Path $stage 'installed')) { exit 0 }
++  Remove-Item -LiteralPath (Join-Path $stage 'owner') -Force -ErrorAction SilentlyContinue
++  if (Test-Path -LiteralPath (Join-Path $stage 'owner')) { exit 0 }
++  Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
++  if (Test-Path -LiteralPath $stage) {
++    [IO.File]::WriteAllText((Join-Path $stage 'owner'), 'serein-updater-v1')
++  }
++}
++"#;
++
+ #[cfg(windows)]
+ const WINDOWS_HELPER: &str = r#"$ErrorActionPreference = 'Stop'
+ $stage = $PSScriptRoot
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index d298848..b1be80e 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -1,6 +1,9 @@
+ //! Device update preferences and host-owned status. No transport or filesystem work lives here.
+ use crate::{MessagingUi, design, icons};
+ 
++/// Serein Mods: the aaa build (`SEREIN_MODS_AAA` set) updates from its own releases.
++const AAA: bool = option_env!("SEREIN_MODS_AAA").is_some();
++
+ /// One release in the update log, already reduced to plain text by the host.
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub struct LogEntry {
+@@ -391,7 +394,11 @@ impl MessagingUi {
+ 					ui.vertical(|ui| {
+ 						ui.spacing_mut().item_spacing.y = 2.0;
+ 						ui.label(
+-							design::semibold(ui, format!("Serein {}", self.build.version), 17.0)
++							design::semibold(
++								ui,
++								format!("{} {}", if AAA { "aaa" } else { "Serein" }, self.build.version),
++								17.0,
++							)
+ 								.color(colors.text_strong),
+ 						);
+ 						ui.add(
+@@ -440,6 +447,8 @@ impl MessagingUi {
+ 						&mut self.updates.auto_update,
+ 					);
+ 				});
++				// Serein Mods: aaa has one release channel, so there is nothing to choose.
++				if !AAA {
+ 				design::card_divider(ui);
+ 				design::row(
+ 					ui,
+@@ -473,6 +482,7 @@ impl MessagingUi {
+ 							});
+ 					},
+ 				);
++				}
+ 				if !demo {
+ 					if self.updates.flatpak {
+ 						design::hint(
+@@ -699,7 +709,7 @@ impl MessagingUi {
+ 				if index > 0 {
+ 					design::card_divider(ui);
+ 				}
+-				let title = format!("Serein {}", entry.version);
++				let title = format!("{} {}", if AAA { "aaa" } else { "Serein" }, entry.version);
+ 				egui::CollapsingHeader::new(
+ 					design::semibold(ui, &title, 14.0).color(colors.text_strong),
+ 				)

@@ -1,0 +1,43 @@
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 2735f3f2..7c2e72d6 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -7869,6 +7869,7 @@ mod tests {
+ 						(false, &mut None),
+ 						(false, &mut None),
+ 						None,
++						None,
+ 					)
+ 				},
+ 			);
+diff --git a/crates/ui/src/voice/call_pip.rs b/crates/ui/src/voice/call_pip.rs
+index d352ce47..e724ba55 100644
+--- a/crates/ui/src/voice/call_pip.rs
++++ b/crates/ui/src/voice/call_pip.rs
+@@ -9,7 +9,7 @@
+ //! Pop Out moves the video into its own window, which can be moved to another monitor and
+ //! made fullscreen with a double-click. Closing that window puts the video back.
+ 
+-use super::{cover_image, fit_rect, participant_user};
++use super::{fit_camera, fit_rect, participant_user};
+ use crate::{MessagingUi, design};
+ use client_core::{Command, State, voice::Phase};
+ use egui::{Color32, Rect, Sense, pos2, vec2};
+@@ -128,7 +128,7 @@ impl MessagingUi {
+ 		guild: Option<Id>,
+ 	) {
+ 		match guild {
+-			Some(guild) => self.open_voice_channel(state, guild, channel, commands),
++			Some(guild) => self.open_call_channel(state, Some(guild), channel, commands),
+ 			None => {
+ 				self.guild = None;
+ 				if state.selected != Some(channel)
+@@ -317,7 +317,7 @@ impl MessagingUi {
+ 						);
+ 					}
+ 					(Some(texture), Source::Camera(_)) => {
+-						cover_image(ui, rect, texture.id, texture.size, false);
++						fit_camera(ui, rect, texture.id, texture.size, false);
+ 					}
+ 					(None, _) => {}
+ 				}

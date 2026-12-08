@@ -1,0 +1,75 @@
+diff --git a/crates/extensions/src/lib.rs b/crates/extensions/src/lib.rs
+index 0e2c3fa6..1e319870 100644
+--- a/crates/extensions/src/lib.rs
++++ b/crates/extensions/src/lib.rs
+@@ -242,6 +242,8 @@ pub enum InterfaceTweak {
+ 	Decor,
+ 	/// Serein Mods (VoiceMessages): record and send voice messages.
+ 	VoiceMessages,
++	/// Serein Mods (ShowHiddenChannels): list channels you cannot open, with a lock.
++	ShowHiddenChannels,
+ }
+ 
+ impl InterfaceTweak {
+@@ -278,6 +280,7 @@ impl InterfaceTweak {
+ 		Self::SpotifyShareCommands,
+ 		Self::Decor,
+ 		Self::VoiceMessages,
++		Self::ShowHiddenChannels,
+ 	];
+ }
+ 
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index bc73710a..2ae06fa9 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -625,6 +625,9 @@ impl MessagingUi {
+ 	/// Draws the conversation or channel sidebar for the current server or Home, with its
+ 	/// categories, request groups and voice participants, and returns a channel to open.
+ 	pub(super) fn channel_list(&mut self, ui: &mut egui::Ui, state: &mut State) -> Option<Id> {
++		// Serein Mods: Vencord's ShowHiddenChannels turns the same option on from the extension.
++		let show_hidden = self.show_hidden_channels
++			|| crate::interface_tweaks::on(ui.ctx(), extensions::InterfaceTweak::ShowHiddenChannels);
+ 		let voice_users = crate::profiles::voice_users(state);
+ 		let language = self.language;
+ 		let hide_muted = self
+@@ -646,7 +649,7 @@ impl MessagingUi {
+ 			gateway_connected: state.gateway_connected,
+ 			guild: self.guild,
+ 			selected: state.selected,
+-			show_hidden: self.show_hidden_channels,
++			show_hidden,
+ 			hide_muted,
+ 			relationships: state.relationship_view(),
+ 			requests_collapsed: self.message_requests_collapsed,
+@@ -669,7 +672,7 @@ impl MessagingUi {
+ 				state,
+ 				&self.channel_preferences,
+ 				scope,
+-				self.show_hidden_channels,
++				show_hidden,
+ 			);
+ 			let collapsed: BTreeSet<_> = self
+ 				.channel_preferences
+@@ -682,7 +685,7 @@ impl MessagingUi {
+ 				scope,
+ 				&roster,
+ 				&collapsed,
+-				self.show_hidden_channels,
++				show_hidden,
+ 				self.message_requests_collapsed,
+ 				ThreadRules { now, hide_muted },
+ 			);
+diff --git a/extensions/sdk/src/interface_tweaks.rs b/extensions/sdk/src/interface_tweaks.rs
+index d023e3b9..69c54c34 100644
+--- a/extensions/sdk/src/interface_tweaks.rs
++++ b/extensions/sdk/src/interface_tweaks.rs
+@@ -75,6 +75,8 @@ pub enum InterfaceTweak {
+ 	Decor,
+ 	/// Serein Mods (VoiceMessages): record and send voice messages.
+ 	VoiceMessages,
++	/// Serein Mods (ShowHiddenChannels): list channels you cannot open, with a lock.
++	ShowHiddenChannels,
+ }
+ 
+ /// Activation or panel output that sets the plugin's interface tweaks, preserving `Output`

@@ -1,0 +1,180 @@
+diff --git a/apps/desktop/src/watch.rs b/apps/desktop/src/watch.rs
+index 2e834fe7..f7007c28 100644
+--- a/apps/desktop/src/watch.rs
++++ b/apps/desktop/src/watch.rs
+@@ -73,7 +73,9 @@ impl Scheduled {
+ 			data = Vec::new();
+ 		}
+ 		let required = data.capacity().max(length);
+-		while self.pending.len() >= 8
++		// 60 fps pictures wait for the decode lead plus network jitter; eight pictures
++		// dropped decoded frames whenever that buffer grew past ~130 ms.
++		while self.pending.len() >= 24
+ 			|| self.bytes
+ 				+ required
+ 				+ self
+@@ -972,16 +974,17 @@ mod tests {
+ 			));
+ 			assert!(queue.store(picture));
+ 		}
+-		assert_eq!(queue.pending.len(), 8);
++		// 4K pictures reach the byte budget first: ten fit.
++		assert_eq!(queue.pending.len(), 10);
+ 		assert!(queue.bytes <= DECODED_BUDGET);
+ 		assert!(queue.latest.is_none());
+-		assert_eq!(queue.advance(now), Some(now + Duration::from_millis(228)));
++		assert_eq!(queue.advance(now), Some(now + Duration::from_millis(196)));
+ 		queue.advance(now + Duration::from_millis(260));
+ 		assert_eq!(queue.pending.len(), 5);
+ 		assert!(queue.latest.as_ref().unwrap().1);
+ 		assert!(queue.bytes + queue.latest.as_ref().unwrap().0.data.capacity() <= DECODED_BUDGET);
+ 		drop(queue);
+-		// A backend's RGBA fallback reaches the byte bound before the eight-picture bound.
++		// A backend's RGBA fallback reaches the byte bound before the picture-count bound.
+ 		let mut queue = Scheduled::default();
+ 		let pixels = vec![4; 3840 * 2160 * 4];
+ 		for n in 0..16 {
+diff --git a/crates/discord-voice/src/video_playout.rs b/crates/discord-voice/src/video_playout.rs
+index daed86f0..21954f31 100644
+--- a/crates/discord-voice/src/video_playout.rs
++++ b/crates/discord-voice/src/video_playout.rs
+@@ -1,12 +1,17 @@
+ //! Bounded decode scheduling. RTP clock ownership lives only in stream_sync.
+ use crate::{
+ 	Presentation,
+-	presentation::{DECODE_LEAD, MAX_AHEAD, MAX_LATE},
++	presentation::{DECODE_LEAD, MAX_AHEAD},
+ 	video_receive::Encoded,
+ };
+ use std::{collections::VecDeque, time::Instant};
+ const MAX_FRAMES: usize = 64;
+ const MAX_BYTES: usize = 8 * 1024 * 1024;
++/// Clearing the queue drops reference pictures and freezes the stream until a keyframe.
++/// Small clock corrections and late pictures are decoded in order instead; only a real
++/// discontinuity or a backlog this old still resets.
++const MAX_REWIND: std::time::Duration = std::time::Duration::from_millis(150);
++const MAX_BACKLOG: std::time::Duration = std::time::Duration::from_secs(1);
+ pub(crate) struct Timed {
+ 	pub frame: Encoded,
+ 	pub source: u32,
+@@ -81,13 +86,13 @@ impl Playout {
+ 		let rewind = self
+ 			.queue
+ 			.back()
+-			.is_some_and(|pending| deadline < pending.deadline);
++			.is_some_and(|pending| pending.deadline.saturating_duration_since(deadline) > MAX_REWIND);
+ 		let source_change = self
+ 			.queue
+ 			.back()
+ 			.is_some_and(|pending| pending.frame.user != user || pending.source != timed.source);
+ 		let ahead = deadline > now + MAX_AHEAD;
+-		let expired = now.saturating_duration_since(deadline) > MAX_LATE;
++		let expired = now.saturating_duration_since(deadline) > MAX_BACKLOG;
+ 		if rewind || source_change || ahead || expired {
+ 			self.stats.rewinds += u64::from(rewind);
+ 			self.stats.source_changes += u64::from(source_change);
+@@ -144,7 +149,7 @@ impl Playout {
+ 			.presentation
+ 			.as_ref()
+ 			.map_or(pending.deadline, |stamp| stamp.deadline(now));
+-		if now.saturating_duration_since(target) > MAX_LATE {
++		if now.saturating_duration_since(target) > MAX_BACKLOG {
+ 			self.stats.expired += 1;
+ 			let user = pending.frame.user;
+ 			self.clear();
+@@ -257,6 +262,16 @@ mod tests {
+ 		queue
+ 			.push_at(frame(0), now, Some(now + Duration::from_millis(100)))
+ 			.unwrap();
++		// A small clock correction keeps the reference chain.
++		let mut small = frame(1500);
++		small.frame.keyframe = false;
++		queue
++			.push_at(small, now, Some(now + Duration::from_millis(80)))
++			.unwrap();
++		queue.clear();
++		queue
++			.push_at(frame(0), now, Some(now + Duration::from_millis(300)))
++			.unwrap();
+ 		let mut prediction = frame(1500);
+ 		prediction.frame.keyframe = false;
+ 		assert_eq!(
+@@ -267,7 +282,7 @@ mod tests {
+ 		queue.push_at(frame(0), now, Some(now)).unwrap();
+ 		assert!(
+ 			queue
+-				.pop(now + MAX_LATE + Duration::from_millis(1))
++				.pop(now + MAX_BACKLOG + Duration::from_millis(1))
+ 				.is_err()
+ 		);
+ 		assert!(queue.deadline().is_none());
+diff --git a/crates/discord-voice/src/video_receive.rs b/crates/discord-voice/src/video_receive.rs
+index 309ca12f..d8851004 100644
+--- a/crates/discord-voice/src/video_receive.rs
++++ b/crates/discord-voice/src/video_receive.rs
+@@ -24,7 +24,9 @@ pub const MAX_SOURCES: usize = 16;
+ const MAX_DECODERS: usize = 8;
+ const QUEUE_BYTES: usize = 16 * 1024 * 1024;
+ const START_CODE: [u8; 4] = [0, 0, 0, 1];
+-const MAX_DECODE_AGE: Duration = Duration::from_millis(150);
++// A dropped prediction freezes the picture until a new keyframe arrives, so a short decoder
++// hiccup is cheaper to absorb than to recover from.
++const MAX_DECODE_AGE: Duration = Duration::from_millis(400);
+ 
+ #[path = "video_reorder.rs"]
+ mod reorder;
+@@ -697,7 +699,7 @@ impl Receivers {
+ /// Dropping the returned sender ends the thread and releases every decoder.
+ pub(crate) fn spawn_decoder(sink: VideoSink) -> Result<(DecoderQueue, Lost), &'static str> {
+ 	// Keep short bursts, but recover from a fresh keyframe instead of replaying stale video.
+-	let (send, receive) = sync_channel(16);
++	let (send, receive) = sync_channel(48);
+ 	let lost: Lost = Arc::new(Mutex::new(Vec::new()));
+ 	let report = lost.clone();
+ 	let counters = Arc::new(DecoderCounters::default());
+diff --git a/crates/discord-voice/src/video_reorder.rs b/crates/discord-voice/src/video_reorder.rs
+index 11fc11a8..6f2a9fdb 100644
+--- a/crates/discord-voice/src/video_reorder.rs
++++ b/crates/discord-voice/src/video_reorder.rs
+@@ -4,8 +4,9 @@ use std::{
+ 	time::{Duration, Instant},
+ };
+ 
+-const MAX_PACKETS: u64 = 512;
+-const MAX_BYTES: usize = 512 * 1024;
++// A 1440p keyframe can be ~1000 packets; a hole near its start must not reset the window.
++const MAX_PACKETS: u64 = 4096;
++const MAX_BYTES: usize = 4 * 1024 * 1024;
+ const MAX_PAYLOAD: usize = 4096;
+ const REPAIR_AGE: Duration = Duration::from_millis(120);
+ const MAX_REPAIR_AGE: Duration = Duration::from_millis(400);
+@@ -369,20 +370,23 @@ mod tests {
+ 		window.push(0, 1, false, &[1], now);
+ 		window.pop(now);
+ 		let payload = vec![1; MAX_PAYLOAD];
+-		for sequence in 2..=129 {
++		let fill = (MAX_BYTES / MAX_PAYLOAD) as u16;
++		for sequence in 2..=fill + 1 {
+ 			assert!(!window.push(sequence, 1, false, &payload, now));
+ 		}
+ 		assert_eq!(window.bytes, MAX_BYTES);
+-		assert!(window.push(130, 1, true, &payload, now));
++		let over = fill + 2;
++		assert!(window.push(over, 1, true, &payload, now));
+ 		assert_eq!(window.bytes, MAX_PAYLOAD);
+-		assert_eq!(window.pop(now).0.unwrap().sequence, 130);
+-		assert!(window.push(900, 2, true, &[1], now));
++		assert_eq!(window.pop(now).0.unwrap().sequence, over);
++		let far = over + 1 + MAX_PACKETS as u16;
++		assert!(window.push(far, 2, true, &[1], now));
+ 		window.pop(now);
+-		window.push(1412, 3, true, &[1], now);
++		window.push(far + 512, 3, true, &[1], now);
+ 		let (_, body) = window.nack(7, 9, now + REORDER_GRACE).unwrap();
+ 		assert!(body.len() <= 4 + MAX_REQUESTS * 4);
+ 		assert!(window.missing.len() < MAX_PACKETS as usize);
+-		assert!(window.push(1413, 3, true, &vec![1; MAX_PAYLOAD + 1], now));
++		assert!(window.push(far + 513, 3, true, &vec![1; MAX_PAYLOAD + 1], now));
+ 		assert_eq!(window.bytes, 0);
+ 		assert!(window.missing.is_empty());
+ 	}

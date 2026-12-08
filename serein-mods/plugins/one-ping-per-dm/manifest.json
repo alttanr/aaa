@@ -1,0 +1,25 @@
+{
+  "api_version": 1,
+  "id": "one-ping-per-dm",
+  "name": "OnePingPerDM",
+  "version": "1.6.0",
+  "author": "Serein port of the Vencord plugin",
+  "license": "MIT OR Apache-2.0",
+  "source": "https://vencord.dev/plugins/OnePingPerDM",
+  "kind": "plugin",
+  "capabilities": [
+    "interface_tweaks"
+  ],
+  "actions": [
+    {
+      "id": "activate",
+      "label": "One alert per DM until read",
+      "surface": "activation"
+    },
+    {
+      "id": "about",
+      "label": "About",
+      "surface": "panel"
+    }
+  ]
+}

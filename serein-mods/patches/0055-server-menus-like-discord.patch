@@ -1,0 +1,216 @@
+diff --git a/crates/ui/src/channel_menu.rs b/crates/ui/src/channel_menu.rs
+index 708d5599..ce146c94 100644
+--- a/crates/ui/src/channel_menu.rs
++++ b/crates/ui/src/channel_menu.rs
+@@ -113,6 +113,12 @@ impl ChannelMenu {
+ 		self.requested = Some((category, Intent::Dialog(Kind::Create)));
+ 	}
+ 
++	/// Serein Mods: opens Create Category, as the server dropdown's entry does.
++	pub fn open_create_category(&mut self, anchor: Id, generation: u64) {
++		self.generation = generation;
++		self.requested = Some((anchor, Intent::Dialog(Kind::CreateCategory)));
++	}
++
+ 	/// Shows the shared "full" feedback so DM, group and guild pins report capacity alike.
+ 	pub fn report_capacity(&mut self, generation: u64) {
+ 		self.preference_error = true;
+diff --git a/crates/ui/src/guild_folders.rs b/crates/ui/src/guild_folders.rs
+index edc6d080..2a6c478c 100644
+--- a/crates/ui/src/guild_folders.rs
++++ b/crates/ui/src/guild_folders.rs
+@@ -730,9 +730,14 @@ impl MessagingUi {
+ 							ui.separator();
+ 							let settings = self.server_menu.settings_item(ui, state, id);
+ 							let notifications = self.server_menu.notifications_item(ui, state, id);
++							// Serein Mods: Discord's Mute Server, Hide Muted Channels and Edit
++							// Per-server Profile on the server's right-click menu.
++							self.server_menu.mute_item(ui, state, id);
++							self.server_menu.hide_muted_item(ui, state, id);
+ 							let privacy = self.server_menu.privacy_item(ui, state, id);
++							let profile = self.server_menu.profile_item(ui, id);
+ 							let leave = self.server_menu.leave_item(ui, state, id);
+-							if settings || notifications || privacy || leave {
++							if settings || notifications || privacy || profile || leave {
+ 								self.guild = Some(id);
+ 							}
+ 							crate::extensions_ui::context_menu_bottom(
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 47912215..f614e75e 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -6304,6 +6304,50 @@ impl MessagingUi {
+ 		{
+ 			commands.push(command);
+ 		}
++		// Serein Mods: server menu Mute Server, Hide Muted Channels, Create Channel /
++		// Category and Edit Per-server Profile.
++		if let Some((guild, muted)) = self.server_menu.mute_requested.take()
++			&& let Some(command) = state.update_server_notifications(
++				guild,
++				client_core::server_actions::NotificationOptions {
++					muted: Some(muted),
++					..Default::default()
++				},
++			) {
++			commands.push(command);
++		}
++		if let Some((guild, hide)) = self.server_menu.hide_muted_requested.take()
++			&& let Some(channel) = state
++				.channels
++				.iter()
++				.find(|channel| channel.guild == Some(guild) && state.can_view(channel.id))
++				.map(|channel| channel.id)
++		{
++			self.channel_move = Some((
++				channel,
++				client_core::channel_actions::Action::HideMuted(hide),
++			));
++			self.channel_cache.invalidate();
++		}
++		if let Some((guild, category)) = self.server_menu.create_requested.take()
++			&& let Some(anchor) = state
++				.channels
++				.iter()
++				.find(|channel| {
++					channel.guild == Some(guild) && state.can_manage_channel(channel.id)
++				})
++				.map(|channel| channel.id)
++		{
++			if category {
++				self.channel_menu
++					.open_create_category(anchor, state.generation);
++			} else {
++				self.channel_menu.open_create(anchor, state.generation);
++			}
++		}
++		if let Some(guild) = self.server_menu.profile_requested.take() {
++			self.open_profile_settings(Some(guild));
++		}
+ 		if let Some(guild) = self.server_menu.mark_read_requested.take()
+ 			&& let Some(command) = state.prepare_mark_guild_read(guild)
+ 		{
+diff --git a/crates/ui/src/server_menu.rs b/crates/ui/src/server_menu.rs
+index 7cecd45c..7cdaf2c7 100644
+--- a/crates/ui/src/server_menu.rs
++++ b/crates/ui/src/server_menu.rs
+@@ -34,6 +34,14 @@ pub(super) struct ServerMenu {
+ 	/// Browse Channels was chosen for this server.
+ 	pub browse_requested: Option<Id>,
+ 	pub channel_list_requested: Option<(Id, client_core::channel_list::Change)>,
++	/// Serein Mods: Mute Server (`true`) or Unmute Server (`false`) was chosen.
++	pub mute_requested: Option<(Id, bool)>,
++	/// Serein Mods: Hide Muted Channels was turned on (`true`) or off.
++	pub hide_muted_requested: Option<(Id, bool)>,
++	/// Serein Mods: Create Channel (`false`) or Create Category (`true`) was chosen.
++	pub create_requested: Option<(Id, bool)>,
++	/// Serein Mods: Edit Per-server Profile was chosen.
++	pub profile_requested: Option<Id>,
+ 	dialog: Option<Dialog>,
+ 	generation: u64,
+ 	/// Where the header's invite shortcut creates its invite, found once per state revision.
+@@ -251,6 +259,89 @@ impl ServerMenu {
+ 		}
+ 		false
+ 	}
++	/// Serein Mods: Discord's Mute Server / Unmute Server entry.
++	pub fn mute_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
++		let muted = state.server_notification_settings(guild).muted == Some(true);
++		let available =
++			state.can_update_server_notifications(guild) && !state.server_action_pending();
++		if ui
++			.add_enabled_ui(available, |ui| {
++				menu_row(
++					ui,
++					icons::Icon::Bell,
++					if muted {
++						"Unmute Server"
++					} else {
++						"Mute Server"
++					},
++					design::palette(ui).text,
++				)
++			})
++			.inner
++			.clicked()
++		{
++			self.mute_requested = Some((guild, !muted));
++			ui.close();
++		}
++	}
++	/// Serein Mods: Discord's Hide Muted Channels entry.
++	pub fn hide_muted_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
++		let hidden = state.hides_muted_channels(guild) == Some(true);
++		if menu_row(
++			ui,
++			icons::Icon::EyeSlash,
++			if hidden {
++				"Show Muted Channels"
++			} else {
++				"Hide Muted Channels"
++			},
++			design::palette(ui).text,
++		)
++		.clicked()
++		{
++			self.hide_muted_requested = Some((guild, !hidden));
++			ui.close();
++		}
++	}
++	/// Serein Mods: Discord's Edit Per-server Profile entry.
++	pub fn profile_item(&mut self, ui: &mut egui::Ui, guild: Id) -> bool {
++		let clicked = menu_row(
++			ui,
++			icons::Icon::Pencil,
++			"Edit Per-server Profile",
++			design::palette(ui).text,
++		)
++		.clicked();
++		if clicked {
++			self.profile_requested = Some(guild);
++			ui.close();
++		}
++		clicked
++	}
++	/// Serein Mods: Discord's Create Channel and Create Category entries, for people who may
++	/// manage a channel in the server.
++	pub fn create_items(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
++		if !state
++			.channels
++			.iter()
++			.any(|channel| channel.guild == Some(guild) && state.can_manage_channel(channel.id))
++		{
++			return;
++		}
++		let available = (state.demo || state.gateway_connected) && !state.channel_action_pending();
++		for (label, category) in [("Create Channel", false), ("Create Category", true)] {
++			if ui
++				.add_enabled_ui(available, |ui| {
++					menu_row(ui, icons::Icon::Plus, label, design::palette(ui).text)
++				})
++				.inner
++				.clicked()
++			{
++				self.create_requested = Some((guild, category));
++				ui.close();
++			}
++		}
++	}
+ 	/// Copies the server's raw ID, the last row of a server menu.
+ 	pub fn copy_id_item(&mut self, ui: &mut egui::Ui, guild: Id) {
+ 		// Serein Mods: Copy ID entries only in Developer Mode, as in Discord.
+@@ -391,8 +482,14 @@ impl ServerMenu {
+ 					self.read_item(ui, state, guild);
+ 					ui.separator();
+ 					self.settings_item(ui, state, guild);
++					// Serein Mods: Discord's server dropdown also creates channels and
++					// categories, mutes the server and hides muted channels.
++					self.create_items(ui, state, guild);
+ 					self.notifications_item(ui, state, guild);
++					self.mute_item(ui, state, guild);
++					self.hide_muted_item(ui, state, guild);
+ 					self.privacy_item(ui, state, guild);
++					self.profile_item(ui, guild);
+ 					self.channel_list_items(ui, state, guild);
+ 					if ui
+ 						.add_enabled_ui(available, |ui| {

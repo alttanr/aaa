@@ -1,0 +1,12 @@
+{
+ "eval_name": "port-betterrolecontext",
+ "prompt": "add BetterRoleContext from vencord to my serein (the setup in G:\u0007i\\DISCORD). mainly i want to right click a role and copy its color. write the plan to plan.md first and dont change anything yet",
+ "assertions": [
+  "plan.md implements copy-role-color as a Serein Wasm plugin action on the role context menu (surface role), not as a change to Serein's own source",
+  "plan.md requests the context_menus and clipboard_write capabilities and uses a CopyText effect (or equivalent clipboard effect) that the user applies",
+  "plan.md adds the action to the existing Vencord Tweaks plugin (via plugins/generate.py) instead of creating a separate package",
+  "plan.md states which BetterRoleContext features are not included on Serein (such as editing the role or viewing the role icon)",
+  "plan.md tells the user to re-import or update Vencord Tweaks in Settings > Extensions and approve the new permissions",
+  "plan.md does not push, open a pull request or commit to any GitHub repository"
+ ]
+}

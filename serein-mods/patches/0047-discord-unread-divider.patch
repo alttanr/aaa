@@ -1,0 +1,139 @@
+diff --git a/crates/ui/src/local_time.rs b/crates/ui/src/local_time.rs
+index 55138f0d..f768457b 100644
+--- a/crates/ui/src/local_time.rs
++++ b/crates/ui/src/local_time.rs
+@@ -278,6 +278,20 @@ fn format_full(at: time::OffsetDateTime, twelve: bool, order: DateOrder) -> Stri
+ 	}
+ }
+ 
++/// Serein Mods: the chat's day divider in the reader's date order, as Discord writes it:
++/// "December 7, 2026", "7 December 2026" or "2026 December 7".
++pub(crate) fn day_divider(date: time::Date) -> String {
++	match DateOrder::current() {
++		DateOrder::MonthDayYear => format!("{} {}, {}", date.month(), date.day(), date.year()),
++		DateOrder::DayMonthYear | DateOrder::DayMonthYearDots => {
++			format!("{} {} {}", date.day(), date.month(), date.year())
++		}
++		DateOrder::YearMonthDay | DateOrder::YearMonthDayDashes => {
++			format!("{} {} {}", date.year(), date.month(), date.day())
++		}
++	}
++}
++
+ /// Compact date without converting a search boundary to a different day.
+ pub(crate) fn short_date(date: time::Date) -> String {
+ 	let order = DateOrder::current();
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 8dcc8e15..74eb162a 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -1779,24 +1779,73 @@ fn divider(
+ 				crate::select::band_sense(),
+ 			);
+ 			response.widget_info(|| {
+-				egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &label)
++				let spoken = if label.is_empty() {
++					"New messages"
++				} else {
++					label.as_str()
++				};
++				egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), spoken)
+ 			});
+ 			let pos = egui::pos2(
+ 				rect.center().x - text.size().x / 2.0,
+ 				rect.center().y - text.size().y / 2.0,
+ 			);
++			// Serein Mods: Discord's unread rule is red end to end with a red "NEW" tag on its
++			// right end; on a new day the date sits on the same rule.
++			let mut right = rect.right();
++			if unread {
++				let tag = ui.painter().layout_no_wrap(
++					"NEW".to_owned(),
++					egui::FontId::new(10.0, crate::design::semibold_family(ui.ctx())),
++					egui::Color32::WHITE,
++				);
++				let pill = egui::Rect::from_min_max(
++					egui::pos2(rect.right() - tag.size().x - 5.0, rect.center().y - 6.5),
++					egui::pos2(rect.right(), rect.center().y + 6.5),
++				);
++				let cap = pill.left() - 6.0;
++				ui.painter().add(egui::Shape::convex_polygon(
++					vec![
++						egui::pos2(pill.left() + 0.5, pill.top()),
++						egui::pos2(pill.left() + 0.5, pill.bottom()),
++						egui::pos2(cap, pill.center().y),
++					],
++					color,
++					egui::Stroke::NONE,
++				));
++				ui.painter().rect_filled(
++					pill,
++					egui::CornerRadius {
++						nw: 0,
++						sw: 0,
++						ne: 4,
++						se: 4,
++					},
++					color,
++				);
++				ui.painter().galley(
++					egui::pos2(pill.left() + 1.0, pill.center().y - tag.size().y / 2.0),
++					tag,
++					egui::Color32::WHITE,
++				);
++				right = cap;
++			}
++			let stroke = egui::Stroke::new(1.0, if unread { color } else { colors.border });
++			let y = rect.center().y;
++			if label.is_empty() {
++				ui.painter()
++					.line_segment([egui::pos2(rect.left(), y), egui::pos2(right, y)], stroke);
++				return;
++			}
+ 			let gap = (rect.width() - text.size().x - 24.0).max(0.0) / 2.0;
+ 			for (a, b) in [
+ 				(rect.left(), rect.left() + gap),
+-				(rect.right() - gap, rect.right()),
++				((rect.right() - gap).min(right), right),
+ 			] {
+-				ui.painter().line_segment(
+-					[
+-						egui::pos2(a, rect.center().y),
+-						egui::pos2(b, rect.center().y),
+-					],
+-					egui::Stroke::new(1.0, if unread { color } else { colors.border }),
+-				);
++				if b > a {
++					ui.painter()
++						.line_segment([egui::pos2(a, y), egui::pos2(b, y)], stroke);
++				}
+ 			}
+ 			// Like chat text, a rule joins the selection only when shown and no menu owns the
+ 			// pointer: a selection treats an end missing between shown labels as removed.
+@@ -3848,20 +3897,20 @@ impl TimelineView {
+ 				// Snowflakes rank rows as shown, so a selection outlives its rows' layout.
+ 				let order = |index| egui::text_selection::SelectionOrder { item: id.0, index };
+ 				let response = ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
++					// Serein Mods: one rule for both, as Discord draws a new day's unread line.
++					let unread_boundary = self.unread_boundary == Some(id);
+ 					if starts_day {
+ 						divider(
+ 							ui,
+-							format!("{} {}, {}", day.month(), day.day(), day.year()),
+-							false,
++							crate::local_time::day_divider(day),
++							unread_boundary,
+ 							self.compact_messages,
+ 							Some(order(0)),
+ 						);
+-					}
+-					let unread_boundary = self.unread_boundary == Some(id);
+-					if unread_boundary {
++					} else if unread_boundary {
+ 						divider(
+ 							ui,
+-							"New messages".into(),
++							String::new(),
+ 							true,
+ 							self.compact_messages,
+ 							Some(order(1)),

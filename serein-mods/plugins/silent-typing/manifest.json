@@ -1,0 +1,25 @@
+{
+  "api_version": 1,
+  "id": "silent-typing",
+  "name": "SilentTyping",
+  "version": "1.6.0",
+  "author": "Serein port of the Vencord plugin",
+  "license": "MIT OR Apache-2.0",
+  "source": "https://vencord.dev/plugins/SilentTyping",
+  "kind": "plugin",
+  "capabilities": [
+    "interface_tweaks"
+  ],
+  "actions": [
+    {
+      "id": "activate",
+      "label": "Don't send typing",
+      "surface": "activation"
+    },
+    {
+      "id": "about",
+      "label": "About",
+      "surface": "panel"
+    }
+  ]
+}

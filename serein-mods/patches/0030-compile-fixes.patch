@@ -1,0 +1,22 @@
+diff --git a/crates/discord-protocol/src/role_icons.rs b/crates/discord-protocol/src/role_icons.rs
+index 398795d8..1dba00ae 100644
+--- a/crates/discord-protocol/src/role_icons.rs
++++ b/crates/discord-protocol/src/role_icons.rs
+@@ -63,7 +63,7 @@ mod tests {
+ 	#[test]
+ 	fn gateway_roles_record_their_icon_and_tolerate_odd_values() {
+ 		let (_, role) = crate::permissions::role(
+-			br#"{"guild_id":"1","role":{"id":"920001","permissions":"0","icon":"0123456789abcdef0123456789abcdef","unicode_emoji":"🔥"}}"#,
++			br#"{"guild_id":"1","role":{"id":"920001","permissions":"0","icon":"0123456789abcdef0123456789abcdef","unicode_emoji":"\ud83d\udd25"}}"#,
+ 		)
+ 		.unwrap();
+ 		assert_eq!(role.id, Id(920001));
+@@ -72,7 +72,7 @@ mod tests {
+ 			Some(Icon::Image("0123456789abcdef0123456789abcdef".into()))
+ 		);
+ 		crate::permissions::role(
+-			br#"{"guild_id":"1","role":{"id":"920001","permissions":"0","icon":null,"unicode_emoji":"🔥"}}"#,
++			br#"{"guild_id":"1","role":{"id":"920001","permissions":"0","icon":null,"unicode_emoji":"\ud83d\udd25"}}"#,
+ 		)
+ 		.unwrap();
+ 		assert_eq!(icon(Id(920001)), Some(Icon::Unicode("🔥".into())));

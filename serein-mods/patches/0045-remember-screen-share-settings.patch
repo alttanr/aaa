@@ -1,0 +1,266 @@
+diff --git a/crates/ui/src/screen.rs b/crates/ui/src/screen.rs
+index 5c603129..84396583 100644
+--- a/crates/ui/src/screen.rs
++++ b/crates/ui/src/screen.rs
+@@ -58,6 +58,9 @@ pub struct ScreenUi {
+ 	fps: u32,
+ 	cursor: bool,
+ 	audio: bool,
++	/// Serein Mods: the choices last written to disk, `None` until they are loaded (never in
++	/// the offline preview or unit tests).
++	remembered: Option<Remembered>,
+ }
+ impl Default for ScreenUi {
+ 	fn default() -> Self {
+@@ -82,6 +85,7 @@ impl Default for ScreenUi {
+ 			fps: 30,
+ 			cursor: true,
+ 			audio: cfg!(target_os = "macos"),
++			remembered: None,
+ 		}
+ 	}
+ }
+@@ -141,6 +145,16 @@ impl ScreenUi {
+ 		self.selected = None;
+ 		self.quality_for = None;
+ 		self.sources.clear();
++		// Serein Mods: the last quality, frame rate, cursor, audio and screen come back.
++		if !state.demo && !cfg!(test) && self.remembered.is_none() {
++			let saved = Remembered::load();
++			if let Some(saved) = &saved {
++				self.fps = saved.fps;
++				self.cursor = saved.cursor;
++				self.audio = saved.audio;
++			}
++			self.remembered = Some(saved.unwrap_or_else(|| self.current_choices()));
++		}
+ 		if state.demo {
+ 			self.sources = if cfg!(target_os = "macos") {
+ 				vec![Source {
+@@ -194,13 +208,29 @@ impl ScreenUi {
+ 	}
+ 
+ 	fn align_quality(&mut self) {
++		// Serein Mods: a fresh source list starts on the screen or window shared last time.
++		if self.quality_for.is_none()
++			&& self.previous_selection.is_none()
++			&& let Some(name) = self
++				.remembered
++				.as_ref()
++				.and_then(|saved| saved.source.as_deref())
++			&& let Some(source) = self.sources.iter().find(|source| source.name == name)
++		{
++			self.selected = Some(source.id);
++		}
+ 		let (width, height, refresh) = self.geometry();
+ 		let offered: Vec<_> = offered_resolutions(width, height, self.sized_after_pick()).collect();
+ 		if offered.is_empty() {
+ 			return;
+ 		}
+ 		if self.quality_for.is_none() && self.quality_for != self.selected {
+-			self.resolution = preferred_resolution(&offered);
++			self.resolution = self
++				.remembered
++				.as_ref()
++				.map(|saved| saved.resolution)
++				.filter(|saved| offered.contains(saved))
++				.unwrap_or_else(|| preferred_resolution(&offered));
+ 		}
+ 		self.quality_for = self.selected;
+ 		if !offered.contains(&self.resolution) {
+@@ -234,7 +264,40 @@ impl ScreenUi {
+ 		};
+ 		settings.valid().then_some(settings)
+ 	}
++	/// Serein Mods: the choices to remember, as they stand now.
++	fn current_choices(&self) -> Remembered {
++		Remembered {
++			resolution: self.resolution,
++			fps: self.fps,
++			cursor: self.cursor,
++			audio: self.audio,
++			source: self
++				.selected_source()
++				.filter(|source| matches!(source.id, SourceId::Display(_) | SourceId::Window(_)))
++				.map(|source| source.name.clone())
++				.or_else(|| {
++					self.remembered
++						.as_ref()
++						.and_then(|saved| saved.source.clone())
++				}),
++		}
++	}
++
++	/// Serein Mods: writes changed choices to disk, once they have been loaded.
++	fn remember_choices(&mut self) {
++		if self.remembered.is_none() || (self.quality_for.is_none() && self.open) {
++			// Not loaded, or the picker is still waiting for its sources.
++			return;
++		}
++		let current = self.current_choices();
++		if self.remembered.as_ref() != Some(&current) {
++			current.save();
++			self.remembered = Some(current);
++		}
++	}
++
+ 	pub(super) fn show(&mut self, ctx: &egui::Context, state: &State) {
++		self.remember_choices();
+ 		let current = state
+ 			.voice
+ 			.active
+@@ -688,6 +751,32 @@ fn segment(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+ mod tests {
+ 	use super::*;
+ 
++	#[test]
++	fn remembered_choices_round_trip_and_ignore_bad_lines() {
++		let saved = Remembered {
++			resolution: Resolution::Preset {
++				width: 1920,
++				height: 1080,
++			},
++			fps: 60,
++			cursor: false,
++			audio: true,
++			source: Some("Display 1".into()),
++		};
++		assert_eq!(Remembered::parse(&saved.text()), saved);
++		let source = Remembered {
++			resolution: Resolution::Source,
++			source: None,
++			..saved.clone()
++		};
++		assert_eq!(Remembered::parse(&source.text()), source);
++		let junk = Remembered::parse("resolution=99999x1\nfps=0\nnonsense\nsource=\n");
++		let defaults = ScreenUi::default();
++		assert_eq!(junk.resolution, defaults.resolution);
++		assert_eq!(junk.fps, defaults.fps);
++		assert_eq!(junk.source, None);
++	}
++
+ 	#[test]
+ 	fn live_source_selection_commits_only_after_capture_accepts_it() {
+ 		let display = SourceId::Display(1);
+@@ -883,6 +972,121 @@ mod tests {
+ 	}
+ }
+ 
++// ---- Serein Mods: remembered screen-share choices ------------------------------------------------
++
++/// The share choices kept between calls and restarts, in
++/// `%LOCALAPPDATA%\Serein\serein-mods\screen-share.txt`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Remembered {
++	resolution: Resolution,
++	fps: u32,
++	cursor: bool,
++	audio: bool,
++	/// Name of the screen or window shared last; picked again when it is still there.
++	source: Option<String>,
++}
++
++impl Remembered {
++	const MAX_SOURCE_BYTES: usize = 256;
++
++	fn file() -> Option<std::path::PathBuf> {
++		let base = std::env::var_os("LOCALAPPDATA")
++			.map(std::path::PathBuf::from)
++			.or_else(|| {
++				std::env::var_os("HOME")
++					.map(|home| std::path::Path::new(&home).join(".local/share"))
++			})?;
++		Some(
++			base.join("Serein")
++				.join("serein-mods")
++				.join("screen-share.txt"),
++		)
++	}
++
++	/// `key=value` per line; a missing file gives `None`, unknown or bad values keep defaults.
++	fn load() -> Option<Self> {
++		let text = std::fs::read_to_string(Self::file()?).ok()?;
++		Some(Self::parse(&text))
++	}
++
++	fn parse(text: &str) -> Self {
++		let defaults = ScreenUi::default();
++		let mut saved = Self {
++			resolution: defaults.resolution,
++			fps: defaults.fps,
++			cursor: defaults.cursor,
++			audio: defaults.audio,
++			source: None,
++		};
++		for line in text.lines().take(16) {
++			let Some((key, value)) = line.split_once('=') else {
++				continue;
++			};
++			let value = value.trim();
++			match key.trim() {
++				"resolution" if value == "source" => saved.resolution = Resolution::Source,
++				"resolution" => {
++					if let Some((width, height)) = value.split_once('x')
++						&& let (Ok(width), Ok(height)) = (width.parse(), height.parse())
++						&& width > 0
++						&& height > 0
++						&& width <= client_core::screen::MAX_SHARE_WIDTH
++						&& height <= client_core::screen::MAX_SHARE_HEIGHT
++					{
++						saved.resolution = Resolution::Preset { width, height };
++					}
++				}
++				"fps" => {
++					if let Ok(fps) = value.parse::<u32>()
++						&& (1..=240).contains(&fps)
++					{
++						saved.fps = fps;
++					}
++				}
++				"cursor" => saved.cursor = value == "1",
++				"audio" => saved.audio = value == "1",
++				"source" if !value.is_empty() && value.len() <= Self::MAX_SOURCE_BYTES => {
++					saved.source = Some(value.to_owned());
++				}
++				_ => {}
++			}
++		}
++		saved
++	}
++
++	fn text(&self) -> String {
++		let resolution = match self.resolution {
++			Resolution::Source => "source".to_owned(),
++			Resolution::Preset { width, height } => format!("{width}x{height}"),
++		};
++		let source = self
++			.source
++			.as_deref()
++			.filter(|name| name.len() <= Self::MAX_SOURCE_BYTES)
++			.map(|name| name.replace(['\r', '\n'], " "))
++			.unwrap_or_default();
++		format!(
++			"resolution={resolution}\nfps={}\ncursor={}\naudio={}\nsource={source}\n",
++			self.fps,
++			u8::from(self.cursor),
++			u8::from(self.audio),
++		)
++	}
++
++	fn save(&self) {
++		if cfg!(test) {
++			return;
++		}
++		let Some(path) = Self::file() else {
++			return;
++		};
++		if let Some(parent) = path.parent() {
++			let _ = std::fs::create_dir_all(parent);
++		}
++		let _ = std::fs::write(path, self.text());
++	}
++}
++
+ // ---- Serein Mods: Discord's stream menu (Change Stream, Stream Quality, Share Stream Audio) ----
+ 
+ /// A share to start again once the current one has closed, and when that was asked for.

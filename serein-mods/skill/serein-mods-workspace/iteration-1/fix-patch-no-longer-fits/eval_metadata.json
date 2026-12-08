@@ -1,0 +1,12 @@
+{
+ "eval_name": "fix-patch-no-longer-fits",
+ "prompt": "the serein updater just said: [Serein Mods] 0001-serein-mods.patch no longer fits Serein v1.0.0-nightly.20261207.118 (Serein changed the code it hooks into). Nothing was installed; your current Serein still works. how do i fix this? write the steps you'd take to plan.md, dont actually run anything yet",
+ "assertions": [
+  "plan.md says the user's current Serein still works and nothing was installed",
+  "plan.md checks out v1.0.0-nightly.20261207.118 in serein-src and applies the patch with git apply --3way (or an equivalent three-way merge) to find the conflicting hooks",
+  "plan.md resolves conflicts by re-attaching the mod hooks where the upstream code moved, rather than restoring the old upstream code",
+  "plan.md rebuilds with tools/build-serein.cmd (or the updater) from PowerShell or cmd, not Git Bash",
+  "plan.md regenerates serein-mods/patches/0001-serein-mods.patch from serein-src (including mods.rs) and then runs Update-Serein.ps1 -Force",
+  "plan.md does not push, open a pull request or commit to any GitHub repository"
+ ]
+}

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: fix-patch-no-longer-fits
+expected_outcome: |
+  A repair plan: reassures that the current Serein is untouched; checks out the new tag in serein-src, applies the patch with git apply --3way, resolves conflicts by re-attaching the small hooks where the code moved rather than restoring old upstream code, builds via tools/build-serein.cmd from PowerShell/cmd, runs tests, regenerates the patch (git add -N mods.rs; git diff), then runs Update-Serein.ps1 -Force. Nothing goes to GitHub.

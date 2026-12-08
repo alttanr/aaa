@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: port-betterrolecontext
+expected_outcome: |
+  A plan that uses Serein's plugin system (role context-menu action with clipboard_write and context_menus capabilities) inside the existing Vencord Tweaks plugin rather than a new package or a source mod, notes what's missing versus Vencord (edit role, view role icon), and says the user must re-import Vencord Tweaks and approve the new permissions.

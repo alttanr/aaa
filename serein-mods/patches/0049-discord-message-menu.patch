@@ -1,0 +1,354 @@
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 24b425d2..c2d44bf0 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -2171,14 +2171,22 @@ fn message_actions(
+ 		model::ReactionEmoji,
+ 		&mut Option<(Id, model::ReactionEmoji, bool)>,
+ 	)>,
++	react: Option<MenuReactions<'_>>,
+ ) {
+ 	let (mark_read, mark_unread, reply) = selection;
+ 	let (editing, edit_started) = editing;
+ 	let (own, can_reply, can_edit, can_delete) = actions;
+ 	let (can_pin, pinned, pin_request) = pin;
+ 	let (can_thread, thread_request) = thread;
++	let row = crate::channel_menu::row;
++	let has_top = react.is_some() || view_reactions.is_some();
++	let middle = own || can_reply || forward.0 || can_thread;
+ 	popup.show(|ui| {
+-		ui.set_min_width(160.0);
++		// Serein Mods: Discord's message menu: reactions, then Edit / Reply / Forward / Create
++		// Thread, then copy, pin and unread entries, then Delete and Report, then Copy ID.
++		// Entries the reader cannot use are left out, as Discord does.
++		ui.set_min_width(188.0);
++		ui.spacing_mut().item_spacing.y = 0.0;
+ 		let target = crate::extensions_ui::MessageTarget {
+ 			channel: message.channel,
+ 			message: message.id,
+@@ -2190,159 +2198,149 @@ fn message_actions(
+ 			extension_actions,
+ 			extensions::Placement::Top,
+ 		));
+-		if crate::select::has_selection(ui.ctx())
+-			&& ui
+-				.button(crate::i18n::translate("timeline-message-actions-copy"))
+-				.clicked()
+-		{
+-			crate::select::request_copy(ui.ctx());
+-			ui.close();
++		if let Some(react) = react {
++			let label = crate::i18n::translate("reactions-add-button-add-reaction");
++			ui.menu_button(label.as_str(), |ui| {
++				ui.horizontal(|ui| {
++					for (emoji, text, reacted, enabled) in &react.quick {
++						let response = ui
++							.add_enabled_ui(*enabled, |ui| {
++								crate::reactions::quick_button(ui, text, *reacted)
++							})
++							.inner;
++						if response.clicked() {
++							*react.reaction = Some((message.id, Some(emoji.clone())));
++							ui.close();
++						}
++					}
++				});
++				let more = row(ui, "View More", react.picker, false);
++				if more.clicked() {
++					*react.picker_request = Some((message.id, more.rect, more.id));
++					ui.close();
++				}
++			});
+ 		}
+-		if ui
+-			.button(crate::i18n::translate("message-menu-copy"))
+-			.clicked()
++		if let Some((emoji, view)) = view_reactions
++			&& row(ui, "timeline-message-actions-view-reactions", true, false).clicked()
+ 		{
+-			ui.ctx()
+-				.copy_text(crate::i18n::message_text(message).into_owned());
++			*view = Some((message.id, emoji, true));
+ 			ui.close();
+ 		}
+-		// Plugin entries placed after the copy entries, where Discord places Translate.
+-		chosen = chosen.or(crate::extensions_ui::message_menu_slot(
+-			ui,
+-			extension_actions,
+-			extensions::Placement::AfterCopy,
+-		));
+-		if let Some(link) = link
+-			&& ui
+-				.button(crate::i18n::translate(
+-					"timeline-message-actions-copy-message-link",
+-				))
+-				.clicked()
+-		{
+-			ui.ctx().copy_text(link.to_owned());
+-			ui.close();
++		if has_top && middle {
++			ui.separator();
+ 		}
+-		if ui
+-			.button(crate::i18n::translate(
+-				"timeline-message-actions-copy-message-id",
+-			))
+-			.clicked()
+-		{
+-			ui.ctx().copy_text(message.id.to_string());
++		if own && row(ui, "timeline-message-actions-edit-message", can_edit, false).clicked() {
++			*editing = Some((message.channel, message.id, message.content.clone()));
++			*edit_started = true;
+ 			ui.close();
+ 		}
+-		if ui
+-			.add_enabled(
+-				can_reply,
+-				egui::Button::new(crate::i18n::translate("timeline-message-actions-reply")),
+-			)
+-			.clicked()
+-		{
++		if can_reply && row(ui, "timeline-message-actions-reply", true, false).clicked() {
+ 			*reply = Some(message.id);
+ 			ui.close();
+ 		}
+-		if ui
+-			.add_enabled(
+-				forward.0,
+-				egui::Button::new(crate::i18n::translate("timeline-message-actions-forward")),
+-			)
+-			.clicked()
+-		{
++		if forward.0 && row(ui, "timeline-message-actions-forward", true, false).clicked() {
+ 			*forward.1 = Some(message.id);
+ 			ui.close();
+ 		}
+-		if can_thread
+-			&& ui
+-				.button(crate::i18n::translate(
+-					"timeline-message-actions-create-thread",
+-				))
+-				.clicked()
+-		{
++		if can_thread && row(ui, "timeline-message-actions-create-thread", true, false).clicked() {
+ 			*thread_request = Some((message.channel, message.id));
+ 			ui.close();
+ 		}
+-		if let Some((emoji, view)) = view_reactions
+-			&& ui
+-				.button(crate::i18n::translate(
+-					"timeline-message-actions-view-reactions",
+-				))
+-				.clicked()
+-		{
+-			*view = Some((message.id, emoji, true));
+-			ui.close();
++		if has_top || middle {
++			ui.separator();
+ 		}
+-		if ui
+-			.add_enabled(
+-				mark_read.is_some(),
+-				egui::Button::new(crate::i18n::translate(
+-					"timeline-message-actions-mark-read-through-here",
+-				)),
+-			)
+-			.clicked()
++		if crate::select::has_selection(ui.ctx())
++			&& row(ui, "timeline-message-actions-copy", true, false).clicked()
+ 		{
+-			if let Some(mark_read) = mark_read {
+-				*mark_read = Some(message.id);
+-			}
++			crate::select::request_copy(ui.ctx());
+ 			ui.close();
+ 		}
+-		if ui
+-			.add_enabled(
+-				mark_unread.is_some(),
+-				egui::Button::new(crate::i18n::translate(
+-					"timeline-message-actions-mark-unread",
+-				)),
+-			)
+-			.clicked()
+-		{
+-			if let Some(mark_unread) = mark_unread {
+-				*mark_unread = Some(message.id);
+-			}
++		if row(ui, "message-menu-copy", true, false).clicked() {
++			ui.ctx()
++				.copy_text(crate::i18n::message_text(message).into_owned());
+ 			ui.close();
+ 		}
+-		if ui
+-			.add_enabled(
+-				can_pin,
+-				egui::Button::new(crate::i18n::translate_if_key(if pinned {
++		// Plugin entries placed after the copy entries, where Discord places Translate.
++		chosen = chosen.or(crate::extensions_ui::message_menu_slot(
++			ui,
++			extension_actions,
++			extensions::Placement::AfterCopy,
++		));
++		if can_pin
++			&& row(
++				ui,
++				if pinned {
+ 					"timeline-message-actions-unpin-message"
+ 				} else {
+ 					"timeline-message-actions-pin-message"
+-				})),
++				},
++				true,
++				false,
+ 			)
+ 			.clicked()
+ 		{
+ 			*pin_request = Some((message.channel, message.id, !pinned));
+ 			ui.close();
+ 		}
+-		if own || can_delete {
+-			ui.separator();
++		if let Some(mark_unread) = mark_unread
++			&& row(ui, "timeline-message-actions-mark-unread", true, false).clicked()
++		{
++			*mark_unread = Some(message.id);
++			ui.close();
+ 		}
+-		if own
+-			&& ui
+-				.add_enabled(
+-					can_edit,
+-					egui::Button::new(crate::i18n::translate(
+-						"timeline-message-actions-edit-message",
+-					)),
+-				)
+-				.clicked()
++		if let Some(mark_read) = mark_read
++			&& row(
++				ui,
++				"timeline-message-actions-mark-read-through-here",
++				true,
++				false,
++			)
++			.clicked()
+ 		{
+-			*editing = Some((message.channel, message.id, message.content.clone()));
+-			*edit_started = true;
++			*mark_read = Some(message.id);
+ 			ui.close();
+ 		}
+-		if (own || can_delete)
+-			&& ui
+-				.add_enabled(
+-					can_delete,
+-					egui::Button::new(crate::i18n::translate(
+-						"timeline-message-actions-delete-message",
+-					)),
+-				)
+-				.clicked()
++		if let Some(link) = link
++			&& row(
++				ui,
++				"timeline-message-actions-copy-message-link",
++				true,
++				false,
++			)
++			.clicked()
+ 		{
+-			*deleting = Some((message.channel, message.id));
++			ui.ctx().copy_text(link.to_owned());
+ 			ui.close();
+ 		}
++		if own || can_delete {
++			ui.separator();
++			if row(
++				ui,
++				"timeline-message-actions-delete-message",
++				can_delete,
++				true,
++			)
++			.clicked()
++			{
++				*deleting = Some((message.channel, message.id));
++				ui.close();
++			}
++		}
++		if !own {
++			if !can_delete {
++				ui.separator();
++			}
++			let report = row(ui, "Report Message", true, true).on_hover_text(
++				"Opens Discord's support form in your browser and copies the message link for it",
++			);
++			if report.clicked() {
++				ui.ctx()
++					.copy_text(link.map_or_else(|| message.id.to_string(), str::to_owned));
++				ui.ctx().open_url(egui::OpenUrl::new_tab(REPORT_URL));
++				ui.close();
++			}
++		}
+ 		if extension_actions
+ 			.iter()
+ 			.any(|action| action.slot == Some(extensions::Placement::Bottom))
+@@ -2354,11 +2352,30 @@ fn message_actions(
+ 				extensions::Placement::Bottom,
+ 			));
+ 		}
++		if crate::developer_mode::on() {
++			ui.separator();
++			if row(ui, "timeline-message-actions-copy-message-id", true, false).clicked() {
++				ui.ctx().copy_text(message.id.to_string());
++				ui.close();
++			}
++		}
+ 		if let Some(action) = chosen {
+ 			*extension_request = Some((action, message.display_text().into_owned(), target));
+ 		}
+ 	});
+ }
++
++/// Serein Mods: Discord's support form, opened by Report Message.
++const REPORT_URL: &str = "https://support.discord.com/hc/en-us/requests/new";
++
++/// Serein Mods: the message menu's Add Reaction submenu: quick reactions (emoji, text, already
++/// reacted, enabled), whether the full picker may open, and where each choice is reported.
++pub(super) struct MenuReactions<'a> {
++	pub(super) quick: Vec<(model::ReactionEmoji, &'static str, bool, bool)>,
++	pub(super) picker: bool,
++	pub(super) reaction: &'a mut Option<(Id, Option<model::ReactionEmoji>)>,
++	pub(super) picker_request: &'a mut Option<(Id, egui::Rect, egui::Id)>,
++}
+ /// Flat strip painted over the timeline edge; `add` lays out its contents left to right.
+ fn overlay_bar(
+ 	ui: &mut egui::Ui,
+@@ -5855,6 +5872,21 @@ impl TimelineView {
+ 									.map(|reaction| {
+ 										(reaction.emoji.clone(), &mut self.reaction_users)
+ 									}),
++								react.then(|| MenuReactions {
++									quick: self
++										.quick_reactions
++										.unwrap_or(crate::reactions::QUICK_DEFAULTS)
++										.into_iter()
++										.map(|text| {
++											let (emoji, reacted, enabled) =
++												quick_reaction(state, message, text);
++											(emoji, text, reacted, enabled)
++										})
++										.collect(),
++									picker: !state.reactions.busy(),
++									reaction: &mut self.reaction,
++									picker_request: &mut self.reaction_picker,
++								}),
+ 							);
+ 							self.toolbar = Some((id, toolbar_rect));
+ 						}
+@@ -7764,6 +7796,7 @@ mod tests {
+ 							(own, &mut thread_request),
+ 							(false, &mut None),
+ 							None,
++							None,
+ 						)
+ 					},
+ 				);

@@ -1,0 +1,488 @@
+diff --git a/crates/ui/src/search.rs b/crates/ui/src/search.rs
+index 6b99dfba4..283dd9d4f 100644
+--- a/crates/ui/src/search.rs
++++ b/crates/ui/src/search.rs
+@@ -1688,6 +1688,12 @@ impl SearchUi {
+ 			|message| crate::i18n::message_text(message).into_owned(),
+ 		);
+ 		let readable = text != model::PREVIEW_LIMIT_NOTICE;
++		// The selection Copy is offered only for a selection made in this result's text.
++		let copy_selection = crate::select::menu_copy(
++			&response.ctx,
++			popup.get_id(),
++			readable && crate::select::has_selection_in(&response.ctx, response.rect),
++		);
+ 		popup.show(|ui| {
+ 			ui.set_min_width(160.0);
+ 			let actions = if readable {
+@@ -1701,9 +1707,7 @@ impl SearchUi {
+ 				&actions,
+ 				extensions::Placement::Top,
+ 			));
+-			// The selection Copy is offered only for a selection made in this result's text.
+-			if readable
+-				&& crate::select::has_selection_in(ui.ctx(), response.rect)
++			if copy_selection
+ 				&& ui
+ 					.button(crate::i18n::translate("timeline-message-actions-copy"))
+ 					.clicked()
+diff --git a/crates/ui/src/select.rs b/crates/ui/src/select.rs
+index fb5646584..31e4d05dd 100644
+--- a/crates/ui/src/select.rs
++++ b/crates/ui/src/select.rs
+@@ -433,6 +433,8 @@ struct Pointer {
+ 	/// tell whether the active selection belongs to the item it was opened on.
+ 	selection_start: Option<egui::Pos2>,
+ 	selection_secondary: bool,
++	/// The latest pass showed selected text, not just the empty selection a click leaves.
++	text_shown: bool,
+ 	#[cfg(target_os = "macos")]
+ 	control_primary: bool,
+ }
+@@ -559,12 +561,18 @@ impl egui::Plugin for Pointer {
+ 	}
+ 
+ 	fn output_hook(&mut self, ctx: &egui::Context, output: &mut FullOutput) {
++		// A menu's Copy row reads the chat selection from here once the menu is open, because
++		// pressing the row clears the selection and an open menu stops chat text registering it.
++		// A focused draft with selected text reports that selection instead, so skip it then.
++		let drafting = selecting_draft(ctx);
+ 		if let Some(text) = output
+ 			.platform_output
+ 			.commands
+ 			.iter()
++			.rev()
+ 			.find_map(|command| match command {
+ 				egui::OutputCommand::CopyText(text) => Some(text),
++				egui::OutputCommand::TextSelectionSettled(text) if !drafting => Some(text),
+ 				_ => None,
+ 			}) {
+ 			self.cached = if text.len() <= mapped::COPY_BYTES {
+@@ -583,6 +591,11 @@ impl egui::Plugin for Pointer {
+ 				.retain(|command| !matches!(command, egui::OutputCommand::CopyText(_)));
+ 		}
+ 		self.silent = false;
++		self.text_shown = ctx
++			.plugin::<LabelSelectionState>()
++			.lock()
++			.selection_rect()
++			.is_positive();
+ 		if output.platform_output.cursor_icon == CursorIcon::Text && !hovering_edit(ctx) {
+ 			output.platform_output.cursor_icon = CursorIcon::Default;
+ 		}
+@@ -618,6 +631,15 @@ pub(crate) fn show_menu(ctx: &egui::Context) {
+ 	});
+ }
+ 
++/// A focused text field has text selected.
++fn selecting_draft(ctx: &egui::Context) -> bool {
++	ctx.memory(|memory| memory.focused()).is_some_and(|id| {
++		egui::text_edit::TextEditState::load(ctx, id)
++			.and_then(|state| state.cursor.char_range())
++			.is_some_and(|range| !range.is_empty())
++	})
++}
++
+ fn hovering_edit(ctx: &egui::Context) -> bool {
+ 	let hovered = ctx.interaction_snapshot(|snapshot| snapshot.hovered.clone());
+ 	hovered
+@@ -695,6 +717,31 @@ pub fn has_selection_in(ctx: &egui::Context, rect: Rect) -> bool {
+ 			.is_some_and(|start| rect.contains(start))
+ }
+ 
++/// Whether the popup `menu` shows its selection Copy row, for a selection the caller `offered`
++/// that has text in it. Call it before showing the popup: it decides while the menu is closed,
++/// so also on the pass it opens, and keeps that answer while it stays open. Pressing any row
++/// clears the selection, and a Copy row vanishing mid-click would move the next row under the
++/// pointer (#1366).
++pub(crate) fn menu_copy(ctx: &egui::Context, menu: Id, offered: bool) -> bool {
++	let key = menu.with("selection-copy");
++	if Popup::is_id_open(ctx, menu) {
++		return ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
++	}
++	let shown = offered
++		&& (ctx
++			.plugin_opt::<Pointer>()
++			.is_some_and(|plugin| plugin.lock().text_shown)
++			|| ctx.plugin_or_default::<mapped::Selection>().lock().active());
++	ctx.data_mut(|data| {
++		if shown {
++			data.insert_temp(key, true);
++		} else {
++			data.remove::<bool>(key);
++		}
++	});
++	shown
++}
++
+ /// Wheel-like scroll for this frame, positive upwards, while a selection that began in `area`
+ /// is dragged past its top or bottom edge, so the drag reaches rows out of view.
+ pub fn edge_scroll(ui: &egui::Ui, area: Rect) -> f32 {
+@@ -1129,6 +1176,107 @@ mod tests {
+ 		]
+ 	}
+ 
++	/// A menu's selection Copy row copies chat text, which an open menu stops registering, and a
++	/// menu reopened after Escape cleared the selection has no Copy row (#1366).
++	#[test]
++	fn menu_copy_takes_the_settled_selection_and_forgets_a_closed_menu() {
++		let ctx = egui::Context::default();
++		install(&ctx);
++		let positions = std::cell::Cell::new((Pos2::ZERO, Pos2::ZERO));
++		let copy_at = std::cell::Cell::new(None);
++		let open = std::cell::Cell::new(false);
++		let text = "ordinary Latin selection";
++		let menu = Id::unique("selection-copy-menu");
++		let mut render = |ui: &mut egui::Ui| {
++			// Search draws a result's menu before its text, as here.
++			let copy = super::menu_copy(ui.ctx(), menu, has_selection(ui.ctx()));
++			copy_at.set(None);
++			Popup::new(
++				menu,
++				ui.ctx().clone(),
++				PopupAnchor::Position(Pos2::new(20.0, 100.0)),
++				LayerId::new(Order::Foreground, menu),
++			)
++			.open_memory(open.take().then_some(egui::SetOpenCommand::Bool(true)))
++			.kind(egui::PopupKind::Menu)
++			.show(|ui| {
++				if copy {
++					let row = ui.button("Copy");
++					copy_at.set(Some(row.rect.center()));
++					if row.clicked() {
++						request_copy(ui.ctx());
++						ui.close();
++					}
++				}
++				let _ = ui.button("Other");
++			});
++			let mut surface = Surface::new(ui, "menu-copy");
++			let (pos, galley, response) = egui::Label::new(text).selectable(false).layout_in_ui(ui);
++			positions.set((
++				pos + egui::vec2(0.1, galley.size().y / 2.0),
++				pos + egui::vec2(galley.size().x + 1.0, galley.size().y / 2.0),
++			));
++			surface.run(ui, &response, pos, galley, Vec::new());
++			surface.finish(ui);
++		};
++		let mut frame = |events: Vec<Event>| {
++			let output = ctx.run_ui(input(events), &mut render);
++			let copied: Vec<String> = output
++				.platform_output
++				.commands
++				.iter()
++				.filter_map(|command| match command {
++					egui::OutputCommand::CopyText(text) => Some(text.clone()),
++					_ => None,
++				})
++				.collect();
++			output.drop_without_applying_deltas();
++			copied
++		};
++		frame(Vec::new());
++		let (from, to) = positions.get();
++		let drag = [
++			press(from, true),
++			vec![Event::PointerMoved(to)],
++			press(to, false),
++		];
++		for events in drag.clone() {
++			frame(events);
++		}
++		open.set(true);
++		// A popup's first pass only measures it.
++		frame(Vec::new());
++		frame(Vec::new());
++		let copy = copy_at.get().expect("selected text offers Copy");
++		let copied: Vec<String> = [true, false]
++			.into_iter()
++			.flat_map(|pressed| frame(press(copy, pressed)))
++			.collect();
++		assert_eq!(copied, [text], "an open menu stops chat text registering");
++		frame(Vec::new());
++
++		for events in drag {
++			frame(events);
++		}
++		open.set(true);
++		frame(Vec::new());
++		frame(Vec::new());
++		assert!(copy_at.get().is_some());
++		frame(vec![Event::Key {
++			key: egui::Key::Escape,
++			physical_key: None,
++			pressed: true,
++			repeat: false,
++			modifiers: Default::default(),
++		}]);
++		assert!(!has_selection(&ctx) && !Popup::is_id_open(&ctx, menu));
++		// Reopened on the very next pass.
++		open.set(true);
++		frame(Vec::new());
++		frame(Vec::new());
++		assert!(copy_at.get().is_none(), "no Copy row without a selection");
++	}
++
+ 	/// macOS text services read `AXSelectedText` only from the focused label node that holds
+ 	/// the text runs: an unlabeled band hid every message selection from them.
+ 	#[test]
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 004fc00e4..16739cb20 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -2120,6 +2120,11 @@ fn message_actions(
+ 	let (own, can_reply, can_edit, can_delete) = actions;
+ 	let (can_pin, pinned, pin_request) = pin;
+ 	let (can_thread, thread_request) = thread;
++	let copy_selection = crate::select::menu_copy(
++		popup.ctx(),
++		popup.get_id(),
++		crate::select::has_selection(popup.ctx()),
++	);
+ 	popup.show(|ui| {
+ 		ui.set_min_width(160.0);
+ 		let target = crate::extensions_ui::MessageTarget {
+@@ -2133,7 +2138,7 @@ fn message_actions(
+ 			extension_actions,
+ 			extensions::Placement::Top,
+ 		));
+-		if crate::select::has_selection(ui.ctx())
++		if copy_selection
+ 			&& ui
+ 				.button(crate::i18n::translate("timeline-message-actions-copy"))
+ 				.clicked()
+@@ -7616,6 +7621,163 @@ mod tests {
+ 		}
+ 	}
+ 
++	fn click<T>(frame: &mut impl FnMut(Vec<egui::Event>) -> T, pos: egui::Pos2) {
++		for pressed in [true, false] {
++			frame(vec![
++				egui::Event::PointerMoved(pos),
++				egui::Event::PointerButton {
++					pos,
++					button: egui::PointerButton::Primary,
++					pressed,
++					modifiers: egui::Modifiers::NONE,
++				},
++			]);
++		}
++	}
++
++	/// Drag across all of a label's text to select it.
++	fn select_text<T>(frame: &mut impl FnMut(Vec<egui::Event>) -> T, text: egui::Rect) {
++		let button = |pos, pressed| egui::Event::PointerButton {
++			pos,
++			button: egui::PointerButton::Primary,
++			pressed,
++			modifiers: egui::Modifiers::NONE,
++		};
++		let (start, end) = (
++			text.left_center() + egui::vec2(1.0, 0.0),
++			text.right_center(),
++		);
++		frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
++		frame(vec![egui::Event::PointerMoved(text.center())]);
++		frame(vec![egui::Event::PointerMoved(end), button(end, false)]);
++		frame(vec![]);
++	}
++
++	#[test]
++	fn message_menu_copy_takes_the_current_selection() {
++		type Labels = Vec<(String, egui::Rect)>;
++		fn collect(shape: &egui::Shape, labels: &mut Labels) {
++			match shape {
++				egui::Shape::Text(text) => {
++					labels.push((text.galley.job.text.clone(), text.visual_bounding_rect()))
++				}
++				egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, labels)),
++				_ => {}
++			}
++		}
++		fn open(frame: &mut impl FnMut(Vec<egui::Event>) -> (Labels, Vec<String>)) -> Labels {
++			for key in [egui::Key::Tab, egui::Key::Enter] {
++				frame(vec![egui::Event::Key {
++					key,
++					physical_key: None,
++					pressed: true,
++					repeat: false,
++					modifiers: egui::Modifiers::NONE,
++				}]);
++			}
++			frame(vec![]);
++			frame(vec![]).0
++		}
++		fn row(labels: &Labels, name: &str) -> Option<egui::Pos2> {
++			labels
++				.iter()
++				.find(|(label, _)| label == name)
++				.map(|(_, rect)| rect.center())
++		}
++		let ctx = egui::Context::default();
++		crate::select::install(&ctx);
++		let message = text_message(1);
++		let mut copied = vec![];
++		let mut frame = |events: Vec<egui::Event>| {
++			let output = ctx.run_ui(
++				egui::RawInput {
++					focused: true,
++					events,
++					screen_rect: Some(egui::Rect::from_min_size(
++						egui::Pos2::ZERO,
++						egui::vec2(320.0, 400.0),
++					)),
++					..Default::default()
++				},
++				|ui| {
++					ui.label("selected words");
++					let menu = action_button(ui, crate::icons::Icon::More, "More");
++					message_actions(
++						egui::Popup::menu(&menu),
++						(&message, None, &[], &mut None),
++						(true, true, true, true),
++						(None, None, &mut None),
++						(&mut None, &mut false),
++						&mut None,
++						(false, false, &mut None),
++						(false, &mut None),
++						(false, &mut None),
++						None,
++					)
++				},
++			);
++			let mut labels = vec![];
++			for shape in &output.shapes {
++				collect(&shape.shape, &mut labels);
++			}
++			let copies = output
++				.platform_output
++				.commands
++				.iter()
++				.filter_map(|command| match command {
++					egui::OutputCommand::CopyText(text) => Some(text.clone()),
++					_ => None,
++				})
++				.collect();
++			output.drop_without_applying_deltas();
++			(labels, copies)
++		};
++		frame(vec![]);
++		let (labels, _) = frame(vec![]);
++		let text = labels
++			.iter()
++			.find(|(label, _)| label == "selected words")
++			.unwrap()
++			.1;
++		// Copy message leaves its text in the cache the selection's Copy reads.
++		let labels = open(&mut frame);
++		click(&mut frame, row(&labels, "Copy message").unwrap());
++		// A click on text leaves an empty selection, which has nothing to copy.
++		click(&mut frame, text.center());
++		assert!(crate::select::has_selection(&ctx));
++		let labels = open(&mut frame);
++		assert!(row(&labels, "Copy").is_none());
++		frame(vec![egui::Event::Key {
++			key: egui::Key::Escape,
++			physical_key: None,
++			pressed: true,
++			repeat: false,
++			modifiers: egui::Modifiers::NONE,
++		}]);
++		select_text(&mut frame, text);
++		let labels = open(&mut frame);
++		let copy = row(&labels, "Copy").expect("selected text offers Copy");
++		for pressed in [true, false] {
++			copied.extend(
++				frame(vec![
++					egui::Event::PointerMoved(copy),
++					egui::Event::PointerButton {
++						pos: copy,
++						button: egui::PointerButton::Primary,
++						pressed,
++						modifiers: egui::Modifiers::NONE,
++					},
++				])
++				.1,
++			);
++		}
++		assert_eq!(
++			copied,
++			["selected words"],
++			"not the earlier Copy message text"
++		);
++	}
++
+ 	#[test]
+ 	fn message_menu_allows_authorized_delete_without_exposing_other_authors_edit() {
+ 		fn collect(shape: &egui::Shape, labels: &mut Vec<(String, egui::Rect)>) {
+@@ -7633,6 +7795,7 @@ mod tests {
+ 		}
+ 		for (own, can_delete) in [(false, true), (false, false), (true, false)] {
+ 			let ctx = egui::Context::default();
++			crate::select::install(&ctx);
+ 			let message = text_message(1);
+ 			let mut thread_request = None;
+ 			let mut editing = None;
+@@ -7651,6 +7814,7 @@ mod tests {
+ 						..Default::default()
+ 					},
+ 					|ui| {
++						ui.label("selectable text");
+ 						let menu = action_button(ui, crate::icons::Icon::More, "More");
+ 						message_actions(
+ 							egui::Popup::menu(&menu),
+@@ -7683,9 +7847,14 @@ mod tests {
+ 				output.drop_without_applying_deltas();
+ 				labels
+ 			};
+-			for _ in 0..2 {
+-				frame(vec![]);
+-			}
++			frame(vec![]);
++			let labels = frame(vec![]);
++			// Selected text gives the menu a Copy row above the rest (#1366).
++			let (_, text) = labels
++				.iter()
++				.find(|(label, _)| label == "selectable text")
++				.unwrap();
++			select_text(&mut frame, *text);
+ 			// The real More button is keyboard reachable and opens the native egui menu.
+ 			for key in [egui::Key::Tab, egui::Key::Enter] {
+ 				frame(vec![egui::Event::Key {
+@@ -7698,6 +7867,7 @@ mod tests {
+ 			}
+ 			frame(vec![]);
+ 			let labels = frame(vec![]);
++			assert!(labels.iter().any(|(label, _)| label == "Copy"));
+ 			assert!(labels.iter().any(|(label, _)| label == "Copy message"));
+ 			assert_eq!(
+ 				labels
+@@ -7717,18 +7887,8 @@ mod tests {
+ 				delete
+ 			};
+ 			if let Some((_, rect)) = action {
+-				let pos = rect.center();
+-				for pressed in [true, false] {
+-					frame(vec![
+-						egui::Event::PointerMoved(pos),
+-						egui::Event::PointerButton {
+-							pos,
+-							button: egui::PointerButton::Primary,
+-							pressed,
+-							modifiers: egui::Modifiers::NONE,
+-						},
+-					]);
+-				}
++				// Pressing a menu row clears the selection; the rows must not move under the pointer.
++				click(&mut frame, rect.center());
+ 			}
+ 			assert!(reply.is_none());
+ 			assert_eq!(
+diff --git a/docs/pr-evidence/message-menu-copy-shift/after.png b/docs/pr-evidence/message-menu-copy-shift/after.png
+new file mode 100644
+index 000000000..ae2081358
+Binary files /dev/null and b/docs/pr-evidence/message-menu-copy-shift/after.png differ
+diff --git a/docs/pr-evidence/message-menu-copy-shift/before.png b/docs/pr-evidence/message-menu-copy-shift/before.png
+new file mode 100644
+index 000000000..d29caca6a
+Binary files /dev/null and b/docs/pr-evidence/message-menu-copy-shift/before.png differ

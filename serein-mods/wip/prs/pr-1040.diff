@@ -1,0 +1,3285 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 78ef24179..97003e714 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5425,6 +5425,7 @@ dependencies = [
+  "keyring",
+  "keyring-core",
+  "ksni",
++ "libc",
+  "mac-usernotifications",
+  "model",
+  "notify-rust",
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index 9bebcda81..fcaf1b02d 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -171,7 +171,7 @@ Native Save As uses rfd 0.17.2 (MIT) and its pollster 0.4.0 dependency (MIT OR A
+ 
+ Single-file upload streaming enables existing reqwest's `stream` feature and Tokio's `fs` feature. The native dependency addition is **tokio-util 0.7.19** (MIT, Tokio Contributors); its unmodified registry `LICENSE` is included as `assets/licenses/files/tokio-util-LICENSE-MIT` and staged in both package variants. Existing futures-util remains MIT OR Apache-2.0. Cargo.lock also gains wasm-streams 0.5.0 through reqwest's wasm-only target declaration; it is not selected by these native builds. See the dated addendum in [the dependency inventory](docs/dependency-versions.md).
+ 
+-Twemoji 17.0.3 graphics © Twitter, Inc. and other contributors are licensed under **CC BY 4.0**, separately from Serein code. Source: https://github.com/jdecked/twemoji/tree/v17.0.3. The bundled images are resized and packed into an atlas; see [assets/twemoji/README.md](assets/twemoji/README.md) for provenance and modifications. The full license is `assets/twemoji/LICENSE-GRAPHICS`, staged in both packages as `licenses/Twemoji-CC-BY-4.0.txt`. No Twemoji JavaScript is bundled.
++Twemoji 17.0.3 graphics © Twitter, Inc. and other contributors are licensed under **CC BY 4.0**, separately from Serein code. Source: https://github.com/jdecked/twemoji/tree/v17.0.3. The bundled SVGs are unmodified and individually compressed; see [assets/twemoji/README.md](assets/twemoji/README.md) for provenance and modifications. The full license is `assets/twemoji/LICENSE-GRAPHICS`, staged in both packages as `licenses/Twemoji-CC-BY-4.0.txt`. No Twemoji JavaScript is bundled.
+ 
+ Interface icons are **Phosphor Icons 2.1.1**, Copyright (c) 2023 Phosphor Icons, licensed under the **MIT License** (npm package `@phosphor-icons/core`, https://github.com/phosphor-icons/core). Seventy-five upstream SVGs plus one derived slashed-headphones glyph are rasterized into `assets/icons/atlas.png`; the unmodified license is `assets/icons/LICENSE`, staged in both packages as `licenses/Phosphor-Icons-MIT.txt`. Ten brand marks (PlayStation, Battle.net, Epic Games, League of Legends, Riot Games, Bungie, Roblox, Crunchyroll, eBay, Bluesky) in the same atlas are **Simple Icons 16.30.0** (npm package `simple-icons`, https://github.com/simple-icons/simple-icons), released under **CC0 1.0**; the license is `assets/icons/LICENSE-SIMPLE-ICONS`, staged as `licenses/Simple-Icons-CC0.txt`. Brand marks remain trademarks of their respective owners. Provenance and file hashes are in [assets/icons/README.md](assets/icons/README.md).
+ 
+@@ -299,7 +299,7 @@ New resolved dependencies are data-url 0.3.2 (MIT OR Apache-2.0), float-cmp 0.9.
+ Existing tiny-skia, kurbo, roxmltree and ruzstd are reused. Registry archive checksums
+ are in Cargo.lock; all unmodified upstream license texts are retained under
+ `assets/licenses/files` and copied by the existing package workflow. Twemoji SVGs
+-retain the same CC BY 4.0 attribution and license as the atlas, as described in
++retain their CC BY 4.0 attribution and license, as described in
+ [assets/twemoji/README.md](assets/twemoji/README.md).
+ 
+ - `resvg-0.48.1-LICENSE-APACHE`: SHA-256 `a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9`; unmodified registry `resvg-0.48.1`/LICENSE-APACHE.
+diff --git a/apps/desktop/examples/profile_preview.rs b/apps/desktop/examples/profile_preview.rs
+index d600a2795..19ad9e6b8 100644
+--- a/apps/desktop/examples/profile_preview.rs
++++ b/apps/desktop/examples/profile_preview.rs
+@@ -1,5 +1,7 @@
+ //! Offline native framebuffer capture; no account, filesystem cache, or network adapters.
+ use eframe::egui;
++#[path = "../src/emoji_raster.rs"]
++mod emoji_raster;
+ #[path = "../src/server_settings_demo.rs"]
+ mod server_settings_demo;
+ #[allow(dead_code)] // The shared fixture's CLI check is called by the desktop binary.
+@@ -940,7 +942,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 		},
+ 		Box::new(move |cc| {
+ 			ui::fonts::install(&cc.egui_ctx);
+-			let _ = ui::emoji::install(&cc.egui_ctx);
++			ui::emoji::install(&cc.egui_ctx, emoji_raster::backend());
+ 			ui::design::set_window_effects(transparency.is_some(), transparency.unwrap_or(0), 0);
+ 			ui::design::apply(&cc.egui_ctx);
+ 			cc.egui_ctx.set_theme(if light {
+diff --git a/apps/desktop/src/avatars.rs b/apps/desktop/src/avatars.rs
+index 33f9ff01d..3bbdbf1bf 100644
+--- a/apps/desktop/src/avatars.rs
++++ b/apps/desktop/src/avatars.rs
+@@ -86,9 +86,28 @@ fn media_encoded(rendition: &Rendition) -> usize {
+ 		}
+ 	}
+ }
++/// Custom emoji artwork key: `emoji-{id}@{size}`, where `size` is the power-of-two CDN rendition
++/// (32 to 256) covering the drawn edge. Keys without a size predate it and mean 64.
++fn custom_emoji(key: &str) -> Option<(Id, u32)> {
++	let value = key.strip_prefix("emoji-")?;
++	let (id, size) = match value.split_once('@') {
++		Some((id, raw)) => {
++			let size = raw.parse::<u32>().ok().filter(|size| {
++				size.is_power_of_two() && (32..=256).contains(size) && size.to_string() == raw
++			})?;
++			(id, size)
++		}
++		None => (value, 64),
++	};
++	Some((id.parse().ok()?, size))
++}
+ fn decode_edge(key: &str) -> u32 {
+-	// Animated emoji fall through to the still emoji edge, which keeps their frames small.
+-	if (key.starts_with("anim:") && !key.starts_with("anim:emoji-"))
++	if let Some((_, size)) = custom_emoji(key.strip_prefix("anim:").unwrap_or(key)) {
++		// Emoji keep the 128 px decode bound they had before renditions were sized, and get
++		// their own rendition edge above it; animated frames stay small either way.
++		return size.max(128);
++	}
++	if key.starts_with("anim:")
+ 		|| key.starts_with("embed:")
+ 		|| key.starts_with("gif:")
+ 		|| key.starts_with("spotify-")
+@@ -548,8 +567,7 @@ impl AvatarWorker {
+ 		*self.usage.borrow()
+ 	}
+ 	pub fn request(&self, key: String) -> bool {
+-		(ui::emoji::bundled_svg(&key).is_some() || (!self.bundled_only && cdn_url(&key).is_some()))
+-			&& self.requests.try_send(key).is_ok()
++		!self.bundled_only && cdn_url(&key).is_some() && self.requests.try_send(key).is_ok()
+ 	}
+ 	pub fn poll(&mut self) -> Option<AvatarResult> {
+ 		let result = self.results.try_recv().ok()?;
+@@ -715,16 +733,15 @@ fn cdn_url(key: &str) -> Option<String> {
+ 			"https://cdn.discordapp.com/app-assets/{application}/{asset}.png?size=128"
+ 		));
+ 	}
+-	if let Some(id) = key.strip_prefix("emoji-") {
+-		let id: Id = id.parse().ok()?;
++	if let Some((id, size)) = custom_emoji(key) {
+ 		return Some(format!(
+-			"https://cdn.discordapp.com/emojis/{id}.png?size=64"
++			"https://cdn.discordapp.com/emojis/{id}.png?size={size}"
+ 		));
+ 	}
+ 	// Animated custom emoji; GIF is a documented custom emoji format in the CDN reference.
+-	if let Some(id) = key.strip_prefix("anim:emoji-") {
+-		let id: Id = id.parse().ok()?;
+-		return (id.0 != 0).then(|| format!("https://cdn.discordapp.com/emojis/{id}.gif?size=64"));
++	if let Some((id, size)) = key.strip_prefix("anim:").and_then(custom_emoji) {
++		return (id.0 != 0)
++			.then(|| format!("https://cdn.discordapp.com/emojis/{id}.gif?size={size}"));
+ 	}
+ 	if let Some(value) = key.strip_prefix("banner-") {
+ 		let (id, hash) = value.split_once('-')?;
+@@ -1134,7 +1151,6 @@ fn partition(key: &str) -> model::CachePartition {
+ 	if ARTWORK.iter().any(|prefix| key.starts_with(prefix))
+ 		&& !key.starts_with("nameplate-anim-")
+ 		&& !key.starts_with("badge-art:")
+-		&& !key.starts_with("emoji-unicode-")
+ 	{
+ 		model::CachePartition::Artwork
+ 	} else {
+@@ -1270,26 +1286,6 @@ async fn run(
+ 				.or_else(|| artwork.pop_front())
+ 				.or_else(|| inline.pop_front())
+ 		{
+-			if let Some((source, edge)) = ui::emoji::bundled_svg(&key) {
+-				jobs.spawn(async move {
+-					let image =
+-						bounded_decode(DECODE_SLOTS.clone(), move || rasterize_emoji(source, edge))
+-							.await
+-							.ok()
+-							.flatten();
+-					// Bundled shapes are never written to disk.
+-					let loaded = Loaded {
+-						key,
+-						fetched: None,
+-						image,
+-						frames: Vec::new(),
+-						error: None,
+-						until: Instant::now(),
+-					};
+-					(u64::MAX, loaded)
+-				});
+-				continue;
+-			}
+ 			if bundled_only {
+ 				continue;
+ 			}
+@@ -1404,36 +1400,6 @@ async fn run(
+ 	jobs.abort_all();
+ }
+ 
+-fn rasterize_emoji(source: &[u8], edge: u32) -> Option<egui::ColorImage> {
+-	if !matches!(edge, 64 | 128 | 256) {
+-		return None;
+-	}
+-	let svg = ui::emoji::decode_bundled_svg(source)?;
+-	let options = resvg::usvg::Options {
+-		image_href_resolver: resvg::usvg::ImageHrefResolver {
+-			resolve_data: Box::new(|_, _, _| None),
+-			resolve_string: Box::new(|_, _| None),
+-		},
+-		..Default::default()
+-	};
+-	let tree = resvg::usvg::Tree::from_data(&svg, &options).ok()?;
+-	let mut pixels = resvg::tiny_skia::Pixmap::new(edge, edge)?;
+-	let padding = edge as f32 / 32.0;
+-	let scale = (edge as f32 - padding * 2.0) / tree.size().width().max(tree.size().height());
+-	let transform = resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, padding, padding);
+-	resvg::render(&tree, transform, &mut pixels.as_mut());
+-	Some(egui::ColorImage::new(
+-		[edge as usize, edge as usize],
+-		pixels
+-			.data()
+-			.as_chunks::<4>()
+-			.0
+-			.iter()
+-			.map(|p| egui::Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3]))
+-			.collect(),
+-	))
+-}
+-
+ fn job_urls(key: &str) -> Option<MediaUrls> {
+ 	match Rendition::parse(key) {
+ 		Some(rendition) => media_urls(&rendition),
+@@ -2402,27 +2368,13 @@ mod tests {
+ 	}
+ 
+ 	#[test]
+-	fn offline_emoji_worker_rejects_network_requests() {
++	fn offline_worker_rejects_network_requests() {
+ 		let runtime = tokio::runtime::Runtime::new().unwrap();
+-		let mut worker =
++		let worker =
+ 			super::AvatarWorker::start_bundled(&runtime, egui::Context::default()).unwrap();
+-		assert!(!worker.request("emoji-9001".into()));
++		assert!(!worker.request("emoji-9001@64".into()));
+ 		assert!(!worker.request("1-01234567890123456789012345678901".into()));
+-		assert!(worker.request("emoji-unicode-0-128".into()));
+-		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+-		let result = loop {
+-			if let Some(result) = worker.poll() {
+-				break result;
+-			}
+-			assert!(
+-				std::time::Instant::now() < deadline,
+-				"bundled worker did not finish"
+-			);
+-			std::thread::sleep(std::time::Duration::from_millis(5));
+-		};
+-		assert_eq!(result.key, "emoji-unicode-0-128");
+-		assert_eq!(result.image.unwrap().resolution(), [128, 128]);
+-		assert!(result.error.is_none());
++		assert!(!worker.request("emoji-unicode-0-128".into()));
+ 		assert!(
+ 			worker
+ 				.shutdown()
+@@ -2887,26 +2839,37 @@ mod tests {
+ 				super::cdn_url("emoji-9001").as_deref(),
+ 				Some("https://cdn.discordapp.com/emojis/9001.png?size=64")
+ 			);
++			assert_eq!(
++				super::cdn_url("emoji-9001@256").as_deref(),
++				Some("https://cdn.discordapp.com/emojis/9001.png?size=256")
++			);
++			assert_eq!(super::decode_edge("emoji-9001@256"), 256);
+ 			for key in [
+ 				"emoji-0",
+ 				"emoji-../9001",
+ 				"emoji-9001?size=8192",
+ 				"emoji-https://example.com",
+ 				"emoji-9001/foo",
++				"emoji-9001@8192",
++				"emoji-9001@48",
++				"emoji-9001@064",
++				"emoji-9001@+64",
++				"emoji-9001@64@64",
+ 			] {
+-				assert!(super::cdn_url(key).is_none());
++				assert!(super::cdn_url(key).is_none(), "{key}");
+ 			}
+ 			assert_eq!(
+-				super::cdn_url("anim:emoji-9001").as_deref(),
+-				Some("https://cdn.discordapp.com/emojis/9001.gif?size=64")
++				super::cdn_url("anim:emoji-9001@32").as_deref(),
++				Some("https://cdn.discordapp.com/emojis/9001.gif?size=32")
+ 			);
+-			assert!(super::is_animated_key("anim:emoji-9001"));
++			assert!(super::is_animated_key("anim:emoji-9001@32"));
+ 			assert_eq!(super::decode_edge("anim:emoji-9001"), 128);
+ 			assert!(super::budget("anim:emoji-9001").frames.is_some());
+ 			for key in [
+ 				"anim:emoji-0",
+ 				"anim:emoji-../9001",
+ 				"anim:emoji-9001?size=8192",
++				"anim:emoji-9001@16",
+ 				"anim:emoji-https://example.com/x.gif",
+ 			] {
+ 				assert!(super::cdn_url(key).is_none(), "{key}");
+@@ -3027,7 +2990,7 @@ mod tests {
+ 	fn shared_artwork_has_its_own_budget_and_is_adopted_once() {
+ 		use model::CachePartition::{Artwork, Media};
+ 		for key in [
+-			"emoji-41771983423143937",
++			"emoji-41771983423143937@128",
+ 			"badge-0123456789abcdef0123456789abcdef",
+ 			"clan-7-0123456789abcdef0123456789abcdef",
+ 			"role-icon-7-0123456789abcdef0123456789abcdef",
+@@ -3042,7 +3005,6 @@ mod tests {
+ 			"7-0123456789abcdef0123456789abcdef",
+ 			"banner-7-0123456789abcdef0123456789abcdef",
+ 			"nameplate-anim-12",
+-			"emoji-unicode-0-64",
+ 			"frame-30-31",
+ 			"anim:https://media.discordapp.net/x.gif",
+ 		] {
+diff --git a/apps/desktop/src/camera_gateway_demo.rs b/apps/desktop/src/camera_gateway_demo.rs
+index 48880fc35..1b84552e3 100644
+--- a/apps/desktop/src/camera_gateway_demo.rs
++++ b/apps/desktop/src/camera_gateway_demo.rs
+@@ -124,7 +124,7 @@ pub(crate) fn capture(output: PathBuf) -> eframe::Result {
+ 		options,
+ 		Box::new(move |cc| {
+ 			ui::fonts::install(&cc.egui_ctx);
+-			let _ = ui::emoji::install(&cc.egui_ctx);
++			ui::emoji::install(&cc.egui_ctx, crate::emoji_raster::backend());
+ 			ui::design::apply(&cc.egui_ctx);
+ 			cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+ 			cc.egui_ctx.set_pixels_per_point(1.0);
+diff --git a/apps/desktop/src/emoji_raster.rs b/apps/desktop/src/emoji_raster.rs
+new file mode 100644
+index 000000000..5bbae45ec
+--- /dev/null
++++ b/apps/desktop/src/emoji_raster.rs
+@@ -0,0 +1,56 @@
++//! The `resvg` rasteriser behind the UI's on-demand Unicode emoji.
++use eframe::egui;
++
++/// Rasterises bundled Twemoji on low-priority worker threads.
++pub(crate) fn backend() -> ui::emoji::Backend {
++	ui::emoji::Backend {
++		rasterize: std::sync::Arc::new(rasterize),
++		on_worker_start: platform::thread::lower_priority,
++	}
++}
++
++/// Only trusted bundled path/shape SVGs: image references are never resolved.
++fn rasterize(source: &[u8], edge: u32) -> Option<egui::ColorImage> {
++	if !(ui::emoji::MIN_EDGE..=ui::emoji::MAX_EDGE).contains(&edge) {
++		return None;
++	}
++	let svg = ui::emoji::decode_bundled_svg(source)?;
++	let options = resvg::usvg::Options {
++		image_href_resolver: resvg::usvg::ImageHrefResolver {
++			resolve_data: Box::new(|_, _, _| None),
++			resolve_string: Box::new(|_, _| None),
++		},
++		..Default::default()
++	};
++	let tree = resvg::usvg::Tree::from_data(&svg, &options).ok()?;
++	let mut pixels = resvg::tiny_skia::Pixmap::new(edge, edge)?;
++	// At least one transparent pixel on each side, so filtering at the edge blends with
++	// transparency; the ui crate clears that ring as well.
++	let padding = (edge as f32 / 32.0).max(1.0);
++	let scale = (edge as f32 - padding * 2.0) / tree.size().width().max(tree.size().height());
++	let transform = resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, padding, padding);
++	resvg::render(&tree, transform, &mut pixels.as_mut());
++	Some(egui::ColorImage::new(
++		[edge as usize, edge as usize],
++		pixels
++			.data()
++			.as_chunks::<4>()
++			.0
++			.iter()
++			.map(|p| egui::Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3]))
++			.collect(),
++	))
++}
++
++#[cfg(test)]
++mod tests {
++	#[test]
++	fn bundled_artwork_rasterises_only_at_bounded_edges() {
++		let (source, _) = ui::emoji::bundled_svg("emoji-unicode-0-37").unwrap();
++		let image = super::rasterize(source, 37).unwrap();
++		assert_eq!(image.resolution(), [37, 37]);
++		assert!(image.pixels().iter().any(|pixel| pixel.a() > 0));
++		assert!(super::rasterize(source, 4096).is_none());
++		assert!(super::rasterize(b"not compressed svg", 37).is_none());
++	}
++}
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 7f710311a..1c93ed918 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -18,6 +18,7 @@ mod credentials;
+ #[cfg(feature = "demo")]
+ mod dm_demo;
+ mod downloads;
++mod emoji_raster;
+ mod emoji_upload;
+ mod extension_app;
+ mod extension_bridge;
+@@ -1709,7 +1710,7 @@ impl Desktop {
+ 		local_store: Option<local_store::LocalStore>,
+ 	) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+ 		ui::fonts::install(&cc.egui_ctx);
+-		ui::emoji::install(&cc.egui_ctx)?;
++		ui::emoji::install(&cc.egui_ctx, emoji_raster::backend());
+ 		ui::icons::install(&cc.egui_ctx);
+ 		#[cfg(feature = "demo")]
+ 		if demo {
+diff --git a/apps/desktop/src/sign_in.rs b/apps/desktop/src/sign_in.rs
+index 3286e46b2..ba3c48500 100644
+--- a/apps/desktop/src/sign_in.rs
++++ b/apps/desktop/src/sign_in.rs
+@@ -159,7 +159,7 @@ impl Desktop {
+ 		self.app_settings.apply(&mut self.messaging);
+ 		self.messaging.share_game_activity = self.game_activity.enabled;
+ 		ctx.memory_mut(|m| *m = egui::Memory::default());
+-		let _ = ui::emoji::install(ctx);
++		ui::emoji::install(ctx, crate::emoji_raster::backend());
+ 		ui::design::apply(ctx);
+ 		ctx.set_theme(self.appearance);
+ 		self.sync_system_theme(ctx);
+diff --git a/assets/twemoji/NAMES.md b/assets/twemoji/NAMES.md
+index 55c271693..27bc7e588 100644
+--- a/assets/twemoji/NAMES.md
++++ b/assets/twemoji/NAMES.md
+@@ -1,10 +1,10 @@
+ # Emoji picker names
+ 
+ `names.tsv` contains 3,953 Unicode 17.0 fully qualified emoji and components
+-that have artwork in the bundled Twemoji atlas. Columns are the original
++that have artwork in the bundled Twemoji set. Columns are the original
+ fully qualified Unicode sequence and its lowercase English name, in Unicode's
+ recommended CLDR keyboard order. This preserves presentation selectors when
+-inserting into a draft. The 56 remaining atlas entries are not listed as RGI
++inserting into a draft. The 56 remaining bundled entries are not listed as RGI
+ emoji/components in the Unicode 17.0 test data; the message renderer still
+ supports them.
+ 
+diff --git a/assets/twemoji/README.md b/assets/twemoji/README.md
+index 25588bc7c..c51b26f48 100644
+--- a/assets/twemoji/README.md
++++ b/assets/twemoji/README.md
+@@ -7,33 +7,27 @@ The complete license is in [LICENSE-GRAPHICS](LICENSE-GRAPHICS).
+ 
+ Source: [v17.0.3](https://github.com/jdecked/twemoji/releases/tag/v17.0.3), commit
+ `b6b55fef1e8636b540a6d016a4729ca8cdf2e60b`, verified September 10, 2026.
+-All 4,009 upstream `assets/72x72/*.png` images are included. Changes: resized with
+-Lanczos to 30×30 pixels and arranged into a transparent PNG atlas with one pixel
+-of padding on each edge of every 32×32 cell, then losslessly recompressed with
+-`oxipng -o max --strip all` (pixels unchanged). The same 4,009 upstream SVGs are retained without modification, individually zstd-compressed for scalable jumbo artwork. No JavaScript runtime is included.
++All 4,009 upstream SVGs (`assets/svg/*.svg`, ordered by the matching
++`assets/72x72/*.png` names) are included without modification, individually
++zstd-compressed. Serein rasterizes each one off-thread when first drawn, at the pixel size
++it is drawn. No JavaScript runtime and no pre-rendered images are included.
+ 
+-- `atlas.png`: RGBA, 2,048×2,016 pixels, 64 columns, 63 rows; row-major cells.
+-  Compressed: 5,225,108 bytes; decoded: 16,515,072 bytes (15.75 MiB).
+ - `vectors.bin`: 4,244,356 bytes; 4,010 little-endian u32 offsets followed by
+-  individually compressed SVG frames in atlas cell order, each with a 64 KiB
++  individually compressed SVG frames in cell order, each with a 64 KiB
+   maximum zstd window and an exact content-size declaration. Each source expands to
+-  at most 64 KiB. The media worker rasterizes 64/128/256-pixel renditions off-thread;
+-  inline-sized glyphs retain the atlas.
++  at most 64 KiB. Renditions of 16 to 256 pixels are rasterized off-thread.
+ - Vector SHA-256: `a8c292d6ed7954b6e7f3df6a7fabbedeedb039b1cdd0145efe889e693589f4c0`
+ - `index.tsv`: UTF-8 Unicode sequence, tab, zero-based cell index; one entry per
+   line, sorted by Unicode sequence after removing emoji presentation selectors
+   (U+FE0F). Cell indices retain the original upstream sequence order. The renderer
+   removes the same selectors when looking up user text, including ZWJ sequences.
+ - Archive SHA-256: `705d79de1460e5e775f362f0d0f01fbe3ef8d65bf4648c490e4649704584f747`
+-- Atlas SHA-256: `cd71ddd3d37536b562da9a73a8a19bbce895b4a48358f8946455eed2176c79dc`
+ - Index SHA-256: `48cc625700dd22dd15134b181f5213b4a467d128bc19967220ae34c0972600fc`
+ 
+-Regenerate from the repository root (Pillow and the `zstd` command are development dependencies only):
++Regenerate from the repository root (the `zstd` command is a development dependency only):
+ 
+ ```sh
+-python3 -m venv /tmp/serein-twemoji-venv
+-/tmp/serein-twemoji-venv/bin/pip install Pillow==11.3.0
+-/tmp/serein-twemoji-venv/bin/python tools/generate-twemoji.py
++python3 tools/generate-twemoji.py
+ ```
+ 
+ The generator downloads the commit-pinned archive and verifies its hash before
+diff --git a/assets/twemoji/atlas.png b/assets/twemoji/atlas.png
+deleted file mode 100644
+index a478c0c69..000000000
+Binary files a/assets/twemoji/atlas.png and /dev/null differ
+diff --git a/crates/platform/Cargo.toml b/crates/platform/Cargo.toml
+index 925e02bca..f50bbd428 100644
+--- a/crates/platform/Cargo.toml
++++ b/crates/platform/Cargo.toml
+@@ -25,6 +25,10 @@ tempfile = "=3.27.0"
+ rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal", "wayland"] }
+ image = { version = "=0.25.10", default-features = false, features = ["png"] }
+ 
++[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
++# Lowers emoji raster worker priority (setpriority / pthread QoS); already in the lockfile.
++libc = "=0.2.189"
++
+ [target.'cfg(not(target_os = "windows"))'.dependencies]
+ symphonia = { version = "=0.6.1", default-features = false, features = ["aac"] }
+ 
+diff --git a/crates/platform/src/lib.rs b/crates/platform/src/lib.rs
+index 3fd6a56ea..26acbcd5d 100644
+--- a/crates/platform/src/lib.rs
++++ b/crates/platform/src/lib.rs
+@@ -21,6 +21,7 @@ pub mod save;
+ pub mod single_instance;
+ pub mod startup;
+ pub mod system_theme;
++pub mod thread;
+ pub mod tray;
+ pub mod video;
+ #[cfg(target_os = "macos")]
+diff --git a/crates/platform/src/thread.rs b/crates/platform/src/thread.rs
+new file mode 100644
+index 000000000..4b68d92bf
+--- /dev/null
++++ b/crates/platform/src/thread.rs
+@@ -0,0 +1,45 @@
++//! Scheduling hints for background worker threads.
++
++/// Lowers the calling thread's OS scheduling priority, so background work such as emoji
++/// rasterisation yields to the UI thread on machines with few cores. Best effort: failures and
++/// unsupported targets leave the priority unchanged.
++pub fn lower_priority() {
++	imp::lower_priority();
++}
++
++#[cfg(target_os = "windows")]
++mod imp {
++	#[allow(unsafe_code)]
++	pub(super) fn lower_priority() {
++		use windows::Win32::System::Threading::{
++			GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
++		};
++		// SAFETY: the pseudo-handle names the calling thread and needs no cleanup.
++		let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
++	}
++}
++
++#[cfg(target_os = "linux")]
++mod imp {
++	#[allow(unsafe_code)]
++	pub(super) fn lower_priority() {
++		// On Linux, PRIO_PROCESS with id 0 applies to the calling thread only.
++		// SAFETY: setpriority reads only its integer arguments.
++		let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
++	}
++}
++
++#[cfg(target_os = "macos")]
++mod imp {
++	#[allow(unsafe_code)]
++	pub(super) fn lower_priority() {
++		// SAFETY: sets the calling thread's own QoS class; no pointers are passed.
++		let _ =
++			unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
++	}
++}
++
++#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
++mod imp {
++	pub(super) fn lower_priority() {}
++}
+diff --git a/crates/ui/src/avatars.rs b/crates/ui/src/avatars.rs
+index 6828c86fa..ddab0ac91 100644
+--- a/crates/ui/src/avatars.rs
++++ b/crates/ui/src/avatars.rs
+@@ -197,9 +197,21 @@ pub(crate) fn cover_uv(source: egui::Vec2, size: egui::Vec2) -> egui::Rect {
+ 	egui::Rect::from_center_size(egui::pos2(0.5, 0.5), size / (source * scale))
+ }
+ 
++/// Power-of-two CDN renditions requested for custom emoji (Discord documents 16 to 4096).
++const CUSTOM_EMOJI_EDGES: [u32; 4] = [32, 64, 128, 256];
++
++/// Smallest custom emoji rendition covering `size` points at `pixels_per_point`.
++pub(crate) fn custom_emoji_edge(size: f32, pixels_per_point: f32) -> u32 {
++	let physical = size * pixels_per_point;
++	if !physical.is_finite() {
++		return 64;
++	}
++	(physical.ceil().clamp(32.0, 256.0) as u32).next_power_of_two()
++}
++
+ /// Playback key for an animated custom emoji, or `None` when it should show its still.
+-fn animated_emoji_key(id: model::Id, play: bool) -> Option<String> {
+-	(play && id.0 != 0).then(|| format!("anim:emoji-{id}"))
++fn animated_emoji_key(id: model::Id, edge: u32, play: bool) -> Option<String> {
++	(play && id.0 != 0).then(|| format!("anim:emoji-{id}@{edge}"))
+ }
+ 
+ fn is_animated_profile_or_avatar_key(key: &str) -> bool {
+@@ -663,7 +675,7 @@ impl Avatars {
+ 			|| key.starts_with("member-banner-")
+ 		{
+ 			EMBED_EDGE as usize
+-		} else if key.starts_with("emoji-unicode-") {
++		} else if key.starts_with("emoji-") {
+ 			256
+ 		} else {
+ 			128
+@@ -735,33 +747,34 @@ impl Avatars {
+ 	}
+ 	/// Read-only admission hint; this never queues an image request or changes recency.
+ 	pub(crate) fn custom_image_cached(&self, id: model::Id) -> bool {
+-		self.emoji_textures.contains_key(&format!("emoji-{id}"))
+-	}
+-	pub(crate) fn unicode_image(
+-		&mut self,
+-		ctx: &egui::Context,
+-		cell: usize,
+-		size: f32,
+-	) -> Option<egui::Image<'static>> {
+-		let physical = size * ctx.pixels_per_point();
+-		if !physical.is_finite() || physical <= 30.0 {
+-			return None;
+-		}
+-		let edge = if physical <= 64.0 {
+-			64
+-		} else if physical <= 128.0 {
+-			128
+-		} else {
+-			256
++		self.cached_custom(id, 0).is_some()
++	}
++	/// The cached still rendition that draws custom emoji `id` at `edge` pixels: that size, or
++	/// else the smallest larger one, so a rendition already loaded is not fetched again smaller.
++	/// Once the `edge` rendition has failed, the largest smaller one stands in for it.
++	fn cached_custom(&self, id: model::Id, edge: u32) -> Option<(String, u32)> {
++		let cached = |cached: u32| {
++			let key = format!("emoji-{id}@{cached}");
++			self.emoji_textures
++				.contains_key(&key)
++				.then_some((key, cached))
+ 		};
+-		let key = format!("emoji-unicode-{cell}-{edge}");
+-		if let Some(entry) = self.emoji_textures.get_mut(&key) {
+-			entry.0 = Instant::now();
+-			Some(egui::Image::new(&entry.1).fit_to_exact_size(egui::Vec2::splat(size)))
+-		} else {
+-			self.request(key);
+-			None
+-		}
++		CUSTOM_EMOJI_EDGES
++			.into_iter()
++			.filter(|cached| *cached >= edge)
++			.find_map(cached)
++			.or_else(|| {
++				self.failed
++					.contains(&format!("emoji-{id}@{edge}"))
++					.then(|| {
++						CUSTOM_EMOJI_EDGES
++							.into_iter()
++							.rev()
++							.filter(|cached| *cached < edge)
++							.find_map(cached)
++					})
++					.flatten()
++			})
+ 	}
+ 	pub(crate) fn custom_image(
+ 		&mut self,
+@@ -770,9 +783,10 @@ impl Avatars {
+ 		size: f32,
+ 		demo: bool,
+ 	) -> Option<egui::Image<'static>> {
+-		let key = format!("emoji-{id}");
++		let edge = custom_emoji_edge(size, _ctx.pixels_per_point());
++		let key = format!("emoji-{id}@{edge}");
+ 		#[cfg(any(test, feature = "demo"))]
+-		if demo && matches!(id.0, 9001 | 9002) && !self.emoji_textures.contains_key(&key) {
++		if demo && matches!(id.0, 9001 | 9002) && self.cached_custom(id, edge).is_none() {
+ 			let mut image = ColorImage::filled([32, 32], egui::Color32::TRANSPARENT);
+ 			for y in 3..29 {
+ 				for x in 3..29 {
+@@ -788,7 +802,14 @@ impl Avatars {
+ 			self.attempts.insert(key.clone(), (Instant::now(), false));
+ 			self.accept(_ctx, key.clone(), Some(image));
+ 		}
+-		if let Some(entry) = self.emoji_textures.get_mut(&key) {
++		if let Some((cached, cached_edge)) = self.cached_custom(id, edge) {
++			// GPU minification of more than one step aliases, and a smaller rendition stands in
++			// only after the exact one failed; both bridge until the drawn size arrives, which
++			// `request` retries after [`RETRY`].
++			if (cached_edge > edge * 2 || cached_edge < edge) && !demo {
++				self.request(key);
++			}
++			let entry = self.emoji_textures.get_mut(&cached).expect("cached emoji");
+ 			entry.0 = Instant::now();
+ 			let image = egui::Image::new(&entry.1).fit_to_exact_size(egui::Vec2::splat(size));
+ 			Some(image)
+@@ -810,7 +831,8 @@ impl Avatars {
+ 		size: f32,
+ 		demo: bool,
+ 	) -> Option<egui::Image<'static>> {
+-		if let Some(key) = animated_emoji_key(id, animated && self.animate_gifs && !demo)
++		let edge = custom_emoji_edge(size, ctx.pixels_per_point());
++		if let Some(key) = animated_emoji_key(id, edge, animated && self.animate_gifs && !demo)
+ 			&& !self.no_animations.contains(&key)
+ 		{
+ 			let frame = self.advance_animation(ctx, &key, false);
+@@ -831,13 +853,11 @@ impl Avatars {
+ 			}
+ 			self.request(key);
+ 			// A still cached earlier bridges the download without fetching it as well.
+-			return self
+-				.emoji_textures
+-				.get_mut(&format!("emoji-{id}"))
+-				.map(|entry| {
+-					entry.0 = Instant::now();
+-					egui::Image::new(&entry.1).fit_to_exact_size(egui::Vec2::splat(size))
+-				});
++			let (still, _) = self.cached_custom(id, edge)?;
++			return self.emoji_textures.get_mut(&still).map(|entry| {
++				entry.0 = Instant::now();
++				egui::Image::new(&entry.1).fit_to_exact_size(egui::Vec2::splat(size))
++			});
+ 		}
+ 		self.custom_image(ctx, id, size, demo)
+ 	}
+@@ -935,7 +955,11 @@ impl Avatars {
+ 			return self.share_image(ctx, asset, size, true);
+ 		}
+ 		let texture = match asset {
+-			model::ImageShare::Emoji { id, .. } => self.emoji_textures.get(&format!("emoji-{id}")),
++			model::ImageShare::Emoji { id, .. } => {
++				let edge = custom_emoji_edge(size, ctx.pixels_per_point());
++				self.cached_custom(id, edge)
++					.and_then(|(key, _)| self.emoji_textures.get(&key))
++			}
+ 			model::ImageShare::Sticker { id, format_type } => {
+ 				let key = self.sticker_key(ctx, id, format_type, false);
+ 				self.textures.get(&key)
+@@ -951,22 +975,32 @@ impl Avatars {
+ 		&mut self,
+ 		ctx: &egui::Context,
+ 		asset: model::ImageShare,
++		size: f32,
+ 		demo: bool,
+ 	) {
+-		let (key, emoji) = match asset {
+-			model::ImageShare::Emoji { id, .. } => (format!("emoji-{id}"), true),
++		let (key, cached) = match asset {
++			model::ImageShare::Emoji { id, .. } => {
++				let edge = custom_emoji_edge(size, ctx.pixels_per_point());
++				let cached = self.cached_custom(id, edge);
++				if let Some((cached, _)) = &cached
++					&& let Some((used, _)) = self.emoji_textures.get_mut(cached)
++				{
++					*used = Instant::now();
++				}
++				// A much larger or a smaller rendition only bridges until the drawn size arrives.
++				let exact = cached.is_some_and(|(_, cached)| (edge..=edge * 2).contains(&cached));
++				(format!("emoji-{id}@{edge}"), exact)
++			}
+ 			model::ImageShare::Sticker { id, format_type } => {
+-				(self.sticker_key(ctx, id, format_type, false), false)
++				let key = self.sticker_key(ctx, id, format_type, false);
++				let cached = self
++					.textures
++					.get_mut(&key)
++					.map(|(used, _)| *used = Instant::now());
++				(key, cached.is_some())
+ 			}
+ 		};
+-		let textures = if emoji {
+-			&mut self.emoji_textures
+-		} else {
+-			&mut self.textures
+-		};
+-		if let Some((used, _)) = textures.get_mut(&key) {
+-			*used = Instant::now();
+-		} else if !demo {
++		if !cached && !demo {
+ 			if let Some((attempted, failed)) = self.attempts.get(&key)
+ 				&& *failed
+ 			{
+@@ -1995,7 +2029,7 @@ mod tests {
+ 	fn idle_artwork_expires_without_evicting_visible_images_and_reloads() {
+ 		let ctx = egui::Context::default();
+ 		let mut avatars = Avatars::default();
+-		for key in ["visible", "hidden", "emoji-1", "emoji-2"] {
++		for key in ["visible", "hidden", "emoji-1@32", "emoji-2@32"] {
+ 			avatars.request(key.into());
+ 			avatars.take_requests();
+ 			avatars.accept(
+@@ -2029,9 +2063,9 @@ mod tests {
+ 		);
+ 		avatars.release_idle(now);
+ 		assert!(avatars.texture_id("visible").is_some());
+-		assert!(avatars.texture_id("emoji-1").is_some());
++		assert!(avatars.texture_id("emoji-1@32").is_some());
+ 		assert!(avatars.texture_id("hidden").is_none());
+-		assert!(avatars.texture_id("emoji-2").is_none());
++		assert!(avatars.texture_id("emoji-2@32").is_none());
+ 		assert_eq!(avatars.bytes, 64 * 64 * 4);
+ 		assert_eq!(avatars.emoji_bytes, 64 * 64 * 4);
+ 		assert!(avatars.next_release().unwrap() > now);
+@@ -2049,10 +2083,10 @@ mod tests {
+ 	fn cached_composer_artwork_refreshes_when_painted() {
+ 		let ctx = egui::Context::default();
+ 		let mut avatars = Avatars::default();
+-		avatars.request("emoji-1".into());
++		avatars.request("emoji-1@32".into());
+ 		avatars.accept(
+ 			&ctx,
+-			"emoji-1".into(),
++			"emoji-1@32".into(),
+ 			Some(ColorImage::filled([64, 64], egui::Color32::WHITE)),
+ 		);
+ 		let mut layout = crate::composer_text::Layout::default();
+@@ -2103,14 +2137,14 @@ mod tests {
+ 			let edit = egui::TextEdit::multiline(&mut text)
+ 				.layouter(&mut layouter)
+ 				.show(ui);
+-			avatars.emoji_textures.get_mut("emoji-1").unwrap().0 = now - IDLE_TEXTURES;
++			avatars.emoji_textures.get_mut("emoji-1@32").unwrap().0 = now - IDLE_TEXTURES;
+ 			avatars.textures.get_mut("anim:sticker-2-4").unwrap().0 = now - IDLE_TEXTURES;
+ 			layout.paint(ui, &edit, &mut avatars);
+ 		})
+ 		.drop_without_applying_deltas();
+ 		assert_eq!(avatars.animations["anim:sticker-2-4"].played, played);
+ 		avatars.release_idle(now);
+-		assert!(avatars.texture_id("emoji-1").is_some());
++		assert!(avatars.texture_id("emoji-1@32").is_some());
+ 		assert!(avatars.texture_id("anim:sticker-2-4").is_some());
+ 		assert!(!avatars.animations.contains_key("anim:sticker-2-4"));
+ 		assert!(avatars.take_requests().is_empty());
+@@ -2120,7 +2154,7 @@ mod tests {
+ 	fn clipped_composer_rebuilds_neither_refresh_nor_reload_artwork() {
+ 		let ctx = egui::Context::default();
+ 		let mut avatars = Avatars::default();
+-		for key in ["emoji-1", "embed:sticker-2-1"] {
++		for key in ["emoji-1@32", "embed:sticker-2-1"] {
+ 			avatars.request(key.into());
+ 			avatars.take_requests();
+ 			avatars.accept(
+@@ -2193,21 +2227,17 @@ mod tests {
+ 		.drop_without_applying_deltas();
+ 		let mut requests = avatars.take_requests();
+ 		requests.sort();
+-		assert_eq!(requests, ["embed:sticker-2-1", "emoji-1"]);
++		assert_eq!(requests, ["embed:sticker-2-1", "emoji-1@32"]);
+ 	}
+ 
+ 	#[test]
+ 	fn clipped_timeline_artwork_expires_without_reloading() {
+ 		for (text, key) in [
+-			("<:synthetic:1>", "emoji-1".to_owned()),
++			("<:synthetic:1>", "emoji-1@64".to_owned()),
+ 			(
+ 				"[sticker](https://cdn.discordapp.com/stickers/2.png)",
+ 				"embed:sticker-2-1".to_owned(),
+ 			),
+-			(
+-				"🙂",
+-				format!("emoji-unicode-{}-64", crate::emoji::lookup("🙂").unwrap()),
+-			),
+ 		] {
+ 			let ctx = egui::Context::default();
+ 			let mut avatars = Avatars::default();
+@@ -2286,11 +2316,11 @@ mod tests {
+ 		let ctx = egui::Context::default();
+ 		let id = model::Id(42);
+ 		assert_eq!(
+-			animated_emoji_key(id, true).as_deref(),
+-			Some("anim:emoji-42")
++			animated_emoji_key(id, 32, true).as_deref(),
++			Some("anim:emoji-42@32")
+ 		);
+-		assert_eq!(animated_emoji_key(id, false), None);
+-		assert_eq!(animated_emoji_key(model::Id(0), true), None);
++		assert_eq!(animated_emoji_key(id, 32, false), None);
++		assert_eq!(animated_emoji_key(model::Id(0), 32, true), None);
+ 		let mut images = Avatars::default();
+ 		// Static emoji, and animated ones with GIF animation off, use the still artwork.
+ 		for (still, animated, enabled) in [(41, false, true), (42, true, false)] {
+@@ -2301,30 +2331,30 @@ mod tests {
+ 					.custom_emoji(&ctx, still, animated, 20.0, false)
+ 					.is_none()
+ 			);
+-			assert_eq!(images.take_requests(), vec![format!("emoji-{still}")]);
++			assert_eq!(images.take_requests(), vec![format!("emoji-{still}@32")]);
+ 		}
+ 		images.accept(
+ 			&ctx,
+-			"emoji-42".into(),
+-			Some(ColorImage::filled([64, 64], egui::Color32::WHITE)),
++			"emoji-42@32".into(),
++			Some(ColorImage::filled([32, 32], egui::Color32::WHITE)),
+ 		);
+ 		images.set_animation(true);
+ 		// The cached still bridges the animated download without another still request.
+-		let still = images.texture_id("emoji-42");
++		let still = images.texture_id("emoji-42@32");
+ 		let image = images.custom_emoji(&ctx, id, true, 20.0, false).unwrap();
+ 		let texture = |image: &egui::Image<'_>, ctx: &egui::Context| match image.source(ctx) {
+ 			egui::ImageSource::Texture(texture) => Some(texture.id),
+ 			_ => None,
+ 		};
+ 		assert_eq!(texture(&image, &ctx), still);
+-		assert_eq!(images.take_requests(), vec!["anim:emoji-42"]);
++		assert_eq!(images.take_requests(), vec!["anim:emoji-42@32"]);
+ 		images.accept(
+ 			&ctx,
+-			"anim:emoji-42".into(),
++			"anim:emoji-42@32".into(),
+ 			Some(ColorImage::filled([64, 64], egui::Color32::RED)),
+ 		);
+ 		images.accept_animation(
+-			"anim:emoji-42".into(),
++			"anim:emoji-42@32".into(),
+ 			vec![
+ 				(
+ 					Duration::from_millis(100),
+@@ -2336,7 +2366,7 @@ mod tests {
+ 				),
+ 			],
+ 		);
+-		assert!(images.animations.contains_key("anim:emoji-42"));
++		assert!(images.animations.contains_key("anim:emoji-42@32"));
+ 		let mut played = None;
+ 		ctx.run_ui(
+ 			egui::RawInput {
+@@ -2350,16 +2380,16 @@ mod tests {
+ 			},
+ 		)
+ 		.drop_without_applying_deltas();
+-		let frames = images.animations["anim:emoji-42"]
++		let frames = images.animations["anim:emoji-42@32"]
+ 			.texture
+ 			.as_ref()
+ 			.map(|t| t.id());
+ 		assert!(played.is_some() && played == frames);
+ 		assert!(images.take_requests().is_empty());
+ 		// Frames evicted by the shared pool are fetched again while the emoji stays visible.
+-		images.animations.remove("anim:emoji-42");
++		images.animations.remove("anim:emoji-42@32");
+ 		assert!(images.custom_emoji(&ctx, id, true, 20.0, false).is_some());
+-		assert_eq!(images.take_requests(), vec!["anim:emoji-42"]);
++		assert_eq!(images.take_requests(), vec!["anim:emoji-42@32"]);
+ 
+ 		// A failed animated download shows the still instead of retrying the GIF.
+ 		let other = model::Id(43);
+@@ -2368,14 +2398,14 @@ mod tests {
+ 				.custom_emoji(&ctx, other, true, 20.0, false)
+ 				.is_none()
+ 		);
+-		assert_eq!(images.take_requests(), vec!["anim:emoji-43"]);
+-		images.accept(&ctx, "anim:emoji-43".into(), None);
++		assert_eq!(images.take_requests(), vec!["anim:emoji-43@32"]);
++		images.accept(&ctx, "anim:emoji-43@32".into(), None);
+ 		assert!(
+ 			images
+ 				.custom_emoji(&ctx, other, true, 20.0, false)
+ 				.is_none()
+ 		);
+-		assert_eq!(images.take_requests(), vec!["emoji-43"]);
++		assert_eq!(images.take_requests(), vec!["emoji-43@32"]);
+ 
+ 		// Demo artwork stays local.
+ 		let mut demo = Avatars::default();
+@@ -3335,14 +3365,14 @@ mod tests {
+ 			Some(ColorImage::filled([128, 128], egui::Color32::WHITE)),
+ 		);
+ 		assert_eq!(avatars.textures.len(), TEXTURES);
+-		avatars.request("emoji-9001".into());
++		avatars.request("emoji-9001@64".into());
+ 		avatars.take_requests();
+ 		avatars.accept(
+ 			&ctx,
+-			"emoji-9001".into(),
++			"emoji-9001@64".into(),
+ 			Some(ColorImage::filled([64, 64], egui::Color32::WHITE)),
+ 		);
+-		let emoji_texture = avatars.texture_id("emoji-9001").unwrap();
++		let emoji_texture = avatars.texture_id("emoji-9001@64").unwrap();
+ 		for index in 0..80 {
+ 			let key = format!("embed:synthetic-{index}");
+ 			avatars.request(key.clone());
+@@ -3353,7 +3383,7 @@ mod tests {
+ 			);
+ 		}
+ 		assert_eq!(avatars.textures.len(), 64);
+-		assert_eq!(avatars.texture_id("emoji-9001"), Some(emoji_texture));
++		assert_eq!(avatars.texture_id("emoji-9001@64"), Some(emoji_texture));
+ 		assert_eq!(avatars.emoji_bytes, 64 * 64 * 4);
+ 		avatars.take_requests();
+ 		assert!(
+@@ -3361,7 +3391,36 @@ mod tests {
+ 				.custom_image(&ctx, model::Id(9001), 20.0, false)
+ 				.is_some()
+ 		);
++		// The cached 64 px rendition draws the 32 px slot instead of fetching it again smaller.
+ 		assert!(avatars.take_requests().is_empty());
++		// A larger slot waits for its own rendition; if that fails, the smaller one stands in.
++		assert!(
++			avatars
++				.custom_image(&ctx, model::Id(9001), 100.0, false)
++				.is_none()
++		);
++		assert_eq!(avatars.take_requests(), ["emoji-9001@128"]);
++		avatars.accept(&ctx, "emoji-9001@128".into(), None);
++		assert!(
++			avatars
++				.custom_image(&ctx, model::Id(9001), 100.0, false)
++				.is_some()
++		);
++		assert!(
++			avatars.take_requests().is_empty(),
++			"retried only after RETRY"
++		);
++		avatars.attempts.get_mut("emoji-9001@128").unwrap().0 -= RETRY + Duration::from_secs(1);
++		assert!(
++			avatars
++				.custom_image(&ctx, model::Id(9001), 100.0, false)
++				.is_some(),
++			"the smaller rendition stays while the drawn size is retried"
++		);
++		assert_eq!(avatars.take_requests(), ["emoji-9001@128"]);
++		assert_eq!(custom_emoji_edge(10.0, 1.0), 32);
++		assert_eq!(custom_emoji_edge(400.0, 2.0), 256);
++		assert_eq!(custom_emoji_edge(f32::NAN, 1.0), 64);
+ 		assert_eq!(
+ 			avatars
+ 				.textures
+diff --git a/crates/ui/src/composer_text.rs b/crates/ui/src/composer_text.rs
+index d710b37ce..155935494 100644
+--- a/crates/ui/src/composer_text.rs
++++ b/crates/ui/src/composer_text.rs
+@@ -16,6 +16,9 @@ struct Inline {
+ 	label: Option<Arc<egui::Galley>>,
+ 	background: Color32,
+ 	image: Option<Image<'static>>,
++	/// Bundled Unicode emoji; its raster is looked up at paint, so arriving rasters need no
++	/// relayout.
++	unicode: Option<Box<str>>,
+ 	asset: Option<model::ImageShare>,
+ 	icon: Option<crate::icons::Icon>,
+ 	game_icon: Option<String>,
+@@ -166,7 +169,7 @@ impl Layout {
+ 		colors.mention_bg.hash(&mut key);
+ 		colors.muted.hash(&mut key);
+ 		avatars.revision.hash(&mut key);
+-		emoji::ready(ui.ctx()).hash(&mut key);
++		emoji::layout_revision(ui.ctx()).hash(&mut key);
+ 		demo.hash(&mut key);
+ 		if text.contains("<:") || text.contains("<a:") || text.contains("](https://") {
+ 			static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+@@ -218,6 +221,7 @@ impl Layout {
+ 			let mut label = None;
+ 			let mut background = colors.accent.gamma_multiply(0.12);
+ 			let mut image = None;
++			let mut unicode = None;
+ 			let mut asset = None;
+ 			let mut icon = None;
+ 			let mut game_icon = None;
+@@ -293,8 +297,8 @@ impl Layout {
+ 				len
+ 			} else {
+ 				let grapheme = tail.graphemes(true).next().expect("nonempty tail");
+-				image = emoji::image(ui.ctx(), grapheme, size);
+-				artwork = image.is_some() || emoji::lookup(grapheme).is_some();
++				artwork = emoji::artwork(ui.ctx(), grapheme).is_some();
++				unicode = artwork.then(|| grapheme.into());
+ 				grapheme.len()
+ 			};
+ 			let label = label.map(|(text, color)| {
+@@ -320,6 +324,7 @@ impl Layout {
+ 					label,
+ 					background,
+ 					image,
++					unicode,
+ 					asset,
+ 					icon,
+ 					game_icon,
+@@ -407,7 +412,7 @@ impl Layout {
+ 			}
+ 			if let Some(asset) = inline.asset {
+ 				// Only visible slots may request or refresh artwork, even on a cache hit.
+-				avatars.touch_share_image(ui.ctx(), asset, self.demo);
++				avatars.touch_share_image(ui.ctx(), asset, emoji::inline_size(ui), self.demo);
+ 			}
+ 			if let Some(label) = &inline.label {
+ 				painter.rect_filled(rect, 3, inline.background);
+@@ -444,7 +449,12 @@ impl Layout {
+ 					label.clone(),
+ 					Color32::PLACEHOLDER,
+ 				);
+-			} else if let Some(image) = &inline.image {
++			} else if let Some(image) = inline
++				.unicode
++				.as_deref()
++				.and_then(|text| emoji::image(ui.ctx(), text, emoji::inline_size(ui)))
++				.or_else(|| inline.image.clone())
++			{
+ 				let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+ 				child.set_clip_rect(clip);
+ 				image.paint_at(
+@@ -982,6 +992,30 @@ mod tests {
+ 		}]
+ 	}
+ 
++	/// Artwork that fails after a draft was laid out lays the draft out again with the emoji
++	/// as text, instead of keeping its empty slot.
++	#[test]
++	fn failed_emoji_artwork_relays_the_draft_out_as_text() {
++		let ctx = egui::Context::default();
++		crate::fonts::install(&ctx);
++		emoji::install_rasteriser_for_tests(&ctx, false);
++		let mut avatars = Avatars::default();
++		let mut layout = Layout::default();
++		let mut frame = |layout: &mut Layout| {
++			ctx.run_ui(Default::default(), |ui| {
++				layout.galley(ui, "hi 🙂", 300.0, &[], &[], &[], false, &mut avatars, true);
++				emoji::image(ui.ctx(), "🙂", emoji::inline_size(ui));
++			})
++			.drop_without_applying_deltas();
++		};
++		frame(&mut layout);
++		assert!(layout.inlines.iter().any(|inline| inline.unicode.is_some()));
++		emoji::run_jobs(&ctx);
++		frame(&mut layout);
++		frame(&mut layout);
++		assert!(layout.inlines.iter().all(|inline| inline.unicode.is_none()));
++	}
++
+ 	/// #918: right-to-left drafts read in visual order, and the caret and pointer follow it.
+ 	#[test]
+ 	fn rtl_drafts_are_drawn_in_visual_order_with_logical_hit_testing() {
+diff --git a/crates/ui/src/emoji.rs b/crates/ui/src/emoji.rs
+index 03d232a47..ae8945414 100644
+--- a/crates/ui/src/emoji.rs
++++ b/crates/ui/src/emoji.rs
+@@ -1,9 +1,13 @@
+-//! Bundled Twemoji: an inline atlas and bounded scalable artwork decoded by the media worker.
++//! Bundled Twemoji: scalable artwork rasterised on demand at the size it is drawn, packed
++//! into shared texture pages.
++mod pages;
++mod raster;
++
++pub use raster::{Backend, MAX_EDGE, MIN_EDGE};
++
+ use egui::{Context, Image, TextureHandle};
+-use image::ImageDecoder;
+ use std::sync::OnceLock;
+ 
+-const ATLAS: &[u8] = include_bytes!("../../../assets/twemoji/atlas.png");
+ const INDEX: &str = include_str!("../../../assets/twemoji/index.tsv");
+ const VECTORS: &[u8] = include_bytes!("../../../assets/twemoji/vectors.bin");
+ const VECTOR_COUNT: usize = 4009;
+@@ -17,7 +21,7 @@ pub fn bundled_svg(key: &str) -> Option<(&'static [u8], u32)> {
+ 	let (cell, edge) = key.strip_prefix("emoji-unicode-")?.split_once('-')?;
+ 	let cell = cell.parse::<usize>().ok()?;
+ 	let edge = edge.parse::<u32>().ok()?;
+-	if cell >= VECTOR_COUNT || !matches!(edge, 64 | 128 | 256) {
++	if cell >= VECTOR_COUNT || !(raster::MIN_EDGE..=raster::MAX_EDGE).contains(&edge) {
+ 		return None;
+ 	}
+ 	let offset = |index| {
+@@ -55,52 +59,38 @@ fn entries() -> &'static [(&'static str, usize)] {
+ 			.lines()
+ 			.map(|line| {
+ 				let (text, index) = line.split_once('\t').expect("bundled emoji index");
+-				(text, index.parse().expect("bundled atlas cell"))
++				(text, index.parse().expect("bundled artwork cell"))
+ 			})
+ 			.collect()
+ 	})
+ }
+ 
+-// The bundled RGBA8 PNG decodes directly into its final pixel allocation. Color32's
+-// safe byte view is converted from straight alpha before the image reaches egui.
+-fn decode_atlas() -> Result<egui::ColorImage, image::ImageError> {
+-	let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(ATLAS))?;
+-	assert_eq!(
+-		decoder.color_type(),
+-		image::ColorType::Rgba8,
+-		"bundled atlas format"
+-	);
+-	let (width, height) = decoder.dimensions();
+-	assert!(u64::from(width) * u64::from(height) * 4 <= 16 * 1024 * 1024);
+-	let mut image = egui::ColorImage::filled(
+-		[width as usize, height as usize],
+-		egui::Color32::TRANSPARENT,
+-	);
+-	decoder.read_image(image.as_raw_mut())?;
+-	for pixel in image.pixels_mut() {
+-		let [r, g, b, a] = pixel.to_array();
+-		*pixel = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+-	}
+-	Ok(image)
++/// Starts the Unicode emoji service: nothing is decoded until an emoji is drawn, and the
++/// backend's worker threads start with the first request.
++pub fn install(ctx: &Context, backend: Backend) {
++	raster::install(ctx, backend);
++	entries();
+ }
+ 
+-/// Decode once during application creation, outside the render callback.
+-pub fn install(ctx: &Context) -> Result<(), image::ImageError> {
+-	let texture = ctx.load_texture(
+-		"Twemoji 17.0.3",
+-		decode_atlas()?,
+-		egui::TextureOptions::LINEAR,
+-	);
+-	ctx.data_mut(|data| data.insert_temp(egui::Id::unique("twemoji"), texture));
+-	entries();
+-	Ok(())
++/// For layout caches: changes when Unicode emoji start laying out differently, because the
++/// service was installed or an emoji's artwork failed and now lays out as text.
++pub(crate) fn layout_revision(ctx: &Context) -> Option<usize> {
++	raster::service(ctx).map(|service| service.failures())
+ }
+ 
+-pub(crate) fn ready(ctx: &Context) -> bool {
+-	ctx.data(|data| {
+-		data.get_temp::<TextureHandle>(egui::Id::unique("twemoji"))
+-			.is_some()
+-	})
++/// The bundled artwork cell to reserve a slot for: a known emoji whose artwork can be drawn
++/// here. Artwork that failed to rasterise lays out as text instead.
++pub(crate) fn artwork(ctx: &Context, text: &str) -> Option<usize> {
++	let cell = lookup(text)?;
++	let service = raster::service(ctx)?;
++	(!service.failed(cell)).then_some(cell)
++}
++
++/// Once per frame: uploads finished rasters and releases idle ones even when no emoji is
++/// drawn. Returns when the next idle raster can be released, for the host's existing
++/// maintenance deadline; it never requests a repaint itself.
++pub(crate) fn maintain(ctx: &Context) -> Option<std::time::Instant> {
++	raster::service(ctx)?.maintain(ctx)
+ }
+ 
+ pub(crate) fn inline_size(ui: &egui::Ui) -> f32 {
+@@ -163,31 +153,47 @@ pub(crate) fn presentation(text: &str) -> std::borrow::Cow<'_, str> {
+ 	std::borrow::Cow::Owned(marked)
+ }
+ 
++/// Square artwork for a known emoji at `size` points, drawn from a raster made for its exact
++/// pixel size. While that raster is on its way the slot stays empty (a transparent image of
++/// the same size). `None` when `text` is not a bundled emoji, the service is not installed or
++/// its artwork failed, so callers show the text instead.
+ pub(crate) fn image(ctx: &Context, text: &str, size: f32) -> Option<Image<'static>> {
++	paint(ctx, text, size, true)
++}
++
++/// [`image`], but `None` while the raster is on its way, so callers can keep showing artwork
++/// they already have.
++pub(crate) fn ready_image(ctx: &Context, text: &str, size: f32) -> Option<Image<'static>> {
++	paint(ctx, text, size, false)
++}
++
++fn paint(ctx: &Context, text: &str, size: f32, pending: bool) -> Option<Image<'static>> {
+ 	let cell = lookup(text)?;
+-	Some(image_cell(atlas(ctx)?, text, cell, size))
++	let service = raster::service(ctx)?;
++	let image = match service.paint(ctx, (cell, raster::edge(ctx, size))) {
++		raster::Lookup::Ready(texture, uv) => Image::new(egui::load::SizedTexture::new(
++			texture,
++			egui::Vec2::splat(size),
++		))
++		.uv(uv),
++		raster::Lookup::Pending if pending => blank(ctx, size),
++		raster::Lookup::Pending | raster::Lookup::Failed => return None,
++	};
++	Some(image.alt_text(text))
+ }
+ 
+-pub(crate) fn atlas(ctx: &Context) -> Option<egui::load::SizedTexture> {
+-	let texture = ctx.data(|data| data.get_temp::<TextureHandle>(egui::Id::unique("twemoji")))?;
+-	Some((&texture).into())
++/// Queues `text`'s artwork at `size` points at low priority, ahead of being drawn.
++pub(crate) fn prefetch(ctx: &Context, text: &str, size: f32) {
++	if let Some(cell) = lookup(text) {
++		prefetch_cell(ctx, cell, size);
++	}
+ }
+ 
+-pub(crate) fn image_cell(
+-	atlas: egui::load::SizedTexture,
+-	text: &str,
+-	cell: usize,
+-	size: f32,
+-) -> Image<'static> {
+-	let x = (cell % 64) as f32 * 32.0;
+-	let y = (cell / 64) as f32 * 32.0;
+-	let uv = egui::Rect::from_min_max(
+-		egui::pos2(x / atlas.size.x, y / atlas.size.y),
+-		egui::pos2((x + 32.0) / atlas.size.x, (y + 32.0) / atlas.size.y),
+-	);
+-	Image::new((atlas.id, egui::Vec2::splat(size)))
+-		.uv(uv)
+-		.alt_text(text)
++/// [`prefetch`] for a bundled artwork cell from [`lookup`].
++pub(crate) fn prefetch_cell(ctx: &Context, cell: usize, size: f32) {
++	if let Some(service) = raster::service(ctx) {
++		service.prefetch(ctx, (cell, raster::edge(ctx, size)));
++	}
+ }
+ 
+ pub(crate) fn button(ctx: &Context, emoji: &str, text: String) -> egui::Button<'static> {
+@@ -254,7 +260,7 @@ mod tests {
+ 	}
+ 	#[test]
+ 	fn vector_artwork_keys_and_decompression_are_bounded() {
+-		for edge in [64, 128, 256] {
++		for edge in [16, 37, 256] {
+ 			let (source, parsed) = bundled_svg(&format!("emoji-unicode-0-{edge}")).unwrap();
+ 			assert_eq!(parsed, edge);
+ 			let svg = decode_bundled_svg(source).unwrap();
+@@ -263,6 +269,8 @@ mod tests {
+ 		}
+ 		for key in [
+ 			"emoji-unicode-4009-64",
++			"emoji-unicode-0-15",
++			"emoji-unicode-0-257",
+ 			"emoji-unicode-0-4096",
+ 			"emoji-unicode-../0-64",
+ 			"emoji-unicode-0-64?url=x",
+@@ -298,17 +306,10 @@ mod tests {
+ 		}
+ 	}
+ 	#[test]
+-	fn atlas_is_bounded_and_matches_complete_sequences() {
+-		let image = image::load_from_memory(ATLAS).unwrap();
+-		assert!(image.width() as usize * image.height() as usize * 4 <= 16 * 1024 * 1024);
+-		assert!(ATLAS.len() <= 8 * 1024 * 1024);
++	fn index_is_bounded_and_matches_complete_sequences() {
+ 		assert!(entries().len() <= 4096);
+ 		assert!(entries().windows(2).all(|pair| pair[0].0 < pair[1].0));
+-		assert!(
+-			entries()
+-				.iter()
+-				.all(|(_, cell)| *cell < (image.width() / 32 * (image.height() / 32)) as usize)
+-		);
++		assert!(entries().iter().all(|(_, cell)| *cell < VECTOR_COUNT));
+ 		for text in ["👍", "👍🏽", "❤️", "👩🏽‍💻", "🇨🇿", "1️⃣", "🏳️‍🌈", "🏳‍🌈", "👩‍⚕", "👨‍👩‍👧‍👦"]
+ 		{
+ 			assert!(lookup(text).is_some(), "missing {text}");
+@@ -318,3 +319,30 @@ mod tests {
+ 		}
+ 	}
+ }
++
++/// Installs a synthetic rasteriser without worker threads; [`run_jobs`] renders queued work.
++#[cfg(test)]
++pub(crate) fn install_for_tests(ctx: &Context) {
++	install_rasteriser_for_tests(ctx, true);
++}
++
++/// [`install_for_tests`] with a rasteriser that succeeds or fails for every emoji.
++#[cfg(test)]
++pub(crate) fn install_rasteriser_for_tests(ctx: &Context, succeeds: bool) {
++	raster::install_inline(
++		ctx,
++		Backend {
++			rasterize: std::sync::Arc::new(move |_, edge| {
++				succeeds.then(|| egui::ColorImage::filled([edge as usize; 2], egui::Color32::WHITE))
++			}),
++			on_worker_start: || {},
++		},
++	);
++	entries();
++}
++
++/// Renders every queued raster on the calling thread.
++#[cfg(test)]
++pub(crate) fn run_jobs(ctx: &Context) {
++	raster::run_jobs(ctx);
++}
+diff --git a/crates/ui/src/emoji/pages.rs b/crates/ui/src/emoji/pages.rs
+new file mode 100644
+index 000000000..6882c2720
+--- /dev/null
++++ b/crates/ui/src/emoji/pages.rs
+@@ -0,0 +1,299 @@
++//! Shared texture pages for emoji rasters.
++//!
++//! Small textures each cost a padded GPU allocation, so rasters share up to [`PAGES`] pages of
++//! [`PAGE`]² pixels. Pages are kept small so the first one fits in memory the GPU allocator
++//! already holds instead of reserving a new block. Each page is a quad-tree buddy allocator over power-of-two square blocks.
++//! A raster takes the smallest block at least as large as its edge, from the block's corner.
++//! Its outermost pixel ring is made transparent and its whole block is uploaded with the rest
++//! transparent, so linear filtering at its edge never samples a neighbour or old pixels.
++use egui::{ColorImage, Context, TextureHandle};
++use std::collections::BTreeSet;
++
++/// Page edge in pixels: 1 MiB of RGBA each.
++pub(super) const PAGE: u32 = 512;
++/// Most pages alive at once (16 MiB).
++pub(super) const PAGES: usize = 16;
++const MIN_BLOCK: u32 = 16;
++/// Block orders: 16, 32, ... 512 pixels.
++const ORDERS: usize = 6;
++
++fn block(order: usize) -> u32 {
++	MIN_BLOCK << order
++}
++
++/// Order of the smallest block holding an `edge` raster.
++fn order(edge: u32) -> usize {
++	let size = edge.max(MIN_BLOCK).next_power_of_two();
++	(size.trailing_zeros() - MIN_BLOCK.trailing_zeros()) as usize
++}
++
++/// RGBA bytes uploaded and reserved for an `edge` raster.
++pub(super) fn block_bytes(edge: u32) -> usize {
++	let size = block(order(edge)) as usize;
++	size * size * 4
++}
++
++/// `image` at the corner of a transparent `size` block, with its own outermost pixel ring
++/// cleared so filtering at its edge blends only with transparency.
++fn framed(image: &ColorImage, size: usize) -> ColorImage {
++	let mut block = ColorImage::filled([size, size], egui::Color32::TRANSPARENT);
++	let [width, height] = image.resolution();
++	let (width, height) = (width.min(size), height.min(size));
++	for row in 1..height.saturating_sub(1) {
++		let source = &image.pixels()[row * image.width() + 1..row * image.width() + width - 1];
++		let start = row * size + 1;
++		block.pixels_mut()[start..start + source.len()].copy_from_slice(source);
++	}
++	block
++}
++
++/// Free blocks by order, as top-left corners; ordered sets keep allocation deterministic.
++struct Buddy {
++	free: [BTreeSet<(u32, u32)>; ORDERS],
++}
++
++impl Buddy {
++	fn new() -> Self {
++		let mut free: [BTreeSet<(u32, u32)>; ORDERS] = Default::default();
++		free[ORDERS - 1].insert((0, 0));
++		Self { free }
++	}
++	/// A free block of `order`, splitting a larger one into quadrants when needed.
++	fn alloc(&mut self, order: usize) -> Option<(u32, u32)> {
++		let from = (order..ORDERS).find(|order| !self.free[*order].is_empty())?;
++		let (x, y) = self.free[from].pop_first()?;
++		for split in (order..from).rev() {
++			let size = block(split);
++			self.free[split].extend([(x + size, y), (x, y + size), (x + size, y + size)]);
++		}
++		Some((x, y))
++	}
++	/// Returns a block, merging it with its three free buddies as far up as possible.
++	fn free(&mut self, (mut x, mut y): (u32, u32), mut order: usize) {
++		while order + 1 < ORDERS {
++			let size = block(order);
++			let parent = block(order + 1);
++			let (px, py) = (x & !(parent - 1), y & !(parent - 1));
++			let quadrants = [
++				(px, py),
++				(px + size, py),
++				(px, py + size),
++				(px + size, py + size),
++			];
++			let buddies = quadrants.into_iter().filter(|corner| *corner != (x, y));
++			if !buddies
++				.clone()
++				.all(|corner| self.free[order].contains(&corner))
++			{
++				break;
++			}
++			for corner in buddies {
++				self.free[order].remove(&corner);
++			}
++			(x, y, order) = (px, py, order + 1);
++		}
++		self.free[order].insert((x, y));
++	}
++	fn empty(&self) -> bool {
++		self.free[ORDERS - 1].contains(&(0, 0))
++	}
++}
++
++/// Where one raster lives.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct Slot {
++	page: usize,
++	x: u32,
++	y: u32,
++	order: usize,
++	edge: u32,
++}
++
++impl Slot {
++	/// Texture coordinates of exactly the raster's `edge` × `edge` pixels.
++	pub(super) fn uv(&self) -> egui::Rect {
++		let page = PAGE as f32;
++		egui::Rect::from_min_size(
++			egui::pos2(self.x as f32 / page, self.y as f32 / page),
++			egui::Vec2::splat(self.edge as f32 / page),
++		)
++	}
++}
++
++struct Page {
++	texture: TextureHandle,
++	buddy: Buddy,
++}
++
++#[derive(Default)]
++pub(super) struct Pages {
++	pages: [Option<Page>; PAGES],
++}
++
++impl Pages {
++	/// A block for an `edge` raster in an existing page, else in a new page while fewer than
++	/// [`PAGES`] exist.
++	pub(super) fn alloc(&mut self, ctx: &Context, edge: u32) -> Option<Slot> {
++		let order = order(edge);
++		let place = |page: usize, (x, y): (u32, u32)| Slot {
++			page,
++			x,
++			y,
++			order,
++			edge,
++		};
++		for (index, page) in self.pages.iter_mut().enumerate() {
++			if let Some(page) = page
++				&& let Some(corner) = page.buddy.alloc(order)
++			{
++				return Some(place(index, corner));
++			}
++		}
++		let index = self.pages.iter().position(Option::is_none)?;
++		let texture = ctx.load_texture(
++			"emoji-page",
++			ColorImage::filled([PAGE as usize; 2], egui::Color32::TRANSPARENT),
++			egui::TextureOptions::LINEAR,
++		);
++		let mut page = Page {
++			texture,
++			buddy: Buddy::new(),
++		};
++		let corner = page.buddy.alloc(order)?;
++		self.pages[index] = Some(page);
++		Some(place(index, corner))
++	}
++	/// Writes `image` into its slot, with the rest of the block transparent.
++	pub(super) fn upload(&mut self, slot: Slot, image: &ColorImage) {
++		let Some(page) = &mut self.pages[slot.page] else {
++			return;
++		};
++		page.texture.set_partial(
++			[slot.x as usize, slot.y as usize],
++			framed(image, block(slot.order) as usize),
++			egui::TextureOptions::LINEAR,
++		);
++	}
++	pub(super) fn free(&mut self, slot: Slot) {
++		if let Some(page) = &mut self.pages[slot.page] {
++			page.buddy.free((slot.x, slot.y), slot.order);
++		}
++	}
++	/// Drops pages holding no rasters; true when any was dropped.
++	pub(super) fn release_empty(&mut self) -> bool {
++		let mut released = false;
++		for page in &mut self.pages {
++			if page.as_ref().is_some_and(|page| page.buddy.empty()) {
++				*page = None;
++				released = true;
++			}
++		}
++		released
++	}
++	pub(super) fn texture(&self, slot: Slot) -> Option<egui::TextureId> {
++		Some(self.pages[slot.page].as_ref()?.texture.id())
++	}
++	#[cfg(test)]
++	pub(super) fn count(&self) -> usize {
++		self.pages.iter().flatten().count()
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	/// Allocated blocks never overlap, and freeing everything merges back to one free page.
++	#[test]
++	fn buddy_blocks_split_merge_and_never_overlap() {
++		let mut buddy = Buddy::new();
++		let mut live: Vec<((u32, u32), usize)> = Vec::new();
++		let mut seed = 0x9e37_79b9_u32;
++		let mut next = || {
++			seed ^= seed << 13;
++			seed ^= seed >> 17;
++			seed ^= seed << 5;
++			seed
++		};
++		for _ in 0..4000 {
++			if live.is_empty() || next() % 3 != 0 {
++				let order = next() as usize % 5;
++				if let Some(corner) = buddy.alloc(order) {
++					live.push((corner, order));
++				}
++			} else {
++				let (corner, order) = live.swap_remove(next() as usize % live.len());
++				buddy.free(corner, order);
++			}
++			let area: u32 = live.iter().map(|(_, order)| block(*order).pow(2)).sum();
++			assert!(area <= PAGE * PAGE);
++		}
++		for (index, ((x, y), order)) in live.iter().enumerate() {
++			let size = block(*order);
++			assert!(x % size == 0 && y % size == 0 && x + size <= PAGE && y + size <= PAGE);
++			for ((ox, oy), other) in &live[index + 1..] {
++				let other = block(*other);
++				let apart =
++					x + size <= *ox || ox + other <= *x || y + size <= *oy || oy + other <= *y;
++				assert!(apart, "blocks overlap");
++			}
++		}
++		for (corner, order) in live {
++			buddy.free(corner, order);
++		}
++		assert!(buddy.empty());
++		assert!(buddy.free[..ORDERS - 1].iter().all(BTreeSet::is_empty));
++	}
++
++	#[test]
++	fn pages_are_bounded_and_released_when_empty() {
++		let ctx = Context::default();
++		let mut pages = Pages::default();
++		// A 256 px raster fills a 256 px block.
++		let per_page = ((PAGE / 256) * (PAGE / 256)) as usize;
++		let slots: Vec<_> = std::iter::from_fn(|| pages.alloc(&ctx, 256)).collect();
++		assert_eq!(slots.len(), PAGES * per_page);
++		assert_eq!(pages.count(), PAGES);
++		assert!(pages.alloc(&ctx, 16).is_none());
++		for slot in &slots[..per_page] {
++			pages.free(*slot);
++		}
++		assert!(pages.release_empty());
++		assert_eq!(pages.count(), PAGES - 1);
++		for slot in &slots[per_page..] {
++			pages.free(*slot);
++		}
++		pages.release_empty();
++		assert_eq!(pages.count(), 0);
++	}
++
++	#[test]
++	fn a_raster_maps_to_exactly_its_pixels_inside_its_block() {
++		let ctx = Context::default();
++		let mut pages = Pages::default();
++		for (edge, size) in [(16, 16), (37, 64), (64, 64), (256, 256)] {
++			let slot = pages.alloc(&ctx, edge).unwrap();
++			assert_eq!(block(slot.order), size, "{edge} px fits the smallest block");
++			let pixels = slot.uv().size() * PAGE as f32;
++			assert_eq!(pixels, egui::Vec2::splat(edge as f32));
++			let min = slot.uv().min * PAGE as f32;
++			assert_eq!(min, egui::pos2(slot.x as f32, slot.y as f32));
++		}
++	}
++
++	/// Linear filtering at a raster's edge reads its outer ring and the block around it; both
++	/// are transparent whatever the backend drew.
++	#[test]
++	fn uploads_clear_the_outer_ring_and_the_rest_of_the_block() {
++		let image = ColorImage::filled([37, 37], egui::Color32::RED);
++		let block = framed(&image, 64);
++		let at = |x: usize, y: usize| block.pixels()[y * 64 + x];
++		for i in 0..64 {
++			for (x, y) in [(i, 0), (0, i), (36, i), (i, 36), (i, 63), (63, i)] {
++				assert_eq!(at(x, y), egui::Color32::TRANSPARENT, "({x}, {y})");
++			}
++		}
++		assert_eq!(at(1, 1), egui::Color32::RED);
++		assert_eq!(at(35, 35), egui::Color32::RED);
++	}
++}
+diff --git a/crates/ui/src/emoji/raster.rs b/crates/ui/src/emoji/raster.rs
+new file mode 100644
+index 000000000..f49cb2018
+--- /dev/null
++++ b/crates/ui/src/emoji/raster.rs
+@@ -0,0 +1,866 @@
++//! Unicode emoji rasterised on demand at the exact pixel size they are drawn.
++//!
++//! The application supplies a [`Backend`] that rasterises one bundled scalable artwork. A few
++//! low-priority worker threads run it; the UI thread only queues work, and uploads finished
++//! rasters at the start of a pass. Painted emoji go on the "now" queue and prefetched ones on
++//! the "later" queue. Painted work that was not requested in this or the previous pass was
++//! scrolled away and is skipped. Nothing is retried or written to disk: a raster that fails can
++//! only mean a corrupt bundled asset, and its emoji shows as text for the rest of the session.
++use super::pages::{self, Pages, Slot};
++use egui::{ColorImage, Context};
++use std::{
++	collections::{HashMap, HashSet, VecDeque},
++	sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
++	time::{Duration, Instant},
++};
++
++/// Jobs each queue holds; a full queue drops its oldest job.
++const QUEUE: usize = 512;
++/// Uploaded rasters kept, by count and by the page bytes their blocks reserve; least
++/// recently drawn are evicted first.
++const TEXTURES: usize = 1024;
++const TEXTURE_BYTES: usize = pages::PAGES * (pages::PAGE * pages::PAGE * 4) as usize;
++/// Rasters not drawn for this long are released on a later pass.
++const IDLE: Duration = Duration::from_secs(60);
++/// Prefetching pauses when the rasters it may not evict (drawn in this or the previous pass,
++/// or prefetched and not drawn yet) reserve this share of [`TEXTURE_BYTES`].
++const PREFETCH_BYTES: usize = TEXTURE_BYTES / 4 * 3;
++/// Rasters above which prefetching pauses, as for [`PREFETCH_BYTES`].
++const PREFETCH_ITEMS: usize = TEXTURES / 4 * 3;
++/// Least time between two idle sweeps.
++const SWEEP: Duration = Duration::from_secs(1);
++/// Rasters refused for want of space are not requested again until space frees.
++const REFUSED: usize = 4096;
++/// Finished rasters uploaded per pass; the rest wait for the next pass.
++const UPLOAD_BYTES: usize = 4 * 1024 * 1024;
++/// Finished rasters waiting for upload; workers pause beyond either bound.
++const FINISHED: usize = 1024;
++const FINISHED_BYTES: usize = 16 * 1024 * 1024;
++/// Smallest and largest raster edge in physical pixels.
++pub const MIN_EDGE: u32 = 16;
++pub const MAX_EDGE: u32 = 256;
++
++/// Renders one bundled compressed SVG into an `edge` × `edge` premultiplied image.
++pub type Rasterize = dyn Fn(&[u8], u32) -> Option<ColorImage> + Send + Sync;
++
++/// Rasterises bundled emoji artwork for [`super::install`]; supplied by the application.
++#[derive(Clone)]
++pub struct Backend {
++	/// Renders one bundled compressed SVG (see [`super::decode_bundled_svg`]) into an
++	/// `edge` × `edge` premultiplied image, or `None` when the artwork is invalid. Runs on a
++	/// worker thread, never during rendering.
++	pub rasterize: Arc<Rasterize>,
++	/// Runs first on each worker thread, for example to lower its OS scheduling priority.
++	pub on_worker_start: fn(),
++}
++
++/// Bundled artwork cell and square edge in physical pixels.
++type Key = (usize, u32);
++
++#[derive(Default)]
++struct Entry {
++	/// Last pass that asked for this raster.
++	pass: u64,
++	/// Painted at least once since it was queued, rather than only prefetched.
++	painted: bool,
++	now: bool,
++	later: bool,
++	running: bool,
++}
++
++/// The two job queues with per-key request passes. Entries live until their raster is
++/// uploaded or every queued copy of the job was dropped or cancelled.
++#[derive(Default)]
++struct Queues {
++	now: VecDeque<Key>,
++	later: VecDeque<Key>,
++	entries: HashMap<Key, Entry>,
++	pass: u64,
++}
++
++impl Queues {
++	/// Queues `key` unless it is already queued there or running; true when a job was added.
++	fn request(&mut self, key: Key, later: bool) -> bool {
++		let pass = self.pass;
++		let entry = self.entries.entry(key).or_default();
++		entry.pass = pass;
++		entry.painted |= !later;
++		let queued = if later {
++			entry.later || entry.now
++		} else {
++			entry.now
++		};
++		if entry.running || queued {
++			return false;
++		}
++		if later {
++			entry.later = true;
++		} else {
++			entry.now = true;
++		}
++		let queue = if later {
++			&mut self.later
++		} else {
++			&mut self.now
++		};
++		let dropped = (queue.len() >= QUEUE).then(|| queue.pop_front()).flatten();
++		queue.push_back(key);
++		if let Some(dropped) = dropped {
++			self.forget(dropped, later);
++		}
++		true
++	}
++	/// One queued copy of `key` left its queue without running.
++	fn forget(&mut self, key: Key, later: bool) {
++		if let Some(entry) = self.entries.get_mut(&key) {
++			if later {
++				entry.later = false;
++			} else {
++				entry.now = false;
++			}
++			if !entry.now && !entry.later && !entry.running {
++				self.entries.remove(&key);
++			}
++		}
++	}
++	/// The next job to run, painted work first.
++	fn take(&mut self) -> Option<Key> {
++		loop {
++			let (key, later) = match self.now.pop_front() {
++				Some(key) => (key, false),
++				None => (self.later.pop_front()?, true),
++			};
++			let Some(entry) = self.entries.get_mut(&key) else {
++				continue;
++			};
++			if entry.running {
++				if later {
++					entry.later = false;
++				} else {
++					entry.now = false;
++				}
++				continue;
++			}
++			// Painted work not asked for in this or the previous pass was scrolled away.
++			if !later && entry.pass + 1 < self.pass {
++				self.forget(key, false);
++				continue;
++			}
++			entry.now = false;
++			entry.later = false;
++			entry.running = true;
++			return Some(key);
++		}
++	}
++	fn idle(&self) -> bool {
++		self.entries.is_empty()
++	}
++}
++
++#[derive(Default)]
++struct State {
++	queues: Queues,
++	finished: VecDeque<(Key, Option<ColorImage>)>,
++	finished_bytes: usize,
++	/// Held only while work is outstanding, so idle workers do not keep the context alive.
++	///
++	/// A worker holding it keeps the context (and so this service) alive; the cycle lasts only
++	/// until the queues drain and finished rasters are uploaded, which [`Service::maintain`]
++	/// does every frame.
++	repaint: Option<Context>,
++	started: bool,
++	shutdown: bool,
++}
++
++#[derive(Default)]
++struct Shared {
++	state: Mutex<State>,
++	wake: Condvar,
++}
++
++impl Shared {
++	fn lock(&self) -> MutexGuard<'_, State> {
++		self.state.lock().unwrap_or_else(PoisonError::into_inner)
++	}
++}
++
++struct Raster {
++	slot: Slot,
++	used: Instant,
++	/// Last pass that drew it; 0 for a prefetched raster not drawn yet.
++	pass: u64,
++}
++
++#[derive(Default)]
++struct Cache {
++	rasters: HashMap<Key, Raster>,
++	pages: Pages,
++	/// Page bytes reserved by the rasters' blocks.
++	bytes: usize,
++	/// Cells whose artwork failed to rasterise; at most one per bundled cell.
++	failed: HashSet<usize>,
++	/// Painted rasters that did not fit beside the ones on screen; they stay empty, without
++	/// being requested again, until space frees.
++	refused: HashSet<Key>,
++	/// Prefetched rasters that did not fit, for example in fragmented pages; not prefetched
++	/// again until space frees, but still requested when painted.
++	prefetch_refused: HashSet<Key>,
++	/// Rasters and page bytes prefetching must leave room beside, counted once per pass.
++	live: (usize, usize),
++	pass: Option<u64>,
++	now: Option<Instant>,
++	swept: Option<Instant>,
++}
++
++impl Cache {
++	fn remove(&mut self, key: &Key) {
++		if let Some(raster) = self.rasters.remove(key) {
++			self.pages.free(raster.slot);
++			self.bytes -= pages::block_bytes(key.1);
++		}
++	}
++	/// Stores a finished raster in a page block. When no block is free and no page can be
++	/// added, evicts the least recently drawn rasters that were not drawn in this or the
++	/// previous pass: undrawn prefetches first for a painted raster, last for a prefetched one.
++	/// False when it does not fit beside those.
++	fn insert(
++		&mut self,
++		ctx: &Context,
++		key: Key,
++		image: &ColorImage,
++		(now, pass): (Instant, u64),
++		painted: bool,
++	) -> bool {
++		self.remove(&key);
++		let slot = loop {
++			if self.rasters.len() < TEXTURES
++				&& let Some(slot) = self.pages.alloc(ctx, key.1)
++			{
++				break slot;
++			}
++			let Some(oldest) = self
++				.rasters
++				.iter()
++				.filter(|(_, raster)| raster.pass + 1 < pass)
++				.min_by_key(|(_, raster)| (!painted && raster.pass == 0, raster.pass, raster.used))
++				.map(|(key, _)| *key)
++			else {
++				return false;
++			};
++			self.remove(&oldest);
++		};
++		self.pages.upload(slot, image);
++		self.bytes += pages::block_bytes(key.1);
++		self.rasters.insert(
++			key,
++			Raster {
++				slot,
++				used: now,
++				pass: if painted { pass } else { 0 },
++			},
++		);
++		true
++	}
++	/// Releases rasters idle for [`IDLE`] that the previous pass did not draw either, then
++	/// the pages left empty.
++	fn sweep(&mut self, now: Instant, pass: u64) {
++		if self
++			.swept
++			.is_some_and(|swept| now.saturating_duration_since(swept) < SWEEP)
++		{
++			return;
++		}
++		self.swept = Some(now);
++		let idle: Vec<Key> = self
++			.rasters
++			.iter()
++			.filter(|(_, raster)| {
++				raster.pass + 1 < pass && now.saturating_duration_since(raster.used) >= IDLE
++			})
++			.map(|(key, _)| *key)
++			.collect();
++		for key in &idle {
++			self.remove(key);
++		}
++		if !idle.is_empty() {
++			self.unrefuse();
++		}
++		self.pages.release_empty();
++	}
++	/// Counts the rasters prefetching must leave room beside, and lets refused rasters be
++	/// requested again once a raster drawn by the `previous` pass may be evicted, as when the
++	/// view scrolled away from it.
++	fn review(&mut self, pass: u64, previous: Option<u64>) {
++		let (mut items, mut bytes, mut released) = (0, 0, false);
++		for (key, raster) in &self.rasters {
++			if raster.pass == 0 || raster.pass + 1 >= pass {
++				items += 1;
++				bytes += pages::block_bytes(key.1);
++			} else if previous.is_some_and(|previous| raster.pass + 1 >= previous) {
++				released = true;
++			}
++		}
++		self.live = (items, bytes);
++		if released {
++			self.unrefuse();
++		}
++	}
++	fn unrefuse(&mut self) {
++		self.refused.clear();
++		self.prefetch_refused.clear();
++	}
++	/// When an undrawn raster next becomes idle, for the host's maintenance deadline. A raster
++	/// that became idle while sweeps were throttled is released at the next allowed sweep.
++	fn next_release(&self, now: Instant) -> Option<Instant> {
++		let sweep = self.swept.map_or(now, |swept| swept + SWEEP);
++		self.rasters
++			.values()
++			.map(|raster| (raster.used + IDLE).max(sweep))
++			.filter(|release| *release > now)
++			.min()
++	}
++}
++
++pub(super) struct Service {
++	shared: Arc<Shared>,
++	backend: Backend,
++	cache: Mutex<Cache>,
++}
++
++impl Drop for Service {
++	fn drop(&mut self) {
++		self.shared.lock().shutdown = true;
++		self.shared.wake.notify_all();
++	}
++}
++
++/// The raster's state for a painted or prefetched emoji.
++pub(super) enum Lookup {
++	/// A page texture and the raster's exact pixels in it.
++	Ready(egui::TextureId, egui::Rect),
++	Pending,
++	Failed,
++}
++
++fn id() -> egui::Id {
++	egui::Id::unique("serein-emoji-rasters")
++}
++
++pub(super) fn install(ctx: &Context, backend: Backend) {
++	let service = Arc::new(Service {
++		shared: Arc::default(),
++		backend,
++		cache: Mutex::default(),
++	});
++	ctx.data_mut(|data| data.insert_temp(id(), service));
++}
++
++pub(super) fn service(ctx: &Context) -> Option<Arc<Service>> {
++	ctx.data(|data| data.get_temp::<Arc<Service>>(id()))
++}
++
++/// Square raster edge for `size` points: the physical pixels it covers.
++pub(super) fn edge(ctx: &Context, size: f32) -> u32 {
++	let physical = (size * ctx.pixels_per_point()).ceil();
++	if physical.is_finite() {
++		(physical as u32).clamp(MIN_EDGE, MAX_EDGE)
++	} else {
++		MIN_EDGE
++	}
++}
++
++impl Service {
++	fn cache(&self) -> MutexGuard<'_, Cache> {
++		self.cache.lock().unwrap_or_else(PoisonError::into_inner)
++	}
++	/// Uploads finished rasters once per pass, within [`UPLOAD_BYTES`].
++	fn begin_pass(&self, ctx: &Context, cache: &mut Cache) -> (Instant, u64) {
++		let pass = ctx.cumulative_pass_nr();
++		if cache.pass == Some(pass)
++			&& let Some(now) = cache.now
++		{
++			return (now, pass);
++		}
++		let now = Instant::now();
++		let previous = cache.pass.replace(pass);
++		cache.now = Some(now);
++		let mut finished = Vec::new();
++		{
++			let mut state = self.shared.lock();
++			state.queues.pass = pass;
++			let mut uploaded = 0;
++			while let Some(((_, edge), image)) = state.finished.front() {
++				let bytes = image.as_ref().map_or(0, |image| image.pixels().len() * 4);
++				// Each upload writes the raster's whole page block.
++				let upload = image.as_ref().map_or(0, |_| pages::block_bytes(*edge));
++				if uploaded > 0 && uploaded + upload > UPLOAD_BYTES {
++					ctx.request_repaint();
++					break;
++				}
++				uploaded += upload;
++				state.finished_bytes -= bytes;
++				let (key, image) = state.finished.pop_front().expect("finished raster");
++				let painted = state
++					.queues
++					.entries
++					.remove(&key)
++					.is_some_and(|entry| entry.painted);
++				finished.push((key, image, painted));
++			}
++			if state.queues.idle() && state.finished.is_empty() {
++				state.repaint = None;
++			}
++		}
++		if !finished.is_empty() {
++			self.shared.wake.notify_all();
++		}
++		for (key, image, painted) in finished {
++			match image {
++				Some(image) => {
++					if !cache.insert(ctx, key, &image, (now, pass), painted) {
++						let refused = if painted {
++							&mut cache.refused
++						} else {
++							&mut cache.prefetch_refused
++						};
++						if refused.len() >= REFUSED {
++							refused.clear();
++						}
++						refused.insert(key);
++					}
++				}
++				// Layout caches keyed on the failure count lay the emoji out as text next pass.
++				None => {
++					if cache.failed.insert(key.0) {
++						ctx.request_repaint();
++					}
++				}
++			}
++		}
++		cache.review(pass, previous);
++		cache.sweep(now, pass);
++		(now, pass)
++	}
++	/// A painted raster: cached, or requested for this pass.
++	pub(super) fn paint(&self, ctx: &Context, key: Key) -> Lookup {
++		let mut cache = self.cache();
++		let (now, pass) = self.begin_pass(ctx, &mut cache);
++		if cache.failed.contains(&key.0) {
++			return Lookup::Failed;
++		}
++		if let Some(raster) = cache.rasters.get_mut(&key) {
++			raster.used = now;
++			raster.pass = pass;
++			let slot = raster.slot;
++			if let Some(texture) = cache.pages.texture(slot) {
++				return Lookup::Ready(texture, slot.uv());
++			}
++		}
++		if cache.refused.contains(&key) {
++			return Lookup::Pending;
++		}
++		drop(cache);
++		self.request(ctx, key, false);
++		Lookup::Pending
++	}
++	/// Queues a raster at lower priority unless it is cached or failed.
++	pub(super) fn prefetch(&self, ctx: &Context, key: Key) {
++		let mut cache = self.cache();
++		self.begin_pass(ctx, &mut cache);
++		if cache.failed.contains(&key.0)
++			|| cache.rasters.contains_key(&key)
++			|| cache.prefetch_refused.contains(&key)
++			|| cache.live.1 > PREFETCH_BYTES
++			|| cache.live.0 > PREFETCH_ITEMS
++		{
++			return;
++		}
++		drop(cache);
++		self.request(ctx, key, true);
++	}
++	/// Uploads finished rasters, releases idle ones and drops the context handle once work
++	/// is done, even in passes that draw no emoji. Returns the next idle deadline.
++	pub(super) fn maintain(&self, ctx: &Context) -> Option<Instant> {
++		let mut cache = self.cache();
++		let (now, _) = self.begin_pass(ctx, &mut cache);
++		cache.next_release(now)
++	}
++	/// Whether the artwork of `cell` failed to rasterise this session.
++	pub(super) fn failed(&self, cell: usize) -> bool {
++		self.cache().failed.contains(&cell)
++	}
++	/// How many artwork cells have failed this session.
++	pub(super) fn failures(&self) -> usize {
++		self.cache().failed.len()
++	}
++	fn request(&self, ctx: &Context, key: Key, later: bool) {
++		let mut state = self.shared.lock();
++		if !state.queues.request(key, later) {
++			return;
++		}
++		if state.repaint.is_none() {
++			state.repaint = Some(ctx.clone());
++		}
++		if !std::mem::replace(&mut state.started, true) {
++			self.start_workers();
++		}
++		drop(state);
++		self.shared.wake.notify_one();
++	}
++	fn start_workers(&self) {
++		let workers = std::thread::available_parallelism()
++			.map_or(1, |count| count.get().saturating_sub(1))
++			.clamp(1, 4);
++		for index in 0..workers {
++			let shared = Arc::clone(&self.shared);
++			let backend = self.backend.clone();
++			// A worker that cannot start leaves its share to the others; with none, the
++			// slots stay empty rather than failing the UI.
++			let _ = std::thread::Builder::new()
++				.name(format!("emoji-raster-{index}"))
++				.spawn(move || {
++					(backend.on_worker_start)();
++					while work(&shared, &backend, true) {}
++				});
++		}
++	}
++}
++
++/// Takes one job, waiting for one when `wait`; false once the service shuts down or, without
++/// waiting, when there is nothing to do.
++fn work(shared: &Shared, backend: &Backend, wait: bool) -> bool {
++	let key = {
++		let mut state = shared.lock();
++		loop {
++			if state.shutdown {
++				return false;
++			}
++			if state.finished.len() < FINISHED
++				&& state.finished_bytes < FINISHED_BYTES
++				&& let Some(key) = state.queues.take()
++			{
++				break key;
++			}
++			if !wait {
++				return false;
++			}
++			state = shared
++				.wake
++				.wait(state)
++				.unwrap_or_else(PoisonError::into_inner);
++		}
++	};
++	let (cell, edge) = key;
++	let image = super::bundled_svg(&format!("emoji-unicode-{cell}-{edge}"))
++		.and_then(|(source, edge)| {
++			std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++				(backend.rasterize)(source, edge)
++			}))
++			.ok()
++			.flatten()
++		})
++		.filter(|image| {
++			image.resolution() == [edge as usize, edge as usize]
++				&& image.pixels().len() == (edge * edge) as usize
++		});
++	let repaint = {
++		let mut state = shared.lock();
++		state.finished_bytes += image.as_ref().map_or(0, |image| image.pixels().len() * 4);
++		state.finished.push_back((key, image));
++		state.repaint.clone()
++	};
++	if let Some(ctx) = repaint {
++		ctx.request_repaint();
++	}
++	true
++}
++
++#[cfg(test)]
++pub(super) fn install_inline(ctx: &Context, backend: Backend) {
++	install(ctx, backend);
++	service(ctx).expect("installed").shared.lock().started = true;
++}
++
++/// Runs every queued job on the calling thread; for tests that install without workers.
++#[cfg(test)]
++pub(super) fn run_jobs(ctx: &Context) {
++	let service = service(ctx).expect("installed");
++	while work(&service.shared, &service.backend, false) {}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn full_queues_drop_their_oldest_jobs() {
++		let mut queues = Queues::default();
++		for cell in 0..QUEUE + 88 {
++			assert!(queues.request((cell, 32), false));
++			assert!(queues.request((cell, 64), true));
++		}
++		assert_eq!(queues.now.len(), QUEUE);
++		assert_eq!(queues.later.len(), QUEUE);
++		assert_eq!(queues.entries.len(), 2 * QUEUE);
++		assert!(!queues.entries.contains_key(&(87, 32)));
++		assert_eq!(queues.take(), Some((88, 32)));
++		// A key already queued or running is not queued twice.
++		assert!(!queues.request((88, 32), false));
++		assert!(!queues.request((89, 32), false));
++	}
++
++	#[test]
++	fn painted_jobs_scrolled_away_are_cancelled_but_prefetches_are_not() {
++		let mut queues = Queues {
++			pass: 1,
++			..Default::default()
++		};
++		queues.request((1, 32), false); // Scrolled past after this pass.
++		queues.request((2, 32), true); // A one-off prefetch, such as a hover prewarm.
++		queues.request((3, 32), false);
++		queues.pass = 2;
++		queues.request((3, 32), false); // Still on screen.
++		queues.request((4, 32), false);
++		queues.request((2, 32), false); // Painted now, after it was prefetched.
++		queues.pass = 3;
++		assert_eq!(queues.take(), Some((3, 32)));
++		assert_eq!(queues.take(), Some((4, 32)));
++		assert_eq!(queues.take(), Some((2, 32)));
++		assert_eq!(queues.take(), None);
++		assert!(!queues.entries.contains_key(&(1, 32)));
++		assert_eq!(queues.entries.len(), 3, "taken jobs stay until uploaded");
++	}
++
++	#[test]
++	fn rasters_stay_within_item_byte_and_upload_bounds() {
++		let ctx = Context::default();
++		let now = Instant::now();
++		let mut cache = Cache::default();
++		let small = ColorImage::filled([16, 16], egui::Color32::WHITE);
++		for cell in 0..TEXTURES + 100 {
++			assert!(cache.insert(&ctx, (cell, 16), &small, (now, 2), false));
++		}
++		assert_eq!(cache.rasters.len(), TEXTURES);
++		let large = ColorImage::filled([256, 256], egui::Color32::WHITE);
++		for cell in 0..100 {
++			assert!(cache.insert(&ctx, (cell, 256), &large, (now, 2), false));
++			assert!(cache.bytes <= TEXTURE_BYTES);
++			assert!(cache.pages.count() <= pages::PAGES);
++		}
++		let reserved: usize = cache
++			.rasters
++			.keys()
++			.map(|key| pages::block_bytes(key.1))
++			.sum();
++		assert_eq!(cache.bytes, reserved);
++
++		// A burst of finished rasters uploads within the per-pass budget.
++		install_inline(
++			&ctx,
++			Backend {
++				rasterize: Arc::new(|_, edge| {
++					Some(ColorImage::filled([edge as usize; 2], egui::Color32::WHITE))
++				}),
++				on_worker_start: || {},
++			},
++		);
++		let service = service(&ctx).unwrap();
++		ctx.run_ui(Default::default(), |ui| {
++			for cell in 0..40 {
++				service.prefetch(ui.ctx(), (cell, 256));
++			}
++		})
++		.drop_without_applying_deltas();
++		run_jobs(&ctx);
++		ctx.run_ui(Default::default(), |ui| {
++			service.prefetch(ui.ctx(), (0, 256));
++		})
++		.drop_without_applying_deltas();
++		assert!(service.cache().bytes <= UPLOAD_BYTES);
++		assert!(!service.shared.lock().finished.is_empty());
++	}
++
++	/// Two rasters idle 100 ms apart: the second is not stranded by the sweep throttle.
++	#[test]
++	fn rasters_idle_during_a_throttled_sweep_are_still_released() {
++		let ctx = Context::default();
++		let start = Instant::now();
++		let mut cache = Cache::default();
++		let image = ColorImage::filled([16, 16], egui::Color32::WHITE);
++		let later = start + Duration::from_millis(100);
++		assert!(cache.insert(&ctx, (0, 16), &image, (start, 1), false));
++		assert!(cache.insert(&ctx, (1, 16), &image, (later, 1), false));
++		cache.sweep(start + IDLE, 5);
++		assert_eq!(cache.rasters.len(), 1);
++		let now = later + IDLE;
++		cache.sweep(now, 5);
++		assert_eq!(cache.rasters.len(), 1, "throttled");
++		let retry = cache
++			.next_release(now)
++			.expect("a deadline for the idle raster");
++		cache.sweep(retry, 5);
++		assert!(cache.rasters.is_empty());
++		assert_eq!(cache.next_release(retry), None);
++	}
++
++	/// Prefetching pauses when painted rasters near the item cap, not only the byte cap, so
++	/// small prefetches cannot evict each other and be requested again in a loop.
++	#[test]
++	fn prefetch_pauses_near_the_raster_cap() {
++		let ctx = Context::default();
++		install_inline(
++			&ctx,
++			Backend {
++				rasterize: Arc::new(|_, edge| {
++					Some(ColorImage::filled([edge as usize; 2], egui::Color32::WHITE))
++				}),
++				on_worker_start: || {},
++			},
++		);
++		let service = service(&ctx).unwrap();
++		let painted: Vec<Key> = (0..=PREFETCH_ITEMS).map(|cell| (cell, 16)).collect();
++		let frame = |prefetch: bool| {
++			ctx.run_ui(Default::default(), |ui| {
++				for &key in &painted {
++					service.paint(ui.ctx(), key);
++				}
++				if prefetch {
++					for cell in 0..300 {
++						service.prefetch(ui.ctx(), (TEXTURES + cell, 16));
++					}
++				}
++			})
++			.drop_without_applying_deltas();
++		};
++		// The painted keys outnumber a queue, so they arrive over a few passes.
++		for _ in 0..3 {
++			frame(false);
++			run_jobs(&ctx);
++		}
++		frame(false);
++		assert!(service.cache().bytes <= PREFETCH_BYTES);
++		assert_eq!(service.cache().rasters.len(), PREFETCH_ITEMS + 1);
++		frame(true);
++		assert!(service.shared.lock().queues.idle(), "nothing prefetched");
++		// Once scrolled away they stay cached but no longer hold prefetching back.
++		for _ in 0..2 {
++			ctx.run_ui(Default::default(), |ui| {
++				service.prefetch(ui.ctx(), (TEXTURES, 16));
++			})
++			.drop_without_applying_deltas();
++		}
++		assert!(!service.shared.lock().queues.idle(), "prefetched again");
++	}
++
++	/// More distinct emoji on screen than the cache holds, by raster count (small emoji) or
++	/// by page space (large ones): the visible ones stay, the rest stay empty, and the workers
++	/// and repaints stop instead of evicting and re-rendering.
++	#[test]
++	fn more_painted_emoji_than_fit_settle_without_evicting_visible_ones() {
++		for (capacity, edge) in [
++			(TEXTURES, 16),
++			(
++				pages::PAGES * ((pages::PAGE / 256) * (pages::PAGE / 256)) as usize,
++				254,
++			),
++		] {
++			settle_without_evicting_visible_ones(capacity, edge);
++		}
++	}
++
++	fn settle_without_evicting_visible_ones(capacity: usize, edge: u32) {
++		let ctx = Context::default();
++		install_inline(
++			&ctx,
++			Backend {
++				rasterize: Arc::new(|_, edge| {
++					Some(ColorImage::filled([edge as usize; 2], egui::Color32::WHITE))
++				}),
++				on_worker_start: || {},
++			},
++		);
++		let service = service(&ctx).unwrap();
++		let keys: Vec<Key> = (0..capacity + 50).map(|cell| (cell, edge)).collect();
++		let mut shown = HashSet::new();
++		for _ in 0..12 {
++			let mut ready = HashSet::new();
++			ctx.run_ui(Default::default(), |ui| {
++				for &key in &keys {
++					if let Lookup::Ready(..) = service.paint(ui.ctx(), key) {
++						ready.insert(key);
++					}
++				}
++			})
++			.drop_without_applying_deltas();
++			assert!(shown.is_subset(&ready), "a visible raster was evicted");
++			shown = ready;
++			run_jobs(&ctx);
++		}
++		assert_eq!(shown.len(), capacity);
++		assert!(service.cache().pages.count() <= pages::PAGES);
++		let state = service.shared.lock();
++		assert!(state.queues.idle() && state.finished.is_empty());
++		assert!(
++			state.repaint.is_none(),
++			"settled work holds no repaint handle"
++		);
++		drop(state);
++		// Scrolled to the ones that did not fit: they arrive once the rasters drawn before
++		// leave the screen, not only after those idle out.
++		let rest: Vec<Key> = keys
++			.into_iter()
++			.filter(|key| !shown.contains(key))
++			.collect();
++		let mut ready = 0;
++		// Large rasters upload over a few passes within the per-pass budget.
++		for _ in 0..8 {
++			ready = 0;
++			ctx.run_ui(Default::default(), |ui| {
++				for &key in &rest {
++					if let Lookup::Ready(..) = service.paint(ui.ctx(), key) {
++						ready += 1;
++					}
++				}
++			})
++			.drop_without_applying_deltas();
++			run_jobs(&ctx);
++		}
++		assert_eq!(ready, rest.len());
++	}
++
++	#[test]
++	fn painted_emoji_arrive_once_and_failed_artwork_falls_back_to_text() {
++		let ctx = Context::default();
++		install_inline(
++			&ctx,
++			Backend {
++				rasterize: Arc::new(|_, edge| {
++					(edge != 40).then(|| ColorImage::filled([edge as usize; 2], egui::Color32::RED))
++				}),
++				on_worker_start: || {},
++			},
++		);
++		let cell = super::super::lookup("🙂").unwrap();
++		let pass = |key| {
++			let mut lookup = None;
++			ctx.run_ui(Default::default(), |ui| {
++				lookup = Some(service(ui.ctx()).unwrap().paint(ui.ctx(), key));
++			})
++			.drop_without_applying_deltas();
++			lookup.unwrap()
++		};
++		assert!(matches!(pass((cell, 24)), Lookup::Pending));
++		assert!(
++			matches!(pass((cell, 24)), Lookup::Pending),
++			"requested once"
++		);
++		assert_eq!(service(&ctx).unwrap().shared.lock().queues.now.len(), 1);
++		run_jobs(&ctx);
++		assert!(matches!(pass((cell, 24)), Lookup::Ready(..)));
++		// Artwork that cannot be rasterised shows as text, without retrying.
++		assert!(matches!(pass((cell, 40)), Lookup::Pending));
++		run_jobs(&ctx);
++		assert!(matches!(pass((cell, 40)), Lookup::Failed));
++		assert!(service(&ctx).unwrap().shared.lock().queues.idle());
++	}
++}
+diff --git a/crates/ui/src/emoji_picker.rs b/crates/ui/src/emoji_picker.rs
+index 5f9bdd4c4..8e2b8197a 100644
+--- a/crates/ui/src/emoji_picker.rs
++++ b/crates/ui/src/emoji_picker.rs
+@@ -440,6 +440,11 @@ pub(crate) struct Picker {
+ 	gif_query: String,
+ 	/// Time the GIF query last changed; the search fires once typing pauses.
+ 	gif_changed_at: Option<f64>,
++	/// When the pointer came to rest on the closed emoji button, and whether its artwork was
++	/// prefetched since.
++	prewarm: Option<(f64, bool)>,
++	/// Grid scroll offset last frame, for the direction to prefetch in.
++	grid_offset: f32,
+ }
+ 
+ impl Default for Picker {
+@@ -467,11 +472,22 @@ impl Default for Picker {
+ 			gif_section: GifSection::Home,
+ 			gif_query: String::new(),
+ 			gif_changed_at: None,
++			prewarm: None,
++			grid_offset: 0.0,
+ 		}
+ 	}
+ }
+ 
+ const GIF_DEBOUNCE: f64 = 0.3;
++/// Rest on the emoji button before its artwork is prefetched, like conversation preloading.
++const PREWARM_DWELL: f64 = 0.12;
++/// Picker grid cells prefetched by a rest on the emoji button: about its first two screens.
++const PREWARM_CELLS: usize = 160;
++/// Unicode emoji artwork size in the picker grid and frequently used row.
++const GRID_EMOJI: f32 = 32.0;
++/// egui's touch fling decays exponentially with this time constant; its coast distance is
++/// the release velocity times it (`scroll_physics.rs`).
++const FLING_DECAY: f32 = 0.5;
+ 
+ impl Picker {
+ 	/// The same bundled Unicode catalog and cells, without composer or network actions.
+@@ -631,6 +647,33 @@ impl Picker {
+ 		self.stickers.query = query.chars().take(64).collect();
+ 	}
+ 
++	/// After a short rest on the closed emoji button, prefetches the frequently used row and
++	/// the first screens of the grid, so the picker opens with its artwork ready.
++	fn prewarm_emoji(&mut self, ctx: &egui::Context, state: &State, hovered: bool) {
++		if !hovered {
++			self.prewarm = None;
++			return;
++		}
++		let now = ctx.input(|input| input.time);
++		let (since, done) = self.prewarm.get_or_insert((now, false));
++		if *done {
++			return;
++		}
++		let remaining = PREWARM_DWELL - (now - *since);
++		if remaining > 0.0 {
++			ctx.request_repaint_after_secs(remaining as f32);
++			return;
++		}
++		*done = true;
++		for favorite in self.favorites(state) {
++			if let Used::Unicode(index) = favorite {
++				crate::emoji::prefetch(ctx, standard()[index].0, GRID_EMOJI);
++			}
++		}
++		for &index in self.matches.iter().take(PREWARM_CELLS) {
++			crate::emoji::prefetch(ctx, standard()[index].0, GRID_EMOJI);
++		}
++	}
+ 	fn filter(&mut self) {
+ 		let query = self.query.trim().to_lowercase();
+ 		self.matches.clear();
+@@ -1058,6 +1101,7 @@ impl Picker {
+ 			if self.preload && gif_trigger.hovered() {
+ 				preload_gifs(ui.ctx(), state, avatars, commands);
+ 			}
++			self.prewarm_emoji(ui.ctx(), state, trigger.hovered());
+ 			return None;
+ 		}
+ 		self.popup(
+@@ -1720,7 +1764,7 @@ impl Picker {
+ 											.color(colors.muted),
+ 										);
+ 									}
+-									egui::ScrollArea::vertical()
++									let grid = egui::ScrollArea::vertical()
+ 										.id_salt(("emoji-grid", channel, self.server, &self.query))
+ 										.max_height(ui.available_height())
+ 										.auto_shrink([false, false])
+@@ -1866,6 +1910,43 @@ impl Picker {
+ 												}
+ 											},
+ 										);
++									// Rasterise ahead of the scroll: one screen on in its direction and,
++									// during a touch fling, the screen where it will come to rest.
++									let offset = grid.state.clamped_offset().y;
++									let velocity = grid.state.velocity().y;
++									let direction = if velocity == 0.0 {
++										offset - self.grid_offset
++									} else {
++										velocity
++									};
++									self.grid_offset = offset;
++									let screen =
++										(grid.inner_rect.height() / CELL).ceil() as usize + 1;
++									let first = (offset.max(0.0) / CELL) as usize;
++									let ahead = if direction < 0.0 {
++										first.saturating_sub(screen)..first
++									} else {
++										first + screen..first + 2 * screen
++									};
++									let landing = (velocity != 0.0).then(|| {
++										let row = ((offset + velocity * FLING_DECAY).max(0.0)
++											/ CELL) as usize;
++										row..row + screen
++									});
++									for row in ahead.chain(landing.into_iter().flatten()) {
++										for index in (row * columns..count).take(columns) {
++											if let Some(&standard_index) = index
++												.checked_sub(custom.len())
++												.and_then(|index| unicode.get(index))
++											{
++												crate::emoji::prefetch(
++													ui.ctx(),
++													standard()[standard_index].0,
++													GRID_EMOJI,
++												);
++											}
++										}
++									}
+ 								},
+ 							);
+ 						}
+@@ -3109,7 +3190,7 @@ mod tests {
+ 	#[test]
+ 	fn reaction_search_keyboard_selection_permissions_and_session_reset() {
+ 		let ctx = egui::Context::default();
+-		crate::emoji::install(&ctx).unwrap();
++		crate::emoji::install_for_tests(&ctx);
+ 		let mut state = test_support::demo_state();
+ 		// The emoji tab's frecency settings read is not under test here.
+ 		state.gifs.sync_attempted = true;
+@@ -3231,7 +3312,7 @@ mod tests {
+ 		// node list, so every frame must keep the focused widget registered as a node.
+ 		let ctx = egui::Context::default();
+ 		ctx.enable_accesskit();
+-		crate::emoji::install(&ctx).unwrap();
++		crate::emoji::install_for_tests(&ctx);
+ 		let mut state = test_support::demo_state();
+ 		state.gifs.sync_attempted = true;
+ 		let message = Id(500);
+@@ -3311,7 +3392,7 @@ mod tests {
+ 	#[test]
+ 	fn sticker_picker_search_keyboard_send_preserves_draft_and_resets_session() {
+ 		let ctx = egui::Context::default();
+-		crate::emoji::install(&ctx).unwrap();
++		crate::emoji::install_for_tests(&ctx);
+ 		let mut state = test_support::demo_state();
+ 		test_support::seed_stickers(&mut state);
+ 		let channel = state.selected.unwrap();
+@@ -3392,7 +3473,7 @@ mod tests {
+ 	#[test]
+ 	fn gif_search_keeps_focus_when_the_back_button_appears() {
+ 		let ctx = egui::Context::default();
+-		crate::emoji::install(&ctx).unwrap();
++		crate::emoji::install_for_tests(&ctx);
+ 		let mut state = test_support::demo_state();
+ 		let channel = state.selected.unwrap();
+ 		let mut picker = Picker {
+diff --git a/crates/ui/src/forum.rs b/crates/ui/src/forum.rs
+index c0f993388..14c646f68 100644
+--- a/crates/ui/src/forum.rs
++++ b/crates/ui/src/forum.rs
+@@ -1325,13 +1325,12 @@ fn tag_font(ui: &egui::Ui, height: f32) -> egui::FontId {
+ 	)
+ }
+ 
+-/// Does this emoji have artwork to paint: a custom emoji, or a Unicode one in the atlas?
++/// Does this emoji have artwork to paint: a custom emoji, or a bundled Unicode one?
+ fn has_emoji(ctx: &egui::Context, id: Option<Id>, name: Option<&str>) -> bool {
+-	id.is_some()
+-		|| name.is_some_and(|name| crate::emoji::lookup(name).is_some() && crate::emoji::ready(ctx))
++	id.is_some() || name.is_some_and(|name| crate::emoji::artwork(ctx, name).is_some())
+ }
+ 
+-/// Paint a custom emoji from the image cache, or a Unicode one from the Twemoji atlas.
++/// Paint a custom emoji from the image cache, or a Unicode one from bundled Twemoji.
+ pub(crate) fn paint_emoji(
+ 	ui: &egui::Ui,
+ 	(images, demo): (&mut Avatars, bool),
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 894645cc2..4d5f1e1c3 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -354,6 +354,8 @@ pub struct MessagingUi {
+ 	edit_widget_id: Option<egui::Id>,
+ 	edit_closed_channel: Option<Id>,
+ 	avatars: avatars::Avatars,
++	/// When the emoji raster cache next has an idle raster to release.
++	emoji_release: Option<std::time::Instant>,
+ 	profile: profiles::ProfileSession,
+ 	profile_image: Option<ProfileImage>,
+ 	user_action: Option<user_menu::Action>,
+@@ -1275,9 +1277,15 @@ impl MessagingUi {
+ 	pub fn take_avatar_requests(&mut self) -> Vec<String> {
+ 		self.avatars.take_requests()
+ 	}
+-	/// Next idle animation/inline texture release; see `take_avatar_requests`.
++	/// Next idle animation/inline texture or emoji raster release; see `take_avatar_requests`.
+ 	pub fn avatar_release_at(&self) -> Option<std::time::Instant> {
+-		self.avatars.next_release()
++		// A deadline left by a frame that no longer shows messages must not wake the host.
++		let now = std::time::Instant::now();
++		self.avatars
++			.next_release()
++			.into_iter()
++			.chain(self.emoji_release.filter(|release| *release > now))
++			.min()
+ 	}
+ 	pub fn accept_gif_animation(&mut self, key: String, frames: GifFrames) {
+ 		self.avatars.accept_animation(key, frames);
+@@ -4879,6 +4887,7 @@ impl MessagingUi {
+ 	/// service layer.
+ 	pub fn show(&mut self, ui: &mut egui::Ui, state: &mut State) -> Vec<Command> {
+ 		interface_tweaks::publish(ui.ctx(), &self.interface_tweaks);
++		self.emoji_release = emoji::maintain(ui.ctx());
+ 		rtl::scope(
+ 			ui.ctx(),
+ 			state.generation,
+diff --git a/crates/ui/src/markdown.rs b/crates/ui/src/markdown.rs
+index 70c2a4671..7e177879c 100644
+--- a/crates/ui/src/markdown.rs
++++ b/crates/ui/src/markdown.rs
+@@ -28,7 +28,7 @@ pub(crate) struct PreviewEmoji {
+ }
+ 
+ enum PreviewImage {
+-	Emoji(usize),
++	Emoji,
+ 	Channel(crate::icons::Icon),
+ }
+ 
+@@ -2020,7 +2020,6 @@ impl Formatted {
+ 								&[(label.clone(), Style::default())],
+ 								ui,
+ 								Some(url),
+-								false,
+ 								render.images,
+ 								render.demo,
+ 								render.guilds,
+@@ -2047,7 +2046,6 @@ impl Formatted {
+ 								spans,
+ 								ui,
+ 								Some(url),
+-								self.jumbo,
+ 								render.images,
+ 								render.demo,
+ 								render.guilds,
+@@ -2074,7 +2072,6 @@ impl Formatted {
+ 							spans,
+ 							ui,
+ 							None,
+-							self.jumbo,
+ 							render.images,
+ 							render.demo,
+ 							render.guilds,
+@@ -2261,7 +2258,7 @@ impl Formatted {
+ 		struct Object {
+ 			text: String,
+ 			custom: Option<Id>,
+-			image: Option<egui::Image<'static>>,
++			unicode: bool,
+ 			fallback: Option<std::sync::Arc<egui::epaint::Galley>>,
+ 			spoiler: Option<u8>,
+ 		}
+@@ -2270,7 +2267,6 @@ impl Formatted {
+ 		let mut objects = Vec::new();
+ 		let mut inputs = Vec::new();
+ 		let size = crate::emoji::inline_size(ui);
+-		let mut atlas = None;
+ 		let mut hidden = None;
+ 		for (text, style) in spans {
+ 			if let Some(region) = style.spoiler
+@@ -2294,7 +2290,7 @@ impl Formatted {
+ 				objects.push(Object {
+ 					text: label.clone(),
+ 					custom: None,
+-					image: None,
++					unicode: false,
+ 					fallback: None,
+ 					spoiler: Some(region),
+ 				});
+@@ -2392,7 +2388,7 @@ impl Formatted {
+ 				objects.push(Object {
+ 					text: label,
+ 					custom: None,
+-					image: None,
++					unicode: false,
+ 					fallback: Some(galley),
+ 					spoiler: None,
+ 				});
+@@ -2417,7 +2413,7 @@ impl Formatted {
+ 				);
+ 				let cluster = &text[offset..offset + len];
+ 				let cell = if custom.is_none() && !style.code {
+-					crate::emoji::lookup(cluster)
++					crate::emoji::artwork(ui.ctx(), cluster)
+ 				} else {
+ 					None
+ 				};
+@@ -2453,11 +2449,7 @@ impl Formatted {
+ 					objects.push(Object {
+ 						text: cluster.into(),
+ 						custom: custom.map(|(id, _)| id),
+-						image: cell.and_then(|cell| {
+-							atlas
+-								.get_or_insert_with(|| crate::emoji::atlas(ui.ctx()))
+-								.map(|atlas| crate::emoji::image_cell(atlas, cluster, cell, size))
+-						}),
++						unicode: cell.is_some(),
+ 						fallback,
+ 						spoiler: None,
+ 					});
+@@ -2519,7 +2511,12 @@ impl Formatted {
+ 					}
+ 				} else {
+ 					let image = object.custom.map_or_else(
+-						|| object.image.clone(),
++						|| {
++							object
++								.unicode
++								.then(|| crate::emoji::image(ui.ctx(), &object.text, size))
++								.flatten()
++						},
+ 						|id| render.images.custom_image(ui.ctx(), id, size, render.demo),
+ 					);
+ 					artwork.push(crate::select::Artwork {
+@@ -2653,7 +2650,6 @@ impl Formatted {
+ 		spans: &[(String, Style)],
+ 		ui: &mut egui::Ui,
+ 		url: Option<&str>,
+-		jumbo: bool,
+ 		images: &mut crate::avatars::Avatars,
+ 		demo: bool,
+ 		guilds: &[model::Guild],
+@@ -2670,7 +2666,6 @@ impl Formatted {
+ 		}
+ 		let size = crate::emoji::inline_size(ui);
+ 		let link = url.is_some();
+-		let mut atlas = None;
+ 		let body = egui::TextStyle::Body.resolve(ui.style());
+ 		let mut job = LayoutJob::default();
+ 		let source: String = spans.iter().map(|(text, _)| text.as_str()).collect();
+@@ -2740,7 +2735,7 @@ impl Formatted {
+ 				);
+ 				let cluster = &text[offset..offset + len];
+ 				let cell = if custom.is_none() && !style.code && shared.is_none() {
+-					crate::emoji::lookup(cluster)
++					crate::emoji::artwork(ui.ctx(), cluster)
+ 				} else {
+ 					None
+ 				};
+@@ -2870,9 +2865,16 @@ impl Formatted {
+ 				wrap,
+ 			));
+ 		}
+-		// Resolve artwork only after its slot is positioned inside the viewport.
++		// Resolve artwork only after its slot is positioned inside the viewport. Unicode emoji
++		// laid out within a screen of it (a timeline's overscan rows) are rasterised ahead.
++		let clip = ui.clip_rect();
++		let ahead = clip.expand2(egui::vec2(0.0, clip.height()));
+ 		for (index, rect) in &slots {
+-			if !ui.is_rect_visible(*rect) || !rect.intersect(ui.clip_rect()).is_positive() {
++			if !ui.is_rect_visible(*rect) || !rect.intersect(clip).is_positive() {
++				let inline = &inlines[*index];
++				if inline.cell.is_some() && shared.is_none() && ahead.intersects(*rect) {
++					crate::emoji::prefetch(ui.ctx(), &inline.text, size);
++				}
+ 				continue;
+ 			}
+ 			let inline = &mut inlines[*index];
+@@ -2887,17 +2889,9 @@ impl Formatted {
+ 				None => shared
+ 					.and_then(|asset| images.share_image(ui.ctx(), asset, size, demo))
+ 					.or_else(|| {
+-						inline.cell.and_then(|cell| {
+-							if jumbo && let Some(image) = images.unicode_image(ui.ctx(), cell, size)
+-							{
+-								return Some(image.alt_text(&inline.text));
+-							}
+-							atlas
+-								.get_or_insert_with(|| crate::emoji::atlas(ui.ctx()))
+-								.map(|atlas| {
+-									crate::emoji::image_cell(atlas, &inline.text, cell, size)
+-								})
+-						})
++						inline
++							.cell
++							.and_then(|_| crate::emoji::image(ui.ctx(), &inline.text, size))
+ 					}),
+ 			};
+ 		}
+@@ -2983,14 +2977,14 @@ impl Formatted {
+ 						)
+ 						.on_hover_cursor(egui::CursorIcon::PointingHand);
+ 					if hit.hovered() {
+-						// Default emoji use a sharper raster than the inline atlas cell.
++						// Default emoji get a raster made for the card's larger artwork.
+ 						let art = inline
+ 							.cell
+ 							.filter(|_| inline.custom.is_none() && shared.is_none())
+-							.and_then(|cell| {
+-								images.unicode_image(
++							.and_then(|_| {
++								crate::emoji::ready_image(
+ 									ui.ctx(),
+-									cell,
++									&inline.text,
+ 									crate::emoji_details::HOVER_ART,
+ 								)
+ 							})
+@@ -3279,15 +3273,15 @@ impl Formatted {
+ 			let mut start = 0;
+ 			if !style.code {
+ 				for (offset, cluster) in take.grapheme_indices(true) {
+-					let Some(cell) = crate::emoji::lookup(cluster) else {
++					if crate::emoji::artwork(ui.ctx(), cluster).is_none() {
+ 						continue;
+-					};
++					}
+ 					job.append(&take[start..offset], 0.0, format.clone());
+ 					emojis.push(PreviewEmoji {
+ 						at: job.text.len(),
+ 						len: 1,
+ 						text: cluster.into(),
+-						image: PreviewImage::Emoji(cell),
++						image: PreviewImage::Emoji,
+ 					});
+ 					job.append(
+ 						" ",
+@@ -3391,9 +3385,8 @@ impl Formatted {
+ 		}
+ 		let emojis: Vec<_> = emojis
+ 			.iter()
+-			.filter(|emoji| matches!(emoji.image, PreviewImage::Emoji(_)))
++			.filter(|emoji| matches!(emoji.image, PreviewImage::Emoji))
+ 			.collect();
+-		let atlas = crate::emoji::atlas(ui.ctx());
+ 		let mut next = 0;
+ 		for placed in &galley.rows {
+ 			for glyph in &placed.glyphs {
+@@ -3412,11 +3405,11 @@ impl Formatted {
+ 					rect.center(),
+ 					egui::Vec2::splat(PREVIEW_EMOJI_SIZE),
+ 				);
+-				if let PreviewImage::Emoji(cell) = emoji.image
+-					&& let Some(atlas) = atlas
++				if matches!(emoji.image, PreviewImage::Emoji)
++					&& let Some(image) =
++						crate::emoji::image(ui.ctx(), &emoji.text, PREVIEW_EMOJI_SIZE)
+ 				{
+-					crate::emoji::image_cell(atlas, &emoji.text, cell, PREVIEW_EMOJI_SIZE)
+-						.paint_at(ui, rect);
++					image.paint_at(ui, rect);
+ 				}
+ 				next += 1;
+ 			}
+@@ -3644,6 +3637,7 @@ mod tests {
+ 	#[test]
+ 	fn inline_preview_preserves_emoji_placeholder_near_limit() {
+ 		let ctx = egui::Context::default();
++		crate::emoji::install_for_tests(&ctx);
+ 		let output = ctx.run_ui(Default::default(), |ui| {
+ 			// 118 chars ("a " * 59) + "x😀 more" -> emoji fits in 120 limit
+ 			let prefix = "a ".repeat(59);
+@@ -6597,7 +6591,7 @@ mod tests {
+ 			assert_eq!(
+ 				images.take_requests(),
+ 				if visible {
+-					vec!["emoji-90001".to_string()]
++					vec!["emoji-90001@32".to_string()]
+ 				} else {
+ 					Vec::new()
+ 				},
+@@ -6610,7 +6604,7 @@ mod tests {
+ 	fn rtl_markdown_links_emoji_and_spoilers_keep_native_actions_and_concealment() {
+ 		let ctx = egui::Context::default();
+ 		crate::fonts::install(&ctx);
+-		crate::emoji::install(&ctx).unwrap();
++		crate::emoji::install_for_tests(&ctx);
+ 		let source = "مرحبا [رابط English تجريبي](https://example.com) plain_unlinked 🙂 <:synthetic:90001> ||SECRET_PRIVATE|| نهاية";
+ 		let parsed = Formatted::parse(source);
+ 		let opening = std::cell::RefCell::new(None);
+diff --git a/crates/ui/src/reactions.rs b/crates/ui/src/reactions.rs
+index 31f7c09f4..b88eedd73 100644
+--- a/crates/ui/src/reactions.rs
++++ b/crates/ui/src/reactions.rs
+@@ -180,12 +180,7 @@ pub fn show(
+ 									.custom_image(ui.ctx(), id, 52.0, media.1)
+ 									.unwrap_or_else(|| crate::emoji::blank(ui.ctx(), 52.0)),
+ 							),
+-							// The full-size raster matches message artwork; the atlas cell bridges it.
+-							None => crate::emoji::lookup(&reaction.emoji.label())
+-								.and_then(|cell| media.0.unicode_image(ui.ctx(), cell, 52.0))
+-								.or_else(|| {
+-									crate::emoji::image(ui.ctx(), &reaction.emoji.label(), 52.0)
+-								}),
++							None => crate::emoji::image(ui.ctx(), &reaction.emoji.label(), 52.0),
+ 						} {
+ 							ui.add(image);
+ 						} else {
+@@ -516,7 +511,7 @@ mod tests {
+ 		}];
+ 		for (enabled, toggle) in [(true, true), (false, true), (true, false), (false, false)] {
+ 			let ctx = egui::Context::default();
+-			crate::emoji::install(&ctx).unwrap();
++			crate::emoji::install_for_tests(&ctx);
+ 			let mut action = None;
+ 			for key in [None, Some(egui::Key::Tab), Some(egui::Key::Enter)] {
+ 				let input = egui::RawInput {
+diff --git a/crates/ui/tests/startup_memory.rs b/crates/ui/tests/startup_memory.rs
+index 7d5451bc0..9dd328d6c 100644
+--- a/crates/ui/tests/startup_memory.rs
++++ b/crates/ui/tests/startup_memory.rs
+@@ -21,12 +21,6 @@ fn font_install() {
+ 	measure(ui::fonts::install);
+ }
+ 
+-#[test]
+-#[ignore = "release component benchmark; one warmup and five measured installations"]
+-fn emoji_install() {
+-	measure(|ctx| ui::emoji::install(ctx).unwrap());
+-}
+-
+ #[test]
+ #[ignore = "release component benchmark; one warmup and five measured frame batches"]
+ fn settled_font_frames() {
+diff --git a/docs/discord-compatibility.md b/docs/discord-compatibility.md
+index 23d62412b..deae5f922 100644
+--- a/docs/discord-compatibility.md
++++ b/docs/discord-compatibility.md
+@@ -1457,7 +1457,8 @@ Formatted messages (including existing formatted embed/search surfaces), Unicode
+ counts and the reaction menu use bundled [Twemoji 17.0.3](https://github.com/jdecked/twemoji/releases/tag/v17.0.3)
+ artwork from Twitter and contributors, under CC BY 4.0. This is a local rendering feature,
+ not a new protocol endpoint or proof of matching Discord's current artwork revision.
+-Grapheme matching supports flags, modifiers, keycaps and ZWJ sequences, including optional
++The bundled SVGs are rasterised locally, off the UI thread, at the pixel size each emoji is
++drawn; nothing is downloaded. Grapheme matching supports flags, modifiers, keycaps and ZWJ sequences, including optional
+ emoji presentation selectors. Code, explicit text-presentation and unknown sequences remain
+ literal. Original message/reaction strings and outgoing requests are unchanged. Whole-message
+ Copy preserves the original text; drag-selection of rendered text excludes inline image widgets.
+@@ -1477,8 +1478,14 @@ unsupported behavior. Missing catalogs are displayed as unavailable rather than
+ 
+ Formatted message/profile/embed text renders `<:name:id>` as a static CDN image, using the
+ documented [custom emoji CDN endpoint](https://docs.discord.com/developers/reference#image-formatting-cdn-endpoints).
++Artwork is requested at the smallest power-of-two `size` (32 to 256 px; the reference documents
++power-of-two sizes from 16 to 4096) that covers the drawn edge in physical pixels; a larger
++rendition one step up that is already cached is reused instead of fetching a smaller one, and
++a still larger one is shown only until the drawn size loads. Composer and copied
++artwork links keep their `?size=64` text. Which `size` values the emoji endpoint actually
++serves is unverified against a live CDN.
+ With GIF animation enabled, `<a:name:id>` (and animated named artwork links) loads the same
+-endpoint's documented GIF format at 64px and plays through the existing bounded off-UI decoder
++endpoint's documented GIF format at that size and plays through the existing bounded off-UI decoder
+ and animation pool, falling back to the still PNG when animation is off or the GIF fails.
+ Reactions do not carry an animated flag in Serein's model and stay static. Custom reactions
+ use the same bounded media worker. Deleted/failing previews have a fixed
+diff --git a/docs/performance.md b/docs/performance.md
+index 26c0ee8e7..00df8b384 100644
+--- a/docs/performance.md
++++ b/docs/performance.md
+@@ -1310,7 +1310,7 @@ zero-RSS result is used as evidence.
+ GPU drivers and allocators may reserve freed resources; these payload reductions
+ are not an equal whole-process RAM reduction guarantee. Returning after expiry
+ can re-decode cached artwork or fetch it again after a disk-cache miss. Font
+-storage and the shared Unicode emoji atlas retain their existing lifetimes.
++storage retains its existing lifetime; Unicode emoji rasters are bounded separately (see `storage-policy.md`).
+ 
+ The standard voice-inclusive package was rebuilt without demo/developer features.
+ The preserved baseline is the verified PR #618 package at `c16cb2df`, whose source
+diff --git a/docs/pr-evidence/sharp-emoji/1-picker.webp b/docs/pr-evidence/sharp-emoji/1-picker.webp
+new file mode 100644
+index 000000000..c76c51a90
+Binary files /dev/null and b/docs/pr-evidence/sharp-emoji/1-picker.webp differ
+diff --git a/docs/pr-evidence/sharp-emoji/2-picker-zoom.webp b/docs/pr-evidence/sharp-emoji/2-picker-zoom.webp
+new file mode 100644
+index 000000000..ccdeb880d
+Binary files /dev/null and b/docs/pr-evidence/sharp-emoji/2-picker-zoom.webp differ
+diff --git a/docs/pr-evidence/sharp-emoji/3-onboarding-zoom.webp b/docs/pr-evidence/sharp-emoji/3-onboarding-zoom.webp
+new file mode 100644
+index 000000000..6da6e05b6
+Binary files /dev/null and b/docs/pr-evidence/sharp-emoji/3-onboarding-zoom.webp differ
+diff --git a/docs/storage-policy.md b/docs/storage-policy.md
+index ddef0a37a..7c7f67f15 100644
+--- a/docs/storage-policy.md
++++ b/docs/storage-policy.md
+@@ -146,7 +146,8 @@ advancing animation frames. Accepted worker results get a fresh
+ minute. The existing maintenance deadline includes both artwork pools, so an
+ idle window can trim them. Expiry updates byte accounting and removes associated
+ animation/playback state. Existing 512-item / 64-MiB artwork and 1,024-item /
+-16-MiB emoji ceilings remain. Unicode's shared low-resolution atlas is unchanged.
++16-MiB emoji ceilings remain. Unicode emoji rasters have their own bounded working set,
++described under bundled Twemoji artwork below.
+ Returning to expired artwork uses the existing bounded worker and disk cache;
+ a disk miss may fetch again. GPU resources may stay reserved in the driver after
+ the handle is released. No persisted data, credentials or preferences are removed.
+@@ -385,10 +386,9 @@ and driver retention mean this is not an equivalent process-RSS guarantee.
+ 
+ Startup builds the bundled base font set without inflating the 16,467,736-byte
+ CJK face. Its existing on-demand worker adds that face only after CJK text is
+-encountered. The Twemoji PNG decodes into one 16,515,072-byte egui pixel buffer
+-and premultiplies alpha in place, removing the separate full-size RGBA conversion
+-buffer. Decoder and GPU staging allocations remain additional; these are not
+-whole-process RSS guarantees. No assets, image quality or cache limits change.
++encountered. Twemoji artwork is no longer decoded at startup; it is rasterised on demand
++(see bundled Twemoji artwork below). Decoder and GPU staging allocations remain additional;
++these are not whole-process RSS guarantees. No assets, image quality or cache limits change.
+ 
+ The CJK detector remembers at most 512 immutable layout-job identities through weak
+ references, within a 128 KiB fixed-allocation budget. It never retains text, style
+@@ -1016,14 +1016,31 @@ Pinned-message summaries share search's single session-only 25-item / 64 KiB res
+ 
+ Uploads do not persist local source paths, signed staging targets or file bytes. Pending filename/size labels remain bounded session metadata; existing recovery drafts retain only composed text, so retrying an attachment requires selecting the source again. Files are opened for reading and checked for observable size/modification changes; this is not an immutable snapshot guarantee. Cancellation stops the local job, but bytes already uploaded to Discord staging may remain there without a created message; no remote cleanup or retention guarantee is claimed. Completed messages and their returned attachment metadata can enter the existing bounded history cache. The OS file picker may retain OS-managed recent-location history. No new application log or hidden upload recovery store is introduced.
+ 
+-Twemoji artwork is public bundled data, not an account cache: one 5,225,108-byte PNG
+-and a fixed 4,009-entry Unicode index are embedded in the executable. A startup worker
+-decodes one 2,048×2,016 RGBA atlas (15.75 MiB); the GPU texture has the same pixel
+-payload, with driver overhead additional. The decoder writes directly into the final
+-CPU pixel buffer and premultiplies alpha in place; decoder scratch and upload staging
+-can add temporary storage. The context retains the single atlas until exit,
+-including across logout; there are no emoji downloads, disk writes, or growing texture
+-queues. Unknown sequences and explicit text-presentation selectors remain font text.
++Twemoji artwork is public bundled data, not an account cache: the scalable artwork
++(4,009 individually zstd-compressed SVGs, each limited to 64 KiB compressed and decoded)
++and a fixed 4,009-entry Unicode index are embedded in the executable. Nothing is decoded
++at startup. Each emoji is rasterised when first drawn, at the exact pixel edge it covers
++(16 to 256 px), on one to four worker threads (one fewer than the available cores) that
++run at the lowest OS priority (Windows `THREAD_PRIORITY_LOWEST`, Linux nice 10, macOS
++utility QoS). Painted and prefetched requests wait in two queues of at most 512 jobs each;
++a full queue drops its oldest job, and painted jobs not requested in the current or
++previous frame are skipped. Finished rasters wait in a queue of at most 1,024 items /
++16 MiB. They are packed into shared 512×512 RGBA texture pages (1 MiB each, at most
++sixteen, created on demand; small pages fit memory the GPU allocator already holds), each divided by a buddy allocator into power-of-two square blocks
++of 16 to 256 pixels; a raster takes the smallest block at least its edge, its outermost pixel
++ring is made transparent, and its whole block is uploaded with the rest transparent, at most
++4 MiB of blocks per frame. At
++most 1,024 rasters are kept. When no block is free and sixteen pages exist, the least recently
++drawn rasters are evicted, undrawn prefetches first, but never rasters drawn in the current or
++previous frame: a painted raster that does not fit beside them stays an empty slot, without
++being requested again, until idle release frees space, and a prefetched one is dropped.
++Prefetching pauses while blocks reserve more than 12 MiB and covers at most one screen
++beyond the visible area. Rasters not drawn for 60 seconds are released at the existing
++artwork maintenance deadline, and a page left empty is then freed, so an idle session
++returns to no emoji pages. Driver overhead and upload staging are additional.
++There are no emoji downloads, disk writes or retries; an emoji whose artwork fails to
++rasterise lays out as text from its next layout for the rest of the session. Unknown sequences and explicit text-presentation selectors
++remain font text.
+ 
+ GIF search and trending results retain at most eight session-memory pages / 768 KiB for ten
+ minutes. Reopening a fresh query reuses its page without a REST request; least-recently-used
+@@ -1089,7 +1106,7 @@ bounded sender name and message preview to the OS; an already-cached local avata
+ be used. Other alert kinds remain generic. The OS may keep its own notification/permission history.
+ Logout invalidates queued work and requests dismissal; this does not erase OS records.
+ See notification limits and platform behavior. Composer artwork uses
+-the existing Twemoji atlas and custom-image cache; saved drafts keep their original wire
++the on-demand Twemoji rasters and custom-image cache; saved drafts keep their original wire
+ text, with no extra rendered-token storage.
+ 
+ 
+@@ -1725,7 +1742,8 @@ characters / 512 UTF-8 bytes. Live member rows win only when they carry a
+ nickname. Missing membership keeps the stored nick or the usual name.
+ 
+ Custom emoji artwork shares the existing account-isolated image disk cache
+-(4,096 files / 1 GiB, 90-day inactivity retention). Its GPU working set is separate
++(4,096 files / 1 GiB, 90-day inactivity retention), one file per requested 32 to 256 px
++rendition (at most four per emoji). Its GPU working set is separate
+ from avatars and media, bounded to 1,024 textures / 16 MiB with least-recently-used
+ eviction. Evicted textures reload from disk when available.
+ 
+@@ -1961,11 +1979,10 @@ state. Windows keeps at most four owned 32×32 icons and one fixed 128-code-unit
+ tooltip descriptor. Background voice/tray logic runs once per event tick; active
+ calls request a 50 ms repaint. These ticks neither open audio devices nor create
+ new network payloads.
+-Bundled scalable emoji retain the existing 1,024-item / 16 MiB emoji texture LRU.
+-Their local-only request keys select 64, 128 or 256-pixel renditions. Each SVG has
+-a 64 KiB decompression/window limit and shares the media worker’s eight decode
+-permits, 1,024-item bounded requests and 128-item / 128 MiB result queue. No runtime
+-network or disk cache is used for this bundled artwork, including in offline demo.
++Bundled scalable emoji no longer use the media worker or its image cache; their bounds are
++described under bundled Twemoji artwork above. Each SVG keeps its 64 KiB
++decompression/window limit. No runtime network or disk cache is used for this bundled
++artwork, including in offline demo.
+ 
+ ## Native camera format selection
+ 
+diff --git a/tools/generate-twemoji.py b/tools/generate-twemoji.py
+index 80a771776..d1b10d4bf 100644
+--- a/tools/generate-twemoji.py
++++ b/tools/generate-twemoji.py
+@@ -1,22 +1,18 @@
+ #!/usr/bin/env python3
+-"""Rebuild bundled Twemoji atlas and scalable artwork; requires Pillow==11.3.0 and zstd."""
++"""Rebuild bundled scalable Twemoji artwork and its index; requires the zstd command."""
+ 
+ import argparse
+ import hashlib
+ import io
+-import sys
+ import struct
+ from pathlib import Path
+-import shutil
+ import subprocess
+ import tarfile
+ import urllib.request
+ 
+-from PIL import Image
+-
+ COMMIT = "b6b55fef1e8636b540a6d016a4729ca8cdf2e60b"  # jdecked/twemoji v17.0.3
+ ARCHIVE_SHA256 = "705d79de1460e5e775f362f0d0f01fbe3ef8d65bf4648c490e4649704584f747"
+-COLUMNS, CELL, COUNT = 64, 32, 4009
++COUNT = 4009
+ 
+ 
+ def main():
+@@ -43,15 +39,10 @@ def main():
+         )
+         assert len(entries) == COUNT
+         assert len({text for text, _ in entries}) == COUNT
+-        atlas = Image.new("RGBA", (COLUMNS * CELL, ((COUNT + COLUMNS - 1) // COLUMNS) * CELL))
+         index = []
+         vectors = bytearray()
+         offsets = [0]
+         for cell, (text, member) in enumerate(entries):
+-            with Image.open(archive.extractfile(member)) as original:
+-                assert original.size == (72, 72)
+-                glyph = original.convert("RGBA").resize((CELL - 2, CELL - 2), Image.Resampling.LANCZOS)
+-                atlas.paste(glyph, ((cell % COLUMNS) * CELL + 1, (cell // COLUMNS) * CELL + 1))
+             svg_name = member.name.replace("/assets/72x72/", "/assets/svg/").removesuffix(".png") + ".svg"
+             svg = archive.extractfile(svg_name).read(65537)
+             assert len(svg) <= 65536
+@@ -63,18 +54,12 @@ def main():
+         assert len({text for text, _ in index}) == COUNT
+         assert len(vectors) <= 8 * 1024 * 1024
+         (destination / "vectors.bin").write_bytes(struct.pack(f"<{COUNT + 1}I", *offsets) + vectors)
+-        atlas.save(destination / "atlas.png", optimize=True)
+-        # Lossless; ~13% smaller than Pillow's best zlib output. Install with `cargo install oxipng`.
+-        if shutil.which("oxipng"):
+-            subprocess.run(["oxipng", "-o", "max", "--strip", "all", "-q", destination / "atlas.png"], check=True)
+-        else:
+-            print("oxipng not found; atlas.png left at Pillow compression", file=sys.stderr)
+         (destination / "index.tsv").write_text(
+             "".join(f"{text}\t{cell}\n" for text, cell in sorted(index)), encoding="utf-8"
+         )
+         license_file = archive.extractfile(f"twemoji-{COMMIT}/LICENSE-GRAPHICS")
+         (destination / "LICENSE-GRAPHICS").write_bytes(license_file.read())
+-    print(f"{COUNT} emoji; {atlas.width}x{atlas.height}; {atlas.width * atlas.height * 4} decoded RGBA bytes")
++    print(f"{COUNT} emoji; vectors.bin {len(vectors)} compressed SVG bytes")
+ 
+ 
+ if __name__ == "__main__":
