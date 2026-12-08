@@ -411,8 +411,14 @@ fn checked_snapshot(
 				Patch::Value(rows) => overwrites(rows, user).ok(),
 				_ => None,
 			};
-			// Threads use the admitted parent's overwrites; hidden channels never become permission sources.
-			if channel.flags & (1 << 17) == 0 && !matches!(channel.kind, Some(10..=12)) {
+			// Threads use the admitted parent's overwrites. Serein Mods: a hidden channel is
+			// listed locked: its rule denies viewing (and so joining) to everyone.
+			if !matches!(channel.kind, Some(10..=12)) {
+				let overwrites = if channel.flags & (1 << 17) != 0 {
+					Some(hidden_overwrites(guild.id))
+				} else {
+					overwrites
+				};
 				overwrite_count += overwrites.as_ref().map_or(0, Vec::len);
 				let retained_channel = p::Channel {
 					id: channel.id,
@@ -623,11 +629,29 @@ pub struct ChannelUpdate {
 	pub guild: Option<Id>,
 	pub overwrites: Patch<Vec<p::Overwrite>>,
 }
+/// Serein Mods: the permission rule a hidden (obfuscated) channel is listed with: nobody may
+/// view or join it, so it shows locked and cannot be opened.
+pub fn hidden_overwrites(guild: Id) -> Vec<p::Overwrite> {
+	vec![p::Overwrite {
+		id: guild,
+		kind: 0,
+		allow: 0,
+		deny: p::VIEW_CHANNEL | p::CONNECT,
+	}]
+}
 pub fn channel(bytes: &[u8], user: Id) -> Result<Option<ChannelUpdate>, DecodeError> {
 	let channel: Channel = decode(bytes)?;
 	nonzero(channel.id)?;
 	if let Some(guild) = channel.guild_id {
 		nonzero(guild)?;
+	}
+	// Serein Mods: a hidden server channel stays listed, locked.
+	if channel.flags & (1 << 17) != 0 && !matches!(channel.kind, Some(10..=12)) {
+		return Ok(channel.guild_id.map(|guild| ChannelUpdate {
+			id: channel.id,
+			guild: Some(guild),
+			overwrites: Patch::Value(hidden_overwrites(guild)),
+		}));
 	}
 	let overwrites = match channel.permission_overwrites {
 		Patch::Value(rows) => Patch::Value(overwrites(rows, user)?),
@@ -744,7 +768,11 @@ mod tests {
 					&& snapshot.guilds[1].roles.is_none()
 					&& snapshot.guilds[1].member.is_none()
 			);
-			assert_eq!(snapshot.channels.len(), 1);
+			// Serein Mods: the hidden channel 5 is kept with a rule that denies viewing and
+			// joining to everyone; the thread 6 still is not a permission source.
+			assert_eq!(snapshot.channels.len(), 2);
+			let hidden = snapshot.channels.iter().find(|c| c.id == Id(5)).unwrap();
+			assert_eq!(hidden.overwrites, Some(hidden_overwrites(Id(1))));
 			let overwrites = snapshot.channels[0].overwrites.as_ref().unwrap();
 			assert_eq!(
 				overwrites

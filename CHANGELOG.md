@@ -7,6 +7,27 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-08
 
+### Fixed: hidden channels, and being moved into one (Patch 0088)
+- **What was wrong:** Discord sends channels you can't see with a "hidden" flag, and often no
+  real name. Serein treated every flagged channel as gone, which caused two problems:
+  - **Hidden channels never showed**, even with ShowHiddenChannels on, because they were
+    dropped before reaching the list.
+  - **Being dragged into a voice channel you can't see failed after 30 seconds.** Discord's
+    update about that channel arrived flagged, Serein dropped the channel from the call, and
+    the call's setup could never finish. Your diagnostic log showed exactly this: "media
+    started", then "Discord did not answer the voice join within 30 seconds".
+- **Now:** hidden server channels are listed with a lock, under their name if Discord sends
+  one, otherwise "hidden-channel". They can be seen but not opened or joined: each gets a
+  "nobody may view or join" permission rule, so the lock and the "can't join" checks work as
+  for any locked channel.
+  - Being moved into one keeps you connected; being connected is what gives you access.
+  - Hidden threads and private conversations stay out, as before.
+- **Limit:** Discord no longer reveals the real names of most hidden channels to anyone but
+  owners and admins (Vencord's ShowHiddenChannels hit the same change), so most will show as
+  "hidden-channel".
+- Tests: 119 protocol, 253 core and 73 gateway tests pass. The three tests that assumed
+  "hidden means gone" now check the new behaviour, including that hidden channels are locked.
+
 ### Release 2: aaa 1.20261208.2
 - Published with the first patch: 7.1 MB from release 1, instead of the 62.8 MB zip.
 - Checked from the public download: release 1's aaa.exe plus the patch rebuilds release 2

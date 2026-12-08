@@ -272,6 +272,18 @@ impl ChannelDto {
 	pub fn is_obfuscated(&self) -> bool {
 		self.flags & (1 << 17) != 0
 	}
+	/// Serein Mods: a hidden (obfuscated) server channel that is still listed, locked; hidden
+	/// threads and conversations stay out.
+	pub fn listed_hidden(&self) -> bool {
+		self.is_obfuscated() && matches!(self.kind, 0 | 2 | 4 | 5 | 13 | 15 | 16)
+	}
+	/// Serein Mods: `into_model`, with a stand-in name when Discord hides the real one.
+	pub fn into_listed_model(mut self) -> model::Channel {
+		if self.is_obfuscated() && self.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
+			self.name = Some("hidden-channel".into());
+		}
+		self.into_model()
+	}
 
 	fn spam_folder(&self) -> bool {
 		self.is_spam || self.flags & CHANNEL_FLAG_SPAM != 0
@@ -633,22 +645,25 @@ mod channel_tests {
             ]}]}"#).unwrap();
 		let (guilds, channels) = ready.navigation().unwrap();
 		assert_eq!(guilds.len(), 1);
+		// Serein Mods: hidden server channels (2, and category 7) are listed, locked by their
+		// permission rule; hidden threads and threads of hidden parents still stay out.
 		assert_eq!(
 			channels.iter().map(|c| c.id).collect::<Vec<_>>(),
-			vec![Id(8), Id(5), Id(4)]
+			vec![Id(8), Id(2), Id(7), Id(5), Id(4)]
 		);
 		assert_eq!(
-			channels[1].name, "___hidden___",
+			channels[3].name, "___hidden___",
 			"Names never imply visibility"
 		);
+		assert_eq!(channels[1].name, "not-a-placeholder");
 		let flags = decode::<ChannelDto>(br#"{"id":"3","type":0,"flags":16}"#).unwrap();
 		assert!(!flags.is_obfuscated());
 		let payload = serde_json::json!({"user":{"id":"9","username":"Synthetic"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg","guilds":[{"id":"1","channels":[{"id":"2","type":0,"flags":131072},{"id":"2","type":0}]}]});
 		let mut ready: Ready = decode(&serde_json::to_vec(&payload).unwrap()).unwrap();
 		let (_, channels) = ready.navigation().unwrap();
 		assert!(
-			ready.skipped && channels.is_empty(),
-			"A duplicate never replaces the first (hidden) channel"
+			ready.skipped && channels.len() == 1 && channels[0].name == "hidden-channel",
+			"A duplicate never replaces the first (hidden) channel, listed under a stand-in name"
 		);
 	}
 }
@@ -856,7 +871,8 @@ impl Ready {
 					g.channels
 						.into_iter()
 						.filter(|c| {
-							!c.is_obfuscated()
+							// Serein Mods: hidden server channels stay, listed locked.
+							(!c.is_obfuscated() || c.listed_hidden())
 								&& !(matches!(c.kind, 10..=12)
 									&& c.parent_id.is_some_and(|id| hidden.contains(&id)))
 						})
@@ -865,9 +881,10 @@ impl Ready {
 							let list_id = everyone.and_then(|permissions| {
 								c.permission_overwrites
 									.as_ref()
+									.filter(|_| !c.is_obfuscated())
 									.and_then(|o| member_list_id(permissions, o))
 							});
-							let mut channel = c.into_model();
+							let mut channel = c.into_listed_model();
 							channel.member_list_id = list_id;
 							channel
 						}),

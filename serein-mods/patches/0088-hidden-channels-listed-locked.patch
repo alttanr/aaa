@@ -1,0 +1,214 @@
+diff --git a/crates/discord-gateway/src/channel_events.rs b/crates/discord-gateway/src/channel_events.rs
+index 17fdece..c035db4 100644
+--- a/crates/discord-gateway/src/channel_events.rs
++++ b/crates/discord-gateway/src/channel_events.rs
+@@ -160,7 +160,11 @@ pub(super) fn permission_metadata(bytes: &[u8], user: Id) -> Result<Option<Event
+ }
+ 
+ pub(super) fn created(channel: ChannelDto) -> Event {
+-	if channel.is_obfuscated() {
++	// Serein Mods: a hidden server channel is listed, locked (its permission rule denies
++	// viewing and joining); hidden threads and conversations stay out.
++	if channel.listed_hidden() && channel.guild_id.is_some() {
++		Event::ChannelCreated(channel.into_listed_model())
++	} else if channel.is_obfuscated() {
+ 		Event::Unavailable(channel.id)
+ 	} else {
+ 		Event::ChannelCreated(channel.into_model())
+@@ -177,6 +181,25 @@ pub(super) struct Update {
+ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure> {
+ 	let patch: ChannelPatchDto = decode(bytes).map_err(|_| Failure::Protocol)?;
+ 	let (message_request, spam_direct) = inbox.classify_update(&patch);
++	// Serein Mods: a server channel that becomes hidden stays listed, locked, rather than
++	// disappearing; that also keeps a call someone was moved into connected.
++	if patch.is_obfuscated()
++		&& let Ok(channel) = decode::<ChannelDto>(bytes)
++		&& channel.listed_hidden()
++		&& channel.guild_id.is_some_and(|id| id.0 != 0)
++		&& channel.id.0 != 0
++	{
++		let restored = channel.into_listed_model();
++		let mut changed = patch.into_model();
++		// Keep the listed stand-in rather than any hidden placeholder name.
++		changed.name = model::Patch::Value(restored.name.clone());
++		return Ok(Update {
++			restored: Some(restored),
++			event: Event::ChannelChanged(changed),
++			message_request,
++			spam_direct,
++		});
++	}
+ 	if patch.is_obfuscated() {
+ 		return Ok(Update {
+ 			restored: None,
+@@ -254,13 +277,27 @@ mod tests {
+ 	fn obfuscation_revokes_and_restoration_preserves_partial_updates() {
+ 		let hidden =
+ 			br#"{"id":"3","guild_id":"1","type":0,"flags":131072,"name":"not-a-placeholder"}"#;
++		// Serein Mods: a hidden server channel stays listed (locked by its permission rule),
++		// whether it arrives hidden or turns hidden; a hidden thread still goes away.
+ 		assert!(matches!(
+ 			create(hidden, &mut Inbox::default()).unwrap(),
+-			(Event::Unavailable(Id(3)), None, None)
++			(Event::ChannelCreated(ref c), None, None) if c.id == Id(3)
+ 		));
+ 		let update = super::update(hidden, &mut Inbox::default()).unwrap();
+-		assert!(matches!(update.event, Event::Unavailable(Id(3))));
+-		assert!(update.restored.is_none());
++		assert!(matches!(update.event, Event::ChannelChanged(ref p) if p.id == Id(3)));
++		assert_eq!(update.restored.unwrap().id, Id(3));
++		let thread = br#"{"id":"4","guild_id":"1","parent_id":"3","type":11,"flags":131072}"#;
++		assert!(matches!(
++			create(thread, &mut Inbox::default()).unwrap(),
++			(Event::Unavailable(Id(4)), None, None)
++		));
++		let permissions = permission_metadata(hidden, Id(9)).unwrap().unwrap();
++		assert!(matches!(
++			permissions,
++			Event::Permissions(client_core::permissions::Event::Channel {
++				overwrites: Patch::Value(ref rules), ..
++			}) if rules[0].deny & model::permissions::VIEW_CHANNEL != 0
++		));
+ 		assert!(matches!(
+ 			create(
+ 				br#"{"id":"3","guild_id":"1","type":0,"name":"___hidden___"}"#,
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index eb401fa..cb39a85 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -272,6 +272,18 @@ impl ChannelDto {
+ 	pub fn is_obfuscated(&self) -> bool {
+ 		self.flags & (1 << 17) != 0
+ 	}
++	/// Serein Mods: a hidden (obfuscated) server channel that is still listed, locked; hidden
++	/// threads and conversations stay out.
++	pub fn listed_hidden(&self) -> bool {
++		self.is_obfuscated() && matches!(self.kind, 0 | 2 | 4 | 5 | 13 | 15 | 16)
++	}
++	/// Serein Mods: `into_model`, with a stand-in name when Discord hides the real one.
++	pub fn into_listed_model(mut self) -> model::Channel {
++		if self.is_obfuscated() && self.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
++			self.name = Some("hidden-channel".into());
++		}
++		self.into_model()
++	}
+ 
+ 	fn spam_folder(&self) -> bool {
+ 		self.is_spam || self.flags & CHANNEL_FLAG_SPAM != 0
+@@ -633,22 +645,25 @@ mod channel_tests {
+             ]}]}"#).unwrap();
+ 		let (guilds, channels) = ready.navigation().unwrap();
+ 		assert_eq!(guilds.len(), 1);
++		// Serein Mods: hidden server channels (2, and category 7) are listed, locked by their
++		// permission rule; hidden threads and threads of hidden parents still stay out.
+ 		assert_eq!(
+ 			channels.iter().map(|c| c.id).collect::<Vec<_>>(),
+-			vec![Id(8), Id(5), Id(4)]
++			vec![Id(8), Id(2), Id(7), Id(5), Id(4)]
+ 		);
+ 		assert_eq!(
+-			channels[1].name, "___hidden___",
++			channels[3].name, "___hidden___",
+ 			"Names never imply visibility"
+ 		);
++		assert_eq!(channels[1].name, "not-a-placeholder");
+ 		let flags = decode::<ChannelDto>(br#"{"id":"3","type":0,"flags":16}"#).unwrap();
+ 		assert!(!flags.is_obfuscated());
+ 		let payload = serde_json::json!({"user":{"id":"9","username":"Synthetic"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg","guilds":[{"id":"1","channels":[{"id":"2","type":0,"flags":131072},{"id":"2","type":0}]}]});
+ 		let mut ready: Ready = decode(&serde_json::to_vec(&payload).unwrap()).unwrap();
+ 		let (_, channels) = ready.navigation().unwrap();
+ 		assert!(
+-			ready.skipped && channels.is_empty(),
+-			"A duplicate never replaces the first (hidden) channel"
++			ready.skipped && channels.len() == 1 && channels[0].name == "hidden-channel",
++			"A duplicate never replaces the first (hidden) channel, listed under a stand-in name"
+ 		);
+ 	}
+ }
+@@ -856,7 +871,8 @@ impl Ready {
+ 					g.channels
+ 						.into_iter()
+ 						.filter(|c| {
+-							!c.is_obfuscated()
++							// Serein Mods: hidden server channels stay, listed locked.
++							(!c.is_obfuscated() || c.listed_hidden())
+ 								&& !(matches!(c.kind, 10..=12)
+ 									&& c.parent_id.is_some_and(|id| hidden.contains(&id)))
+ 						})
+@@ -865,9 +881,10 @@ impl Ready {
+ 							let list_id = everyone.and_then(|permissions| {
+ 								c.permission_overwrites
+ 									.as_ref()
++									.filter(|_| !c.is_obfuscated())
+ 									.and_then(|o| member_list_id(permissions, o))
+ 							});
+-							let mut channel = c.into_model();
++							let mut channel = c.into_listed_model();
+ 							channel.member_list_id = list_id;
+ 							channel
+ 						}),
+diff --git a/crates/discord-protocol/src/permissions.rs b/crates/discord-protocol/src/permissions.rs
+index d68dea0..dafaf1c 100644
+--- a/crates/discord-protocol/src/permissions.rs
++++ b/crates/discord-protocol/src/permissions.rs
+@@ -411,8 +411,14 @@ fn checked_snapshot(
+ 				Patch::Value(rows) => overwrites(rows, user).ok(),
+ 				_ => None,
+ 			};
+-			// Threads use the admitted parent's overwrites; hidden channels never become permission sources.
+-			if channel.flags & (1 << 17) == 0 && !matches!(channel.kind, Some(10..=12)) {
++			// Threads use the admitted parent's overwrites. Serein Mods: a hidden channel is
++			// listed locked: its rule denies viewing (and so joining) to everyone.
++			if !matches!(channel.kind, Some(10..=12)) {
++				let overwrites = if channel.flags & (1 << 17) != 0 {
++					Some(hidden_overwrites(guild.id))
++				} else {
++					overwrites
++				};
+ 				overwrite_count += overwrites.as_ref().map_or(0, Vec::len);
+ 				let retained_channel = p::Channel {
+ 					id: channel.id,
+@@ -623,12 +629,30 @@ pub struct ChannelUpdate {
+ 	pub guild: Option<Id>,
+ 	pub overwrites: Patch<Vec<p::Overwrite>>,
+ }
++/// Serein Mods: the permission rule a hidden (obfuscated) channel is listed with: nobody may
++/// view or join it, so it shows locked and cannot be opened.
++pub fn hidden_overwrites(guild: Id) -> Vec<p::Overwrite> {
++	vec![p::Overwrite {
++		id: guild,
++		kind: 0,
++		allow: 0,
++		deny: p::VIEW_CHANNEL | p::CONNECT,
++	}]
++}
+ pub fn channel(bytes: &[u8], user: Id) -> Result<Option<ChannelUpdate>, DecodeError> {
+ 	let channel: Channel = decode(bytes)?;
+ 	nonzero(channel.id)?;
+ 	if let Some(guild) = channel.guild_id {
+ 		nonzero(guild)?;
+ 	}
++	// Serein Mods: a hidden server channel stays listed, locked.
++	if channel.flags & (1 << 17) != 0 && !matches!(channel.kind, Some(10..=12)) {
++		return Ok(channel.guild_id.map(|guild| ChannelUpdate {
++			id: channel.id,
++			guild: Some(guild),
++			overwrites: Patch::Value(hidden_overwrites(guild)),
++		}));
++	}
+ 	let overwrites = match channel.permission_overwrites {
+ 		Patch::Value(rows) => Patch::Value(overwrites(rows, user)?),
+ 		Patch::Null => Patch::Null,
+@@ -744,7 +768,11 @@ mod tests {
+ 					&& snapshot.guilds[1].roles.is_none()
+ 					&& snapshot.guilds[1].member.is_none()
+ 			);
+-			assert_eq!(snapshot.channels.len(), 1);
++			// Serein Mods: the hidden channel 5 is kept with a rule that denies viewing and
++			// joining to everyone; the thread 6 still is not a permission source.
++			assert_eq!(snapshot.channels.len(), 2);
++			let hidden = snapshot.channels.iter().find(|c| c.id == Id(5)).unwrap();
++			assert_eq!(hidden.overwrites, Some(hidden_overwrites(Id(1))));
+ 			let overwrites = snapshot.channels[0].overwrites.as_ref().unwrap();
+ 			assert_eq!(
+ 				overwrites

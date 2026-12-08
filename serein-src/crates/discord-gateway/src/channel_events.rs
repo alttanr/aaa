@@ -160,7 +160,11 @@ pub(super) fn permission_metadata(bytes: &[u8], user: Id) -> Result<Option<Event
 }
 
 pub(super) fn created(channel: ChannelDto) -> Event {
-	if channel.is_obfuscated() {
+	// Serein Mods: a hidden server channel is listed, locked (its permission rule denies
+	// viewing and joining); hidden threads and conversations stay out.
+	if channel.listed_hidden() && channel.guild_id.is_some() {
+		Event::ChannelCreated(channel.into_listed_model())
+	} else if channel.is_obfuscated() {
 		Event::Unavailable(channel.id)
 	} else {
 		Event::ChannelCreated(channel.into_model())
@@ -177,6 +181,25 @@ pub(super) struct Update {
 pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure> {
 	let patch: ChannelPatchDto = decode(bytes).map_err(|_| Failure::Protocol)?;
 	let (message_request, spam_direct) = inbox.classify_update(&patch);
+	// Serein Mods: a server channel that becomes hidden stays listed, locked, rather than
+	// disappearing; that also keeps a call someone was moved into connected.
+	if patch.is_obfuscated()
+		&& let Ok(channel) = decode::<ChannelDto>(bytes)
+		&& channel.listed_hidden()
+		&& channel.guild_id.is_some_and(|id| id.0 != 0)
+		&& channel.id.0 != 0
+	{
+		let restored = channel.into_listed_model();
+		let mut changed = patch.into_model();
+		// Keep the listed stand-in rather than any hidden placeholder name.
+		changed.name = model::Patch::Value(restored.name.clone());
+		return Ok(Update {
+			restored: Some(restored),
+			event: Event::ChannelChanged(changed),
+			message_request,
+			spam_direct,
+		});
+	}
 	if patch.is_obfuscated() {
 		return Ok(Update {
 			restored: None,
@@ -254,13 +277,27 @@ mod tests {
 	fn obfuscation_revokes_and_restoration_preserves_partial_updates() {
 		let hidden =
 			br#"{"id":"3","guild_id":"1","type":0,"flags":131072,"name":"not-a-placeholder"}"#;
+		// Serein Mods: a hidden server channel stays listed (locked by its permission rule),
+		// whether it arrives hidden or turns hidden; a hidden thread still goes away.
 		assert!(matches!(
 			create(hidden, &mut Inbox::default()).unwrap(),
-			(Event::Unavailable(Id(3)), None, None)
+			(Event::ChannelCreated(ref c), None, None) if c.id == Id(3)
 		));
 		let update = super::update(hidden, &mut Inbox::default()).unwrap();
-		assert!(matches!(update.event, Event::Unavailable(Id(3))));
-		assert!(update.restored.is_none());
+		assert!(matches!(update.event, Event::ChannelChanged(ref p) if p.id == Id(3)));
+		assert_eq!(update.restored.unwrap().id, Id(3));
+		let thread = br#"{"id":"4","guild_id":"1","parent_id":"3","type":11,"flags":131072}"#;
+		assert!(matches!(
+			create(thread, &mut Inbox::default()).unwrap(),
+			(Event::Unavailable(Id(4)), None, None)
+		));
+		let permissions = permission_metadata(hidden, Id(9)).unwrap().unwrap();
+		assert!(matches!(
+			permissions,
+			Event::Permissions(client_core::permissions::Event::Channel {
+				overwrites: Patch::Value(ref rules), ..
+			}) if rules[0].deny & model::permissions::VIEW_CHANNEL != 0
+		));
 		assert!(matches!(
 			create(
 				br#"{"id":"3","guild_id":"1","type":0,"name":"___hidden___"}"#,
