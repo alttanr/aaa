@@ -6398,6 +6398,7 @@ dependencies = [
  "wreq",
  "zeroize",
  "zip",
+ "zstd",
 ]
 
 [[package]]

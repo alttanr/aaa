@@ -44,6 +44,8 @@ sha2 = "=0.10.9"
 md4 = "=0.10.2"
 semver = "=1.0.28"
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
+# Serein Mods: aaa.exe applies its update patches (zstd "patch from"); already in the lockfile.
+zstd = { version = "=0.14.5", default-features = false }
 cpal = { version = "=0.18.2", default-features = false }
 rtrb = "=0.4.0"
 symphonia = { version = "=0.6.1", default-features = false, features = ["mp3", "pcm", "wav", "ogg", "vorbis", "isomp4", "aac", "alac", "flac"] }

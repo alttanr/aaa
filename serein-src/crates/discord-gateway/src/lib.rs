@@ -2650,6 +2650,9 @@ async fn run_session(
 										emit(Event::GuildStickers { guild: guild.id, stickers: Vec::new() })?;
 										emit(Event::GuildEmojis { guild: guild.id, emojis: Vec::new() })?;
 										emit(Event::Permissions(client_core::permissions::Event::UnavailableGuild(guild.id)))?;
+										// Serein Mods: without `unavailable` you left, were kicked or banned, or the
+										// server was deleted: it leaves the list, and a later rejoin is announced again.
+										if !guild.unavailable { known_guilds.remove(&guild.id); emit(Event::GuildRemoved(guild.id))?; }
 									}
 									"GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
 										let (guild,role)=permissions::role(packet.d.get().as_bytes()).map_err(|_|Failure::Protocol)?;
@@ -3381,7 +3384,9 @@ mod tests {
                     (29,"GUILD_UPDATE",json!({"id":"2","owner_id":"7"})),
                     (30,"PASSIVE_UPDATE_V2",json!({"guild_id":"2","updated_members":[{"user":{"id":"1","username":"Synthetic"},"roles":[],"communication_disabled_until":null}]})),
                     (31,"READY_SUPPLEMENTAL",json!({"guilds":[{"id":"2"}],"merged_members":[[{"user_id":"1","roles":[]}]]})),
-                    (32,"GUILD_DELETE",json!({"id":"2"})),
+                    // Serein Mods: an outage (`unavailable`), which keeps the server; a delete
+                    // without it means you were removed and drops the server's channels.
+                    (32,"GUILD_DELETE",json!({"id":"2","unavailable":true})),
                     (33,"GUILD_CREATE",json!({"id":"2","owner_id":"7","roles":[{"id":"2","permissions":"68608"}],"members":[{"user":{"id":"1","username":"Synthetic"},"roles":[]}],"channels":[{"id":"4","type":0,"name":"Synthetic channel","position":0,"parent_id":null,"last_message_id":"9","permission_overwrites":[]}]})),
                 ] {send(&mut socket,json!({"op":0,"t":name,"s":sequence,"d":data})).await;}
                 // A stale replay must neither change counts nor regress the heartbeat cursor.

@@ -7,6 +7,47 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-08
 
+### Fixed: a server you leave sometimes stayed on screen (Patch 0086)
+- **What was wrong:** when Discord said you were no longer in a server, Serein only marked its
+  channels unavailable. The server itself was removed only when the app's own leave request
+  got a clean answer back. So the server stayed in the list, and its channel stayed open, when:
+  - you left on another device;
+  - you were kicked or banned, or the server was deleted;
+  - the leave request's answer was slow, unclear or lost.
+  Rejoining that server later also didn't bring it back until a restart.
+- **Now:** as soon as Discord reports you're out of a server, it leaves the server list, its
+  channels close, and an open channel of it goes to Home.
+  - A temporary Discord outage is told apart and doesn't remove anything.
+  - Rejoining shows the server again straight away.
+  - RelationshipNotifier now also notices kicks and leaves from other devices, because the
+    server list really changes.
+
+### First public release: aaa 1.20261208.1
+- Published at https://github.com/alttanr/aaa/releases/tag/v1.20261208.1 (62.8 MB zip). The
+  public download was checked against its checksum.
+- This is the version to hand out by hand once. Every later version reaches it on its own.
+
+### Smaller updates: patches instead of the whole file (Patch 0085)
+- **What changes:** each new release also carries a small patch from the release before it.
+  aaa.exe running that previous version downloads only the patch, not the 62.8 MB zip. It then
+  rebuilds the new aaa.exe from itself and checks it against the release's checksum before
+  swapping.
+- **Size:** a patch covering a full day of changes (yesterday's build to release 1) came out at
+  9.1 MB. Smaller changes give smaller patches.
+- **Fallback:** if aaa.exe isn't exactly the previous release (you skipped a version, or the
+  file was changed), or anything about the patch is off, it quietly downloads the full zip
+  instead. A wrong patch can never be installed.
+- **How patches are made:** `serein-mods/tools/aaa-delta` makes and checks them using zstd's
+  patch mode, the same zstd release Serein already uses, so nothing new came from outside.
+  `publish-aaa.ps1` keeps every release's aaa.exe in `G:\ai\DISCORD\aaa-releases` and makes
+  the patch when it publishes.
+- **Publishing fixes found during release 1:**
+  - The upload branch now carries the release workflow, because GitHub runs a pushed
+    branch's own workflow files.
+  - The workflow now signs in to git the same way GitHub's own checkout does.
+  - The workflow is always uploaded with Unix line endings.
+  - If aaa.exe is running, the new build is saved as `aaa-new.exe` instead of failing.
+
 ### aaa.exe updates itself (Patch 0084)
 - **How it works:**
   - aaa.exe checks this repository's GitHub releases when it starts and then every 6 hours.

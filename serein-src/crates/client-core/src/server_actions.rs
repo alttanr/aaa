@@ -559,7 +559,7 @@ impl State {
 		self.status = status;
 		Ok(())
 	}
-	fn remove_server(&mut self, guild: Id) {
+	pub(crate) fn remove_server(&mut self, guild: Id) {
 		let removed = self
 			.channels
 			.iter()
@@ -987,5 +987,35 @@ mod tests {
 			}),
 		});
 		assert_eq!(state.created_invite(Id(2)), None);
+	}
+	/// Serein Mods: a server Discord says you are no longer in leaves the list and the open
+	/// view, whether you left here, on another device, or were removed, and whether or not a
+	/// leave request is still waiting for its answer.
+	#[test]
+	fn a_server_removed_by_discord_leaves_the_list_and_the_open_channel() {
+		let removed = |state: &mut State| {
+			let generation = state.generation;
+			state.apply(Envelope {
+				generation,
+				event: CoreEvent::GuildRemoved(Id(2)),
+			});
+		};
+		let mut state = state();
+		state.selected = Some(Id(3));
+		removed(&mut state);
+		assert!(state.guild(Id(2)).is_none());
+		assert!(state.channel(Id(3)).is_none());
+		assert_eq!(state.selected, None);
+		let mut state = state_with_leave();
+		removed(&mut state.0);
+		assert!(state.0.guild(Id(2)).is_none());
+		finish(&mut state.0, state.1, Ok(None));
+		assert!(state.0.guild(Id(2)).is_none());
+		assert!(!state.0.server_action_pending());
+	}
+	fn state_with_leave() -> (State, Command) {
+		let mut state = state();
+		let leave = state.leave_server(Id(2)).unwrap();
+		(state, leave)
 	}
 }

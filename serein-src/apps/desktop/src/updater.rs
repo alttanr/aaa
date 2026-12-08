@@ -75,6 +75,8 @@ struct Package {
 	archive: Option<Asset>,
 	checksums: Option<Asset>,
 	zsync: Option<Asset>,
+	/// Serein Mods (aaa): a patch from the running version to this one, when the release has it.
+	patch: Option<Asset>,
 }
 struct Staged {
 	directory: PathBuf,
@@ -401,13 +403,23 @@ impl Updater {
 				&& self.staged.is_none()
 			{
 				let package = self.package.as_ref().expect("checked package").clone();
-				let total = package
-					.archive
-					.as_ref()
-					.expect("a supported platform's checked package has a downloadable archive")
-					.size;
+				// Serein Mods (aaa): a patch download is measured against its own size.
+				let total = package.patch.as_ref().map_or_else(
+					|| {
+						package
+							.archive
+							.as_ref()
+							.expect("a supported platform's checked package has a downloadable archive")
+							.size
+					},
+					|patch| patch.size,
+				);
 				self.auto_download = false;
-				self.status = format!("Downloading {APP} {}…", package.version);
+				self.status = if package.patch.is_some() {
+					format!("Downloading the {APP} {} patch…", package.version)
+				} else {
+					format!("Downloading {APP} {}…", package.version)
+				};
 				self.start(runtime, ctx, total, move |cancel, progress| {
 					download_package(package, cancel, progress)
 				});
@@ -801,6 +813,7 @@ fn select_release(
 			archive: None,
 			checksums: None,
 			zsync: None,
+			patch: None,
 		}));
 	};
 	let find = |name: &str| -> Result<Asset, String> {
@@ -835,11 +848,18 @@ fn select_release(
 	if checksums.size > 64 * 1024 {
 		return Err("The checksum list exceeds its size limit.".into());
 	}
+	// Serein Mods: a patch made from exactly the running release, if published; anything odd
+	// about it just means the full package is used.
+	let patch = AAA
+		.then(|| find(&format!("aaa-{}-from-v{current}.patch", release.tag_name)).ok())
+		.flatten()
+		.filter(|patch| patch.size < archive.size);
 	Ok(Some(Package {
 		version: version.to_string(),
 		archive: Some(archive),
 		checksums: Some(checksums),
 		zsync,
+		patch,
 	}))
 }
 async fn check_release(
@@ -952,7 +972,23 @@ async fn download_package(
 		.await
 		.map_err(|_| "Could not prepare update storage.".to_owned())??;
 	let directory = stage.directory.clone();
+	let patch = package.patch.clone();
 	let result = async {
+		// Serein Mods (aaa): the small patch first; if anything about it fails, the full zip.
+		if let Some(patch) = &patch {
+			match apply_patch(&client, patch, &archive, &checksum_body, &directory, &cancel, &progress)
+				.await
+			{
+				Ok(()) => return Ok(()),
+				Err(_) if cancel.load(Ordering::Relaxed) => return Err("Update cancelled.".into()),
+				Err(_) => {
+					let path = directory.clone();
+					tokio::task::spawn_blocking(move || install::discard_patch(&path))
+						.await
+						.map_err(|_| "Could not discard the patch.".to_owned())??;
+				}
+			}
+		}
 		let reused = if let Some(control) = package.zsync.filter(|_| install::appimage_session()) {
 			delta::download(
 				&client,
@@ -998,6 +1034,34 @@ async fn download_package(
 			Err(error)
 		}
 	}
+}
+
+/// Serein Mods (aaa): downloads the patch from the running version, checks it against
+/// SHA256SUMS.txt, and rebuilds the new aaa.exe from the running one into the stage. The rebuilt
+/// file must match the release's own aaa.exe checksum, or nothing is staged.
+async fn apply_patch(
+	client: &wreq::Client,
+	patch: &Asset,
+	archive: &Asset,
+	sums: &[u8],
+	directory: &std::path::Path,
+	cancel: &Arc<AtomicBool>,
+	progress: &AtomicU64,
+) -> Result<(), String> {
+	let expected_patch = checksum(sums, &patch.name)?;
+	let exe = archive
+		.name
+		.strip_suffix(".zip")
+		.map(|stem| format!("{stem}.exe"))
+		.ok_or("The release package name is unexpected.")?;
+	let expected_exe = checksum(sums, &exe)?;
+	progress.store(0, Ordering::Relaxed);
+	download_full(client, patch, directory, &expected_patch, cancel, progress).await?;
+	let directory = directory.to_owned();
+	let cancel = Arc::clone(cancel);
+	tokio::task::spawn_blocking(move || install::apply_patch(&directory, &expected_exe, &cancel))
+		.await
+		.map_err(|_| "Could not apply the patch.".to_owned())?
 }
 
 async fn download_full(
@@ -1128,6 +1192,26 @@ pub fn debug_check() -> Result<(), String> {
 				.is_none_or(|archive| archive.name != "aaa-v1.20261208.2-Windows-X64.zip")
 		{
 			return Err("aaa: the wrong release or package was picked.".into());
+		}
+		// Only the patch made from the running version is used.
+		let mut patched = release("v1.20261208.2", false, AAA_REPO);
+		for from in ["v1.20261208.1", "v1.20261207.4"] {
+			let mut patch = asset(
+				format!("aaa-v1.20261208.2-from-{from}.patch"),
+				AAA_REPO,
+				"v1.20261208.2",
+			);
+			patch.size = 5;
+			patched.assets.push(patch);
+		}
+		let picked = select_release(vec![patched], false, &current)?
+			.ok_or("aaa: the patched release was not offered.")?;
+		if picked
+			.patch
+			.as_ref()
+			.is_none_or(|patch| patch.name != "aaa-v1.20261208.2-from-v1.20261208.1.patch")
+		{
+			return Err("aaa: the wrong patch was picked.".into());
 		}
 		if select_release(vec![release("v1.20261208.1", false, AAA_REPO)], false, &current)?
 			.is_some()

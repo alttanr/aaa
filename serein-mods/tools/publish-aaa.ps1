@@ -144,7 +144,9 @@ if ($patch) { Copy-Item $patch $upload }
 # GitHub runs a pushed branch's own workflow files, so the upload carries the release workflow.
 $workflows = Join-Path $upload '.github\workflows'
 New-Item -ItemType Directory -Force $workflows | Out-Null
-Copy-Item (Join-Path $tools '..\..\.github\workflows\publish-aaa.yml') $workflows
+# Written with Unix line endings: the checkout may have Windows ones, which break bash steps.
+$workflow = [IO.File]::ReadAllText((Join-Path $tools '..\..\.github\workflows\publish-aaa.yml'))
+[IO.File]::WriteAllText((Join-Path $workflows 'publish-aaa.yml'), ($workflow -replace "`r`n", "`n"))
 [IO.File]::WriteAllText((Join-Path $upload 'notes.md'), $body + "`n")
 [IO.File]::WriteAllText((Join-Path $upload 'tag.txt'), $tag)
 git -C $upload init -q

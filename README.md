@@ -30,9 +30,10 @@ Good to know:
   switch, and there's a search box. If you remove Vencord Tweaks, it stays removed.
 - **Nothing personal is built in.** Everyone starts with a clean setup.
 - **It updates itself.** aaa checks for a new version when it starts and every 6 hours, and
-  downloads it quietly. The new version takes over the next time you close aaa, so a call is
-  never cut off. To update right away, click **Restart to update**. Settings > Updates shows
-  your version and what's new.
+  downloads it quietly: usually just a small patch with what changed, not the whole file. The
+  new version takes over the next time you close aaa, so a call is never cut off. To update
+  right away, click **Restart to update**. Settings > Updates shows your version and what's
+  new.
 - **Moving over from Serein:** close both apps, then copy everything in `%LOCALAPPDATA%\Serein`
   into `%LOCALAPPDATA%\aaa` (rename the old `aaa` folder first if it exists). Your settings and
   extensions come along, but you'll need to sign in once. If you want aaa to start with Windows,
@@ -109,8 +110,11 @@ building the program.
 powershell -ExecutionPolicy Bypass -File serein-mods\tools\publish-aaa.ps1 -Notes "- What changed"
 ```
 
-This picks the next version number, builds aaa.exe with it, zips it (about 40-50 MB) with a
-checksum file, and pushes them to a temporary branch. The repository's "Publish aaa release"
+This picks the next version number, builds aaa.exe with it, zips it (about 63 MB), makes a patch
+from the previous release (a few MB; it keeps every release's aaa.exe in
+`G:\ai\DISCORD\aaa-releases` for this), writes a checksum file, and pushes them to a temporary
+branch. Build the patch maker once with
+`cargo build --release` in `serein-mods\tools\aaa-delta`. The repository's "Publish aaa release"
 workflow then checks the checksum, creates the GitHub release and deletes the branch. Add
 `-Small` for the smaller, much slower build, or `-NoPublish` to only build and zip. Never commit
 aaa.exe itself to main: GitHub refuses pushed files over 100 MB (release files can be 2 GB).

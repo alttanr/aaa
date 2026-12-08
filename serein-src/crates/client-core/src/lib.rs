@@ -561,6 +561,9 @@ pub enum Event {
 		result: Result<model::JoinedTarget, auth::Failure>,
 	},
 	GuildJoined(Guild),
+	/// Serein Mods: Discord reports you are no longer in this server (left here or elsewhere,
+	/// kicked, banned, or the server was deleted); not sent for a server outage.
+	GuildRemoved(Id),
 	GuildCreated {
 		sequence: u64,
 		result: Result<Id, auth::Failure>,
@@ -3403,6 +3406,17 @@ impl State {
 				}
 				Ok(())
 			}
+			Event::GuildRemoved(guild) => {
+				// Serein Mods: the server and its channels go, and an open channel of it lands
+				// on Home, however the removal happened. A leave request still in flight then
+				// finds nothing left to remove.
+				if self.guilds.iter().any(|g| g.id == guild)
+					|| self.channels.iter().any(|c| c.guild == Some(guild))
+				{
+					self.remove_server(guild);
+				}
+				Ok(())
+			}
 			Event::Invite { code, result } => {
 				self.apply_invite(code, result.map(|embed| *embed));
 				Ok(())
@@ -4714,6 +4728,7 @@ impl Event {
 				| Event::Resync
 				| Event::PermissionsChanged
 				| Event::Unavailable(_)
+				| Event::GuildRemoved(_)
 				| Event::ChannelCreated(_)
 				| Event::ChannelRestored(_)
 				| Event::ChannelChanged(_)

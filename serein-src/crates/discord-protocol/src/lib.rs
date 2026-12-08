@@ -681,6 +681,9 @@ pub struct GuildDto {
 	pub members: Vec<VoiceMemberDto>,
 	#[serde(default)]
 	pub stage_instances: Vec<StageInstanceDto>,
+	/// Serein Mods: set on a GUILD_DELETE for an outage; absent when you left or were removed.
+	#[serde(default)]
+	pub unavailable: bool,
 }
 impl GuildDto {
 	pub fn default_notification_level(&self) -> Option<u8> {

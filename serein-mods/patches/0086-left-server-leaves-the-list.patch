@@ -1,0 +1,140 @@
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index 47957ed..6906c50 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -561,6 +561,9 @@ pub enum Event {
+ 		result: Result<model::JoinedTarget, auth::Failure>,
+ 	},
+ 	GuildJoined(Guild),
++	/// Serein Mods: Discord reports you are no longer in this server (left here or elsewhere,
++	/// kicked, banned, or the server was deleted); not sent for a server outage.
++	GuildRemoved(Id),
+ 	GuildCreated {
+ 		sequence: u64,
+ 		result: Result<Id, auth::Failure>,
+@@ -3403,6 +3406,17 @@ impl State {
+ 				}
+ 				Ok(())
+ 			}
++			Event::GuildRemoved(guild) => {
++				// Serein Mods: the server and its channels go, and an open channel of it lands
++				// on Home, however the removal happened. A leave request still in flight then
++				// finds nothing left to remove.
++				if self.guilds.iter().any(|g| g.id == guild)
++					|| self.channels.iter().any(|c| c.guild == Some(guild))
++				{
++					self.remove_server(guild);
++				}
++				Ok(())
++			}
+ 			Event::Invite { code, result } => {
+ 				self.apply_invite(code, result.map(|embed| *embed));
+ 				Ok(())
+@@ -4714,6 +4728,7 @@ impl Event {
+ 				| Event::Resync
+ 				| Event::PermissionsChanged
+ 				| Event::Unavailable(_)
++				| Event::GuildRemoved(_)
+ 				| Event::ChannelCreated(_)
+ 				| Event::ChannelRestored(_)
+ 				| Event::ChannelChanged(_)
+diff --git a/crates/client-core/src/server_actions.rs b/crates/client-core/src/server_actions.rs
+index 2275b6c..2afb51b 100644
+--- a/crates/client-core/src/server_actions.rs
++++ b/crates/client-core/src/server_actions.rs
+@@ -559,7 +559,7 @@ impl State {
+ 		self.status = status;
+ 		Ok(())
+ 	}
+-	fn remove_server(&mut self, guild: Id) {
++	pub(crate) fn remove_server(&mut self, guild: Id) {
+ 		let removed = self
+ 			.channels
+ 			.iter()
+@@ -988,4 +988,34 @@ mod tests {
+ 		});
+ 		assert_eq!(state.created_invite(Id(2)), None);
+ 	}
++	/// Serein Mods: a server Discord says you are no longer in leaves the list and the open
++	/// view, whether you left here, on another device, or were removed, and whether or not a
++	/// leave request is still waiting for its answer.
++	#[test]
++	fn a_server_removed_by_discord_leaves_the_list_and_the_open_channel() {
++		let removed = |state: &mut State| {
++			let generation = state.generation;
++			state.apply(Envelope {
++				generation,
++				event: CoreEvent::GuildRemoved(Id(2)),
++			});
++		};
++		let mut state = state();
++		state.selected = Some(Id(3));
++		removed(&mut state);
++		assert!(state.guild(Id(2)).is_none());
++		assert!(state.channel(Id(3)).is_none());
++		assert_eq!(state.selected, None);
++		let mut state = state_with_leave();
++		removed(&mut state.0);
++		assert!(state.0.guild(Id(2)).is_none());
++		finish(&mut state.0, state.1, Ok(None));
++		assert!(state.0.guild(Id(2)).is_none());
++		assert!(!state.0.server_action_pending());
++	}
++	fn state_with_leave() -> (State, Command) {
++		let mut state = state();
++		let leave = state.leave_server(Id(2)).unwrap();
++		(state, leave)
++	}
+ }
+diff --git a/crates/discord-gateway/src/lib.rs b/crates/discord-gateway/src/lib.rs
+index 3915211..1123690 100644
+--- a/crates/discord-gateway/src/lib.rs
++++ b/crates/discord-gateway/src/lib.rs
+@@ -2650,6 +2650,9 @@ async fn run_session(
+ 										emit(Event::GuildStickers { guild: guild.id, stickers: Vec::new() })?;
+ 										emit(Event::GuildEmojis { guild: guild.id, emojis: Vec::new() })?;
+ 										emit(Event::Permissions(client_core::permissions::Event::UnavailableGuild(guild.id)))?;
++										// Serein Mods: without `unavailable` you left, were kicked or banned, or the
++										// server was deleted: it leaves the list, and a later rejoin is announced again.
++										if !guild.unavailable { known_guilds.remove(&guild.id); emit(Event::GuildRemoved(guild.id))?; }
+ 									}
+ 									"GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
+ 										let (guild,role)=permissions::role(packet.d.get().as_bytes()).map_err(|_|Failure::Protocol)?;
+@@ -3381,7 +3384,9 @@ mod tests {
+                     (29,"GUILD_UPDATE",json!({"id":"2","owner_id":"7"})),
+                     (30,"PASSIVE_UPDATE_V2",json!({"guild_id":"2","updated_members":[{"user":{"id":"1","username":"Synthetic"},"roles":[],"communication_disabled_until":null}]})),
+                     (31,"READY_SUPPLEMENTAL",json!({"guilds":[{"id":"2"}],"merged_members":[[{"user_id":"1","roles":[]}]]})),
+-                    (32,"GUILD_DELETE",json!({"id":"2"})),
++                    // Serein Mods: an outage (`unavailable`), which keeps the server; a delete
++                    // without it means you were removed and drops the server's channels.
++                    (32,"GUILD_DELETE",json!({"id":"2","unavailable":true})),
+                     (33,"GUILD_CREATE",json!({"id":"2","owner_id":"7","roles":[{"id":"2","permissions":"68608"}],"members":[{"user":{"id":"1","username":"Synthetic"},"roles":[]}],"channels":[{"id":"4","type":0,"name":"Synthetic channel","position":0,"parent_id":null,"last_message_id":"9","permission_overwrites":[]}]})),
+                 ] {send(&mut socket,json!({"op":0,"t":name,"s":sequence,"d":data})).await;}
+                 // A stale replay must neither change counts nor regress the heartbeat cursor.
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index 8af4d72..eb401fa 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -681,6 +681,9 @@ pub struct GuildDto {
+ 	pub members: Vec<VoiceMemberDto>,
+ 	#[serde(default)]
+ 	pub stage_instances: Vec<StageInstanceDto>,
++	/// Serein Mods: set on a GUILD_DELETE for an outage; absent when you left or were removed.
++	#[serde(default)]
++	pub unavailable: bool,
+ }
+ impl GuildDto {
+ 	pub fn default_notification_level(&self) -> Option<u8> {
+diff --git a/crates/discord-protocol/src/ready.rs b/crates/discord-protocol/src/ready.rs
+index e124719..ff2097d 100644
+--- a/crates/discord-protocol/src/ready.rs
++++ b/crates/discord-protocol/src/ready.rs
+@@ -415,6 +415,8 @@ impl<'de> Deserialize<'de> for Guilds {
+ 						));
+ 					}
+ 					out.items.push(crate::GuildDto {
++						// Serein Mods: READY lists the servers you are in.
++						unavailable: false,
+ 						default_message_notifications: guild.default_message_notifications,
+ 						id: guild.id,
+ 						emojis: optional(guild.emojis, &mut unavailable),

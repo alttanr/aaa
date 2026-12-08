@@ -219,6 +219,74 @@ fn installation() -> Result<PathBuf, String> {
 	}
 }
 
+/// Serein Mods (aaa): rebuilds the new aaa.exe from the running one and the downloaded patch
+/// (`package.zip` in the stage, already checked against SHA256SUMS.txt) and stages it as
+/// `package/<running file name>`, where the install helper takes it from. Nothing is staged
+/// unless the rebuilt file has the release's exact checksum.
+pub(super) fn apply_patch(
+	directory: &Path,
+	expected: &[u8; 32],
+	cancel: &AtomicBool,
+) -> Result<(), String> {
+	let download = directory.join("package.zip");
+	let patch = fs::read(&download).map_err(|_| "Cannot read the downloaded patch.".to_owned())?;
+	let running = std::env::current_exe()
+		.and_then(fs::read)
+		.map_err(|_| "Cannot read the running aaa.exe.".to_owned())?;
+	let rebuilt = rebuild(&running, &patch, expected)?;
+	if cancel.load(Ordering::Relaxed) {
+		return Err("Update cancelled.".into());
+	}
+	fs::remove_file(&download).map_err(|_| "Cannot clean the applied patch.".to_owned())?;
+	let destination = directory.join("package");
+	fs::create_dir(&destination).map_err(|_| "Cannot create update staging storage.".to_owned())?;
+	let mut file = fs::File::create(destination.join(aaa_exe_name()?))
+		.map_err(|_| "Cannot save the patched aaa.exe.".to_owned())?;
+	file.write_all(&rebuilt)
+		.and_then(|()| file.sync_all())
+		.map_err(|_| "Cannot save the patched aaa.exe.".to_owned())
+}
+
+/// Serein Mods (aaa): `patch` applied to `base`, accepted only with the expected checksum.
+fn rebuild(base: &[u8], patch: &[u8], expected: &[u8; 32]) -> Result<Vec<u8>, String> {
+	use sha2::{Digest, Sha256};
+	let mut decoder = zstd::stream::Decoder::with_ref_prefix(patch, base)
+		.map_err(|_| "The patch cannot be read.".to_owned())?;
+	// The same window the patch was made with (serein-mods/tools/aaa-delta).
+	decoder
+		.window_log_max(28)
+		.map_err(|_| "The patch cannot be read.".to_owned())?;
+	let mut rebuilt = Vec::new();
+	(&mut decoder)
+		.take(MAX_UNPACKED + 1)
+		.read_to_end(&mut rebuilt)
+		.map_err(|_| "The patch does not fit this aaa.exe.".to_owned())?;
+	if rebuilt.len() as u64 > MAX_UNPACKED || Sha256::digest(&rebuilt).as_slice() != expected {
+		return Err("The patched aaa.exe does not match the release.".into());
+	}
+	Ok(rebuilt)
+}
+
+/// Serein Mods (aaa): removes what a failed patch attempt left, before the full download.
+pub(super) fn discard_patch(directory: &Path) -> Result<(), String> {
+	for (path, folder) in [
+		(directory.join("package.zip"), false),
+		(directory.join("package"), true),
+	] {
+		let removed = if folder {
+			fs::remove_dir_all(&path)
+		} else {
+			fs::remove_file(&path)
+		};
+		match removed {
+			Ok(()) => {}
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+			Err(_) => return Err("Could not discard the partial update.".into()),
+		}
+	}
+	Ok(())
+}
+
 /// Serein Mods: the running aaa.exe's file name, which the update keeps (it may be renamed).
 fn aaa_exe_name() -> Result<String, String> {
 	std::env::current_exe()
@@ -1187,6 +1255,39 @@ pub(super) fn debug_check() -> Result<(), String> {
 	}
 	if safe_path("Serein.app/Contents/MacOS/serein").is_err() {
 		return Err("Valid archive path rejected.".into());
+	}
+	// Serein Mods (aaa): a patch made like serein-mods/tools/aaa-delta's is small, rebuilds its
+	// target exactly from the right base, and is refused for any other base.
+	{
+		use sha2::{Digest, Sha256};
+		let failed = |_| "Patch encoding failed.".to_owned();
+		let base: Vec<u8> = (0..300_000_u32)
+			.flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+			.collect();
+		let mut target = base.clone();
+		target[1000..1100].fill(7);
+		target.extend_from_slice(b"new code");
+		let mut encoder =
+			zstd::stream::Encoder::with_ref_prefix(Vec::new(), 19, &base).map_err(failed)?;
+		encoder.long_distance_matching(true).map_err(failed)?;
+		encoder.window_log(28).map_err(failed)?;
+		encoder.include_checksum(true).map_err(failed)?;
+		encoder
+			.set_pledged_src_size(Some(target.len() as u64))
+			.map_err(failed)?;
+		encoder.write_all(&target).map_err(failed)?;
+		let patch = encoder.finish().map_err(failed)?;
+		let expected: [u8; 32] = Sha256::digest(&target).into();
+		if rebuild(&base, &patch, &expected)? != target || patch.len() > target.len() / 10 {
+			return Err("A patch did not rebuild its target compactly.".into());
+		}
+		let mut wrong = base.clone();
+		wrong[5000] ^= 1;
+		if rebuild(&wrong, &patch, &expected).is_ok()
+			|| rebuild(&base, &patch, &[0; 32]).is_ok()
+		{
+			return Err("A patch was accepted for the wrong base or checksum.".into());
+		}
 	}
 	let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
 	writer

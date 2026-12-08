@@ -415,6 +415,8 @@ impl<'de> Deserialize<'de> for Guilds {
 						));
 					}
 					out.items.push(crate::GuildDto {
+						// Serein Mods: READY lists the servers you are in.
+						unavailable: false,
 						default_message_notifications: guild.default_message_notifications,
 						id: guild.id,
 						emojis: optional(guild.emojis, &mut unavailable),
