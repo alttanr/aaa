@@ -225,24 +225,30 @@ fn installation() -> Result<PathBuf, String> {
 /// unless the rebuilt file has the release's exact checksum.
 pub(super) fn apply_patch(
 	directory: &Path,
+	base: &[u8],
 	expected: &[u8; 32],
-	cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
 	let download = directory.join("package.zip");
 	let patch = fs::read(&download).map_err(|_| "Cannot read the downloaded patch.".to_owned())?;
-	let running = std::env::current_exe()
-		.and_then(fs::read)
-		.map_err(|_| "Cannot read the running aaa.exe.".to_owned())?;
-	let rebuilt = rebuild(&running, &patch, expected)?;
-	if cancel.load(Ordering::Relaxed) {
-		return Err("Update cancelled.".into());
-	}
+	let rebuilt = rebuild(base, &patch, expected)?;
 	fs::remove_file(&download).map_err(|_| "Cannot clean the applied patch.".to_owned())?;
+	Ok(rebuilt)
+}
+
+/// Serein Mods (aaa): the running aaa.exe's bytes, the base of the first patch.
+pub(super) fn read_running() -> Result<Vec<u8>, String> {
+	std::env::current_exe()
+		.and_then(fs::read)
+		.map_err(|_| "Cannot read the running aaa.exe.".to_owned())
+}
+
+/// Serein Mods (aaa): stages a rebuilt aaa.exe as `package/<running file name>`.
+pub(super) fn stage_rebuilt(directory: &Path, rebuilt: &[u8]) -> Result<(), String> {
 	let destination = directory.join("package");
 	fs::create_dir(&destination).map_err(|_| "Cannot create update staging storage.".to_owned())?;
 	let mut file = fs::File::create(destination.join(aaa_exe_name()?))
 		.map_err(|_| "Cannot save the patched aaa.exe.".to_owned())?;
-	file.write_all(&rebuilt)
+	file.write_all(rebuilt)
 		.and_then(|()| file.sync_all())
 		.map_err(|_| "Cannot save the patched aaa.exe.".to_owned())
 }

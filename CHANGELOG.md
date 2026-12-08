@@ -7,6 +7,24 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-08
 
+### Release 2: aaa 1.20261208.2
+- Published with the first patch: 7.1 MB from release 1, instead of the 62.8 MB zip.
+- Checked from the public download: release 1's aaa.exe plus the patch rebuilds release 2
+  byte for byte, matching its checksum.
+
+### Patching across several versions (Patch 0087)
+- **Skipped versions:** if aaa.exe is several versions behind, it now downloads each patch in
+  turn (v1→v2→v3…) and applies them in order. Every patch, and every in-between aaa.exe,
+  must match its own release's checksum.
+- **When it falls back to the zip:** if any link in the chain is missing, if the patches
+  together would be as big as the zip, or if it's more than 24 versions behind.
+- **Which versions qualify:** this works for any version from release 1 on. Older copies take
+  the zip once.
+- **Progress bar:** it counts across all the patches.
+- **Tests now run:** the update-choice checks (newest release, own repository only, patch
+  chains) had sat in a part that only ran in Serein's demo mode, so they never ran in tests.
+  They now have a real test.
+
 ### Fixed: a server you leave sometimes stayed on screen (Patch 0086)
 - **What was wrong:** when Discord said you were no longer in a server, Serein only marked its
   channels unavailable. The server itself was removed only when the app's own leave request

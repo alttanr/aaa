@@ -1,0 +1,468 @@
+diff --git a/apps/desktop/src/updater.rs b/apps/desktop/src/updater.rs
+index dd89aac..3b8b4ac 100644
+--- a/apps/desktop/src/updater.rs
++++ b/apps/desktop/src/updater.rs
+@@ -75,8 +75,9 @@ struct Package {
+ 	archive: Option<Asset>,
+ 	checksums: Option<Asset>,
+ 	zsync: Option<Asset>,
+-	/// Serein Mods (aaa): a patch from the running version to this one, when the release has it.
+-	patch: Option<Asset>,
++	/// Serein Mods (aaa): patches from the running version up to this one, applied in order;
++	/// empty when the full package is used.
++	chain: Vec<Step>,
+ }
+ struct Staged {
+ 	directory: PathBuf,
+@@ -404,18 +405,23 @@ impl Updater {
+ 			{
+ 				let package = self.package.as_ref().expect("checked package").clone();
+ 				// Serein Mods (aaa): a patch download is measured against its own size.
+-				let total = package.patch.as_ref().map_or_else(
+-					|| {
+-						package
+-							.archive
+-							.as_ref()
+-							.expect("a supported platform's checked package has a downloadable archive")
+-							.size
+-					},
+-					|patch| patch.size,
+-				);
++				let total = if package.chain.is_empty() {
++					package
++						.archive
++						.as_ref()
++						.expect("a supported platform's checked package has a downloadable archive")
++						.size
++				} else {
++					package.chain.iter().map(|step| step.patch.size).sum()
++				};
+ 				self.auto_download = false;
+-				self.status = if package.patch.is_some() {
++				self.status = if package.chain.len() > 1 {
++					format!(
++						"Downloading {} small patches up to {APP} {}…",
++						package.chain.len(),
++						package.version
++					)
++				} else if !package.chain.is_empty() {
+ 					format!("Downloading the {APP} {} patch…", package.version)
+ 				} else {
+ 					format!("Downloading {APP} {}…", package.version)
+@@ -788,13 +794,18 @@ fn select_release(
+ 	if releases.len() > 100 {
+ 		return Err("The release list exceeds its limit.".into());
+ 	}
+-	let candidate = releases
++	// Serein Mods: every release on the channel is kept, for aaa's patch chain.
++	let published: Vec<(semver::Version, Release)> = releases
+ 		.into_iter()
+ 		.filter_map(|release| {
+ 			let version = release_version(&release.tag_name)?;
+ 			on_channel(&release, &version, nightly).then_some((version, release))
+ 		})
+-		.max_by(|a, b| a.0.cmp(&b.0));
++		.collect();
++	let candidate = published
++		.iter()
++		.max_by(|a, b| a.0.cmp(&b.0))
++		.cloned();
+ 	let Some((version, release)) = candidate else {
+ 		return Err("No published release is available on this channel yet.".into());
+ 	};
+@@ -813,31 +824,10 @@ fn select_release(
+ 			archive: None,
+ 			checksums: None,
+ 			zsync: None,
+-			patch: None,
++			chain: Vec::new(),
+ 		}));
+ 	};
+-	let find = |name: &str| -> Result<Asset, String> {
+-		let mut found = release.assets.iter().filter(|asset| asset.name == name);
+-		let asset = found
+-			.next()
+-			.ok_or_else(|| format!("This release has no {name} package. Try a later release."))?;
+-		if found.next().is_some()
+-			|| asset.size == 0
+-			|| asset.size > MAX_DOWNLOAD
+-			|| asset.browser_download_url.len() > 4096
+-		{
+-			return Err("The release asset metadata is invalid.".into());
+-		}
+-		let expected = format!(
+-			"https://github.com/{}/releases/download/{}/{name}",
+-			if AAA { AAA_REPO } else { "ViceVerse-cz/Serein" },
+-			release.tag_name
+-		);
+-		if asset.browser_download_url != expected {
+-			return Err(format!("The asset is not from the {APP} release repository."));
+-		}
+-		Ok(asset.clone())
+-	};
++	let find = |name: &str| release_asset(&release, name);
+ 	let archive = find(&wanted)?;
+ 	let checksums = find("SHA256SUMS.txt")?;
+ 	let zsync = wanted
+@@ -848,20 +838,92 @@ fn select_release(
+ 	if checksums.size > 64 * 1024 {
+ 		return Err("The checksum list exceeds its size limit.".into());
+ 	}
+-	// Serein Mods: a patch made from exactly the running release, if published; anything odd
+-	// about it just means the full package is used.
+-	let patch = AAA
+-		.then(|| find(&format!("aaa-{}-from-v{current}.patch", release.tag_name)).ok())
+-		.flatten()
+-		.filter(|patch| patch.size < archive.size);
++	let chain = if AAA {
++		patch_chain(&published, current, archive.size)
++	} else {
++		Vec::new()
++	};
+ 	Ok(Some(Package {
+ 		version: version.to_string(),
+ 		archive: Some(archive),
+ 		checksums: Some(checksums),
+ 		zsync,
+-		patch,
++		chain,
+ 	}))
+ }
++
++/// One release's asset `name`, checked to be a sane download from this app's own repository.
++fn release_asset(release: &Release, name: &str) -> Result<Asset, String> {
++	let mut found = release.assets.iter().filter(|asset| asset.name == name);
++	let asset = found
++		.next()
++		.ok_or_else(|| format!("This release has no {name} package. Try a later release."))?;
++	if found.next().is_some()
++		|| asset.size == 0
++		|| asset.size > MAX_DOWNLOAD
++		|| asset.browser_download_url.len() > 4096
++	{
++		return Err("The release asset metadata is invalid.".into());
++	}
++	let expected = format!(
++		"https://github.com/{}/releases/download/{}/{name}",
++		if AAA { AAA_REPO } else { "ViceVerse-cz/Serein" },
++		release.tag_name
++	);
++	if asset.browser_download_url != expected {
++		return Err(format!("The asset is not from the {APP} release repository."));
++	}
++	Ok(asset.clone())
++}
++
++/// Serein Mods (aaa): one step of a patch chain: the patch into a release, that release's
++/// checksum list, and the name its rebuilt aaa.exe is listed under there.
++#[derive(Clone)]
++struct Step {
++	patch: Asset,
++	sums: Asset,
++	exe: String,
++}
++/// Most patches applied in one update; a copy further behind takes the full package.
++const MAX_CHAIN: usize = 24;
++
++/// Serein Mods (aaa): every patch from the running version up to the newest release, in order,
++/// each made from the release before it. Empty (so the full package is used) if any link is
++/// missing, there are too many, or together they are no smaller than the full package.
++fn patch_chain(
++	published: &[(semver::Version, Release)],
++	current: &semver::Version,
++	full: u64,
++) -> Vec<Step> {
++	let mut newer: Vec<_> = published.iter().filter(|(v, _)| v > current).collect();
++	newer.sort_by(|a, b| a.0.cmp(&b.0));
++	if newer.len() > MAX_CHAIN {
++		return Vec::new();
++	}
++	let mut from = current.clone();
++	let mut chain = Vec::new();
++	let mut total = 0_u64;
++	for (version, release) in newer {
++		let name = format!("aaa-{}-from-v{from}.patch", release.tag_name);
++		let (Ok(patch), Ok(sums)) = (
++			release_asset(release, &name),
++			release_asset(release, "SHA256SUMS.txt"),
++		) else {
++			return Vec::new();
++		};
++		if sums.size > 64 * 1024 {
++			return Vec::new();
++		}
++		total = total.saturating_add(patch.size);
++		chain.push(Step {
++			patch,
++			sums,
++			exe: format!("aaa-{}-Windows-X64.exe", release.tag_name),
++		});
++		from = version.clone();
++	}
++	if total >= full { Vec::new() } else { chain }
++}
+ async fn check_release(
+ 	nightly: bool,
+ 	cancel: Arc<AtomicBool>,
+@@ -972,13 +1034,11 @@ async fn download_package(
+ 		.await
+ 		.map_err(|_| "Could not prepare update storage.".to_owned())??;
+ 	let directory = stage.directory.clone();
+-	let patch = package.patch.clone();
++	let chain = package.chain.clone();
+ 	let result = async {
+-		// Serein Mods (aaa): the small patch first; if anything about it fails, the full zip.
+-		if let Some(patch) = &patch {
+-			match apply_patch(&client, patch, &archive, &checksum_body, &directory, &cancel, &progress)
+-				.await
+-			{
++		// Serein Mods (aaa): the small patches first; if anything about them fails, the full zip.
++		if !chain.is_empty() {
++			match apply_chain(&client, &chain, &directory, &cancel, &progress).await {
+ 				Ok(()) => return Ok(()),
+ 				Err(_) if cancel.load(Ordering::Relaxed) => return Err("Update cancelled.".into()),
+ 				Err(_) => {
+@@ -1036,32 +1096,42 @@ async fn download_package(
+ 	}
+ }
+ 
+-/// Serein Mods (aaa): downloads the patch from the running version, checks it against
+-/// SHA256SUMS.txt, and rebuilds the new aaa.exe from the running one into the stage. The rebuilt
+-/// file must match the release's own aaa.exe checksum, or nothing is staged.
+-async fn apply_patch(
++/// Serein Mods (aaa): applies each patch of the chain in turn, starting from the running aaa.exe.
++/// Every patch and every rebuilt aaa.exe must match its own release's SHA256SUMS.txt; the final
++/// one is staged for the install helper. Any mismatch stages nothing.
++async fn apply_chain(
+ 	client: &wreq::Client,
+-	patch: &Asset,
+-	archive: &Asset,
+-	sums: &[u8],
++	chain: &[Step],
+ 	directory: &std::path::Path,
+ 	cancel: &Arc<AtomicBool>,
+ 	progress: &AtomicU64,
+ ) -> Result<(), String> {
+-	let expected_patch = checksum(sums, &patch.name)?;
+-	let exe = archive
+-		.name
+-		.strip_suffix(".zip")
+-		.map(|stem| format!("{stem}.exe"))
+-		.ok_or("The release package name is unexpected.")?;
+-	let expected_exe = checksum(sums, &exe)?;
++	let mut current = tokio::task::spawn_blocking(install::read_running)
++		.await
++		.map_err(|_| "Could not read the running aaa.exe.".to_owned())??;
+ 	progress.store(0, Ordering::Relaxed);
+-	download_full(client, patch, directory, &expected_patch, cancel, progress).await?;
+-	let directory = directory.to_owned();
+-	let cancel = Arc::clone(cancel);
+-	tokio::task::spawn_blocking(move || install::apply_patch(&directory, &expected_exe, &cancel))
++	let mut offset = 0;
++	for step in chain {
++		if cancel.load(Ordering::Relaxed) {
++			return Err("Update cancelled.".into());
++		}
++		let sums = bounded_body(client, &step.sums.browser_download_url, 64 * 1024, cancel).await?;
++		let expected_patch = checksum(&sums, &step.patch.name)?;
++		let expected_exe = checksum(&sums, &step.exe)?;
++		download_at(client, &step.patch, directory, &expected_patch, cancel, progress, offset)
++			.await?;
++		offset += step.patch.size;
++		let path = directory.to_owned();
++		current = tokio::task::spawn_blocking(move || {
++			install::apply_patch(&path, &current, &expected_exe)
++		})
+ 		.await
+-		.map_err(|_| "Could not apply the patch.".to_owned())?
++		.map_err(|_| "Could not apply a patch.".to_owned())??;
++	}
++	let path = directory.to_owned();
++	tokio::task::spawn_blocking(move || install::stage_rebuilt(&path, &current))
++		.await
++		.map_err(|_| "Could not stage the update.".to_owned())?
+ }
+ 
+ async fn download_full(
+@@ -1071,6 +1141,19 @@ async fn download_full(
+ 	expected: &[u8; 32],
+ 	cancel: &AtomicBool,
+ 	progress: &AtomicU64,
++) -> Result<(), String> {
++	download_at(client, archive, directory, expected, cancel, progress, 0).await
++}
++
++/// Downloads `archive` to the stage's `package.zip`; `progress` counts from `offset`.
++async fn download_at(
++	client: &wreq::Client,
++	archive: &Asset,
++	directory: &std::path::Path,
++	expected: &[u8; 32],
++	cancel: &AtomicBool,
++	progress: &AtomicU64,
++	offset: u64,
+ ) -> Result<(), String> {
+ 	use tokio::io::AsyncWriteExt;
+ 	let response = response(client, &archive.browser_download_url).await?;
+@@ -1107,7 +1190,7 @@ async fn download_full(
+ 			.await
+ 			.map_err(|_| "Could not write the update. Check available disk space.".to_owned())?;
+ 		hasher.update(&chunk);
+-		progress.store(received, Ordering::Relaxed);
++		progress.store(offset + received, Ordering::Relaxed);
+ 	}
+ 	if received != archive.size || hasher.finalize().as_slice() != expected.as_slice() {
+ 		return Err("The update checksum or length did not match. Nothing was installed.".into());
+@@ -1157,7 +1240,14 @@ pub fn debug_check() -> Result<(), String> {
+ 		)] {
+ 		return Err(format!("Release notes parsed as {notes:?}."));
+ 	}
+-	// Serein Mods: aaa takes the newest published release of its own repository only.
++	aaa_check()?;
++	install::debug_check()
++}
++
++/// Serein Mods: aaa takes the newest published release of its own repository only, and
++/// patches up to it only along an unbroken chain from the running version.
++#[cfg(any(test, feature = "demo"))]
++fn aaa_check() -> Result<(), String> {
+ 	if AAA && cfg!(windows) && cfg!(target_arch = "x86_64") {
+ 		let asset = |name: String, repo: &str, tag: &str| Asset {
+ 			browser_download_url: format!("https://github.com/{repo}/releases/download/{tag}/{name}"),
+@@ -1193,25 +1283,59 @@ pub fn debug_check() -> Result<(), String> {
+ 		{
+ 			return Err("aaa: the wrong release or package was picked.".into());
+ 		}
+-		// Only the patch made from the running version is used.
+-		let mut patched = release("v1.20261208.2", false, AAA_REPO);
+-		for from in ["v1.20261208.1", "v1.20261207.4"] {
+-			let mut patch = asset(
+-				format!("aaa-v1.20261208.2-from-{from}.patch"),
+-				AAA_REPO,
+-				"v1.20261208.2",
+-			);
+-			patch.size = 5;
+-			patched.assets.push(patch);
++		// Patch chains: each release carries a patch from the one before it.
++		let patched = |tag: &str, from: &[&str], size: u64| {
++			let mut release = release(tag, false, AAA_REPO);
++			for from in from {
++				let mut patch = asset(format!("aaa-{tag}-from-{from}.patch"), AAA_REPO, tag);
++				patch.size = size;
++				release.assets.push(patch);
++			}
++			release
++		};
++		let chain = |releases: Vec<Release>, current: &semver::Version| {
++			select_release(releases, false, current).map(|package| {
++				package.map_or_else(Vec::new, |package| {
++					package
++						.chain
++						.into_iter()
++						.map(|step| step.patch.name)
++						.collect::<Vec<_>>()
++				})
++			})
++		};
++		// Two releases behind: both patches, oldest first; a patch from another version is
++		// ignored.
++		let two = || {
++			vec![
++				patched("v1.20261208.3", &["v1.20261208.2"], 3),
++				patched("v1.20261208.2", &["v1.20261208.1", "v1.20261207.4"], 3),
++			]
++		};
++		if chain(two(), &current)?
++			!= [
++				"aaa-v1.20261208.2-from-v1.20261208.1.patch",
++				"aaa-v1.20261208.3-from-v1.20261208.2.patch",
++			] {
++			return Err("aaa: the patch chain is wrong.".into());
+ 		}
+-		let picked = select_release(vec![patched], false, &current)?
+-			.ok_or("aaa: the patched release was not offered.")?;
+-		if picked
+-			.patch
+-			.as_ref()
+-			.is_none_or(|patch| patch.name != "aaa-v1.20261208.2-from-v1.20261208.1.patch")
++		// One behind: only the last patch.
++		if chain(two(), &semver::Version::new(1, 20261208, 2))?
++			!= ["aaa-v1.20261208.3-from-v1.20261208.2.patch"]
+ 		{
+-			return Err("aaa: the wrong patch was picked.".into());
++			return Err("aaa: the one-step chain is wrong.".into());
++		}
++		// A missing link, or patches as large as the full package: the full package.
++		let broken = vec![
++			patched("v1.20261208.3", &[], 3),
++			patched("v1.20261208.2", &["v1.20261208.1"], 3),
++		];
++		let heavy = vec![
++			patched("v1.20261208.3", &["v1.20261208.2"], 6),
++			patched("v1.20261208.2", &["v1.20261208.1"], 6),
++		];
++		if !chain(broken, &current)?.is_empty() || !chain(heavy, &current)?.is_empty() {
++			return Err("aaa: an unusable chain was used.".into());
+ 		}
+ 		if select_release(vec![release("v1.20261208.1", false, AAA_REPO)], false, &current)?
+ 			.is_some()
+@@ -1224,5 +1348,13 @@ pub fn debug_check() -> Result<(), String> {
+ 			return Err("aaa: a package from another repository was accepted.".into());
+ 		}
+ 	}
+-	install::debug_check()
++	Ok(())
++}
++
++#[cfg(test)]
++mod aaa_tests {
++	#[test]
++	fn aaa_release_choice_and_patch_chains() {
++		super::aaa_check().unwrap();
++	}
+ }
+diff --git a/apps/desktop/src/updater_install.rs b/apps/desktop/src/updater_install.rs
+index f759e36..ee4ef42 100644
+--- a/apps/desktop/src/updater_install.rs
++++ b/apps/desktop/src/updater_install.rs
+@@ -225,24 +225,30 @@ fn installation() -> Result<PathBuf, String> {
+ /// unless the rebuilt file has the release's exact checksum.
+ pub(super) fn apply_patch(
+ 	directory: &Path,
++	base: &[u8],
+ 	expected: &[u8; 32],
+-	cancel: &AtomicBool,
+-) -> Result<(), String> {
++) -> Result<Vec<u8>, String> {
+ 	let download = directory.join("package.zip");
+ 	let patch = fs::read(&download).map_err(|_| "Cannot read the downloaded patch.".to_owned())?;
+-	let running = std::env::current_exe()
+-		.and_then(fs::read)
+-		.map_err(|_| "Cannot read the running aaa.exe.".to_owned())?;
+-	let rebuilt = rebuild(&running, &patch, expected)?;
+-	if cancel.load(Ordering::Relaxed) {
+-		return Err("Update cancelled.".into());
+-	}
++	let rebuilt = rebuild(base, &patch, expected)?;
+ 	fs::remove_file(&download).map_err(|_| "Cannot clean the applied patch.".to_owned())?;
++	Ok(rebuilt)
++}
++
++/// Serein Mods (aaa): the running aaa.exe's bytes, the base of the first patch.
++pub(super) fn read_running() -> Result<Vec<u8>, String> {
++	std::env::current_exe()
++		.and_then(fs::read)
++		.map_err(|_| "Cannot read the running aaa.exe.".to_owned())
++}
++
++/// Serein Mods (aaa): stages a rebuilt aaa.exe as `package/<running file name>`.
++pub(super) fn stage_rebuilt(directory: &Path, rebuilt: &[u8]) -> Result<(), String> {
+ 	let destination = directory.join("package");
+ 	fs::create_dir(&destination).map_err(|_| "Cannot create update staging storage.".to_owned())?;
+ 	let mut file = fs::File::create(destination.join(aaa_exe_name()?))
+ 		.map_err(|_| "Cannot save the patched aaa.exe.".to_owned())?;
+-	file.write_all(&rebuilt)
++	file.write_all(rebuilt)
+ 		.and_then(|()| file.sync_all())
+ 		.map_err(|_| "Cannot save the patched aaa.exe.".to_owned())
+ }
