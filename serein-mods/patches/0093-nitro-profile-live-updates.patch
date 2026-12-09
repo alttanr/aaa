@@ -1,0 +1,30 @@
+diff --git a/crates/client-core/src/user_actions.rs b/crates/client-core/src/user_actions.rs
+index 6e65473..4f7c6d4 100644
+--- a/crates/client-core/src/user_actions.rs
++++ b/crates/client-core/src/user_actions.rs
+@@ -1527,17 +1527,21 @@ impl State {
+ 				}
+ 			}
+ 			Event::FriendProfile(profile) => {
+-				if let Some((_, _, ignored)) = self.user_actions.restricted.get(&profile.0.id) {
++				let user = profile.0.id;
++				self.profile_cache.forget(user);
++				self.refresh_open_profile(user);
++				if self.user.as_ref().is_some_and(|own| own.id == user) && !self.own_profile.saving {
++					self.own_profile.reload_required = true;
++				}
++				if let Some((_, _, ignored)) = self.user_actions.restricted.get(&user) {
+ 					let ignored = *ignored;
+-					let user = profile.0.id;
+ 					self.apply_user_action(Event::Restriction {
+ 						user,
+ 						ignored: Some(ignored),
+ 						profile: Some(profile.clone()),
+ 					})?;
+ 				}
+-				if self.user_actions.friends.contains_key(&profile.0.id) {
+-					let user = profile.0.id;
++				if self.user_actions.friends.contains_key(&user) {
+ 					self.apply_user_action(Event::Friend {
+ 						user,
+ 						friend: true,

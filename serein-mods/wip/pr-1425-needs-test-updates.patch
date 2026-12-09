@@ -1,0 +1,1350 @@
+diff --git a/crates/client-core/src/channel_list.rs b/crates/client-core/src/channel_list.rs
+index 38524b4dc..46dab755b 100644
+--- a/crates/client-core/src/channel_list.rs
++++ b/crates/client-core/src/channel_list.rs
+@@ -153,12 +153,33 @@ impl State {
+ 		if self.channel_list_opt_in(guild) != Some(true) {
+ 			return true;
+ 		}
+-		if matches!(channel.kind, 10..=12) {
+-			return channel
+-				.parent_id
+-				.and_then(|id| self.channel(id))
+-				.is_none_or(|parent| parent.id == channel.id || self.channel_listed(parent));
++		// Threads follow their parent. Walk ancestors iteratively (each id at
++		// most once) so a malformed parent cycle terminates hidden instead of
++		// recursing forever; the first non-thread ancestor decides below.
++		let mut current = channel;
++		if matches!(current.kind, 10..=12) {
++			let mut seen = vec![current.id];
++			loop {
++				let Some(parent_id) = current.parent_id else {
++					return true;
++				};
++				if parent_id == current.id {
++					return true;
++				}
++				if seen.contains(&parent_id) {
++					return false;
++				}
++				seen.push(parent_id);
++				let Some(parent) = self.channel(parent_id) else {
++					return true;
++				};
++				current = parent;
++				if !matches!(current.kind, 10..=12) {
++					break;
++				}
++			}
+ 		}
++		let channel = current;
+ 		let focused = self.selected.and_then(|id| self.channel(id)).map(|c| {
+ 			if matches!(c.kind, 10..=12) {
+ 				c.parent_id.unwrap_or(c.id)
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index 710c130d5..74767cf02 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -1012,6 +1012,31 @@ impl MemberChunks {
+ 		}
+ 	}
+ 
++	pub(crate) fn roles_of(&self, user: Id) -> Option<&[Id]> {
++		self.chunks
++			.values()
++			.flatten()
++			.flatten()
++			.filter_map(|slot| match slot {
++				MemberSlot::Person(member) => Some(member),
++				_ => None,
++			})
++			.find(|member| member.user.id == user)
++			.map(|member| member.roles.as_slice())
++	}
++
++	pub(crate) fn set_member_roles(&mut self, user: Id, expected: Option<&[Id]>, roles: &[Id]) {
++		for slot in self.chunks.values_mut().flatten().flatten() {
++			if let MemberSlot::Person(member) = slot
++				&& member.user.id == user
++				&& (member.roles.as_slice() == roles
++					|| expected.is_some_and(|expected| member.roles.as_slice() == expected))
++			{
++				member.roles = roles.to_vec();
++			}
++		}
++	}
++
+ 	fn slot(&self, index: usize) -> Option<&MemberSlot> {
+ 		let start = (index / MEMBER_CHUNK) * MEMBER_CHUNK;
+ 		self.chunks.get(&start)?.get(index - start)?.as_ref()
+@@ -3788,13 +3813,19 @@ impl State {
+ 					}
+ 				} else {
+ 					let kept_ranges = self.members.as_ref().map(|m| m.ranges.clone());
+-					for slot in list.slots.iter().flatten() {
+-						if let MemberSlot::Person(member) = slot {
+-							self.timeline.apply_author_membership(
+-								member.user.id,
+-								&member.roles,
+-								member.nick.as_deref(),
+-							);
++					// Stale snapshots (rejected updates) must not clear newer
++					// author details with their older membership values.
++					// Loading snapshots still carry accepted updates, so they
++					// count as authoritative here.
++					if matches!(list.freshness, Freshness::Fresh | Freshness::Loading) {
++						for slot in list.slots.iter().flatten() {
++							if let MemberSlot::Person(member) = slot {
++								self.timeline.apply_author_membership(
++									member.user.id,
++									&member.roles,
++									member.nick.as_deref(),
++								);
++							}
+ 						}
+ 					}
+ 					let mut list = list;
+diff --git a/crates/client-core/src/permissions.rs b/crates/client-core/src/permissions.rs
+index d75477c42..bed27928d 100644
+--- a/crates/client-core/src/permissions.rs
++++ b/crates/client-core/src/permissions.rs
+@@ -137,7 +137,7 @@ impl Permissions {
+ 		// warm instead of clearing them all on every miss.
+ 		if !cache.contains_key(&key) {
+ 			while cache.len() >= self.decision_limit.max(MIN_DECISIONS) {
+-				cache.pop_last();
++				cache.pop_first();
+ 			}
+ 		}
+ 		cache.insert(
+@@ -151,13 +151,18 @@ impl Permissions {
+ 		bits
+ 	}
+ 	pub fn bytes(&self) -> usize {
++		self.metadata_bytes() + self.cache.borrow().len() * DECISION_BYTES
++	}
++	/// Metadata size without cached decisions; admission must not depend on
++	/// how warm the decision cache currently is.
++	fn metadata_bytes(&self) -> usize {
+ 		self.guilds.values().map(p::Guild::bytes).sum::<usize>()
+ 			+ self.channels.values().map(p::Channel::bytes).sum::<usize>()
+ 			+ (self.guilds.len() + self.channels.len()) * 64
+ 	}
+ 	fn valid(&self) -> bool {
+ 		self.guilds.len() + self.channels.len() <= crate::MAX_NAV
+-			&& self.bytes() + MIN_DECISIONS * DECISION_BYTES <= MAX_BYTES
++			&& self.metadata_bytes() + MIN_DECISIONS * DECISION_BYTES <= MAX_BYTES
+ 			&& self
+ 				.guilds
+ 				.values()
+@@ -395,7 +400,7 @@ impl Permissions {
+ 		if !next.valid() {
+ 			return Err("Permission metadata exceeds safe capacity");
+ 		}
+-		next.decision_limit = (MAX_BYTES.saturating_sub(next.bytes()) / DECISION_BYTES)
++		next.decision_limit = (MAX_BYTES.saturating_sub(next.metadata_bytes()) / DECISION_BYTES)
+ 			.clamp(MIN_DECISIONS, MAX_DECISIONS);
+ 		Ok(())
+ 	}
+@@ -474,13 +479,113 @@ impl State {
+ 		self.user.as_ref().filter(|own| own.id == user)?;
+ 		Some(&self.permissions.guilds.get(&guild)?.member.as_ref()?.roles)
+ 	}
++	/// Assignments from the open profile view for this guild, if it shows this member.
++	pub(crate) fn profile_member_roles(&self, guild: Id, user: Id) -> Option<&[Id]> {
++		self.profile
++			.as_ref()
++			.filter(|view| view.user == user && view.guild == Some(guild))
++			.and_then(|view| view.data.as_ref())
++			.and_then(|data| data.guild.as_ref())
++			.filter(|member| member.guild == guild)
++			.map(|member| member.roles.as_slice())
++	}
++	/// Assignments from live sources only (own permissions, member lists, member
++	/// search), excluding the fetched profile and the settings page. Moderation
++	/// checks layer the settings page next, then the profile.
++	pub(crate) fn member_roles_live(&self, guild: Id, user: Id) -> Option<&[Id]> {
++		if let Some(roles) = self.own_roles_in_guild(guild, user) {
++			return Some(roles);
++		}
++		if let Some(channel) = self.selected
++			&& let Some(roles) = self.live_member_roles(guild, channel, user)
++		{
++			return Some(roles);
++		}
++		if let Some(roles) = self
++			.members
++			.as_ref()
++			.filter(|list| list.guild == Some(guild))
++			.and_then(|list| {
++				list.slots
++					.iter()
++					.flatten()
++					.filter_map(|slot| match slot {
++						model::MemberSlot::Person(m) => Some(m),
++						_ => None,
++					})
++					.find(|member| member.user.id == user)
++					.map(|member| member.roles.as_slice())
++			})
++		{
++			return Some(roles);
++		}
++		for view in &self.member_search {
++			if let Some(request) = &view.request
++				&& request.guild == guild
++				&& let Some(member) = view.rows.iter().find(|member| member.user.id == user)
++			{
++				return Some(member.roles.as_slice());
++			}
++		}
++		None
++	}
++	/// The member's current assignments from any loaded source for the guild: own
++	/// permissions, the live list in any channel, the open profile, member search
++	/// rows, or the settings member page. Live rows win over the fetched profile so
++	/// role removals show immediately; the profile is the fallback when the member
++	/// is not in any loaded list (for example in a private channel).
++	pub(crate) fn member_roles_anywhere(&self, guild: Id, user: Id) -> Option<&[Id]> {
++		if let Some(roles) = self.own_roles_in_guild(guild, user) {
++			return Some(roles);
++		}
++		if let Some(channel) = self.selected
++			&& let Some(roles) = self.live_member_roles(guild, channel, user)
++		{
++			return Some(roles);
++		}
++		if let Some(roles) = self
++			.members
++			.as_ref()
++			.filter(|list| list.guild == Some(guild))
++			.and_then(|list| {
++				list.slots
++					.iter()
++					.flatten()
++					.filter_map(|slot| match slot {
++						model::MemberSlot::Person(m) => Some(m),
++						_ => None,
++					})
++					.find(|member| member.user.id == user)
++					.map(|member| member.roles.as_slice())
++			})
++		{
++			return Some(roles);
++		}
++		if let Some(roles) = self.profile_member_roles(guild, user) {
++			return Some(roles);
++		}
++		for view in &self.member_search {
++			if let Some(request) = &view.request
++				&& request.guild == guild
++				&& let Some(member) = view.rows.iter().find(|member| member.user.id == user)
++			{
++				return Some(member.roles.as_slice());
++			}
++		}
++		if self.server_admin.guild == Some(guild)
++			&& let Some(member) = self
++				.server_admin
++				.members
++				.as_ref()
++				.and_then(|page| page.items.iter().find(|member| member.user.id == user))
++		{
++			return Some(member.roles.as_slice());
++		}
++		None
++	}
+ 	/// Prefer current member assignments over the fetched profile, including role removals.
+ 	pub fn profile_role_ids<'a>(&'a self, user: Id, member: &'a model::GuildProfile) -> &'a [Id] {
+-		self.own_roles_in_guild(member.guild, user)
+-			.or_else(|| {
+-				self.selected
+-					.and_then(|channel| self.live_member_roles(member.guild, channel, user))
+-			})
++		self.member_roles_anywhere(member.guild, user)
+ 			.unwrap_or(&member.roles)
+ 	}
+ 	/// Roles shown on a profile, highest hierarchy position first.
+@@ -562,8 +667,9 @@ impl State {
+ 		self.display_roles(guild, roles).1.map(p::Role::colors)
+ 	}
+ 	fn live_author_roles(&self, guild: Id, channel: Id, user: Id) -> Option<&[Id]> {
++		// Found-but-empty is authoritative (last role removed): callers fall
++		// back to the message's stale roles only when this returns None.
+ 		self.live_member_roles(guild, channel, user)
+-			.filter(|roles| !roles.is_empty())
+ 	}
+ 	pub(crate) fn live_member_roles(&self, guild: Id, channel: Id, user: Id) -> Option<&[Id]> {
+ 		let member = self
+diff --git a/crates/client-core/src/profile.rs b/crates/client-core/src/profile.rs
+index 9e80a4a7d..038a7b6f4 100644
+--- a/crates/client-core/src/profile.rs
++++ b/crates/client-core/src/profile.rs
+@@ -29,12 +29,13 @@ struct CachedProfile {
+ }
+ impl CachedProfile {
+ 	fn fresh(&self, now: Instant) -> bool {
+-		let incomplete = self
+-			.data
+-			.board
+-			.iter()
+-			.flatten()
+-			.any(|widget| widget.games.iter().any(|game| game.name.is_none()));
++		let incomplete = self.data.limited
++			|| self
++				.data
++				.board
++				.iter()
++				.flatten()
++				.any(|widget| widget.games.iter().any(|game| game.name.is_none()));
+ 		let ttl = if incomplete {
+ 			INCOMPLETE_TTL
+ 		} else {
+@@ -46,10 +47,14 @@ impl CachedProfile {
+ impl ProfileCache {
+ 	fn get(&mut self, user: Id, guild: Option<Id>, now: Instant) -> Option<&UserProfile> {
+ 		self.entries.retain(|entry| entry.fresh(now));
+-		self.entries
++		let index = self
++			.entries
+ 			.iter()
+-			.find(|entry| entry.user == user && entry.guild == guild)
+-			.map(|entry| &entry.data)
++			.position(|entry| entry.user == user && entry.guild == guild)?;
++		// Touch on hit: eviction is FIFO, so recently used profiles stay warm.
++		let entry = self.entries.remove(index)?;
++		self.entries.push_back(entry);
++		self.entries.back().map(|entry| &entry.data)
+ 	}
+ 	fn insert(&mut self, user: Id, guild: Option<Id>, data: UserProfile, now: Instant) {
+ 		self.entries
+@@ -83,11 +88,30 @@ impl ProfileCache {
+ 			.find(|entry| entry.user == user && entry.guild.is_none() && entry.fresh(now))
+ 			.map(|entry| &entry.data)
+ 	}
+-	/// Updates every cached view of `user` in place.
++	/// Cached guild roles for `user`, used as a writeback baseline.
++	pub(crate) fn roles_of(&self, user: Id, guild: Id) -> Option<&[Id]> {
++		self.entries
++			.iter()
++			.find(|entry| entry.user == user && entry.guild == Some(guild))
++			.and_then(|entry| entry.data.guild.as_ref())
++			.filter(|member| member.guild == guild)
++			.map(|member| member.roles.as_slice())
++	}
++	/// Drops cached views of `user` for `guild` so the next open refetches.
++	pub(crate) fn invalidate(&mut self, user: Id, guild: Id) {
++		self.entries
++			.retain(|entry| !(entry.user == user && entry.guild == Some(guild)));
++	}
++	/// Updates every cached view of `user` in place. Fetch age is preserved:
++	/// partial changes (badge catalogue, one guild's roles) must not make a
++	/// stale snapshot fresh again.
+ 	pub(crate) fn update(&mut self, user: Id, change: impl Fn(&mut UserProfile)) {
+ 		for entry in self.entries.iter_mut().filter(|entry| entry.user == user) {
+ 			change(&mut entry.data);
+ 		}
++		while self.entries.len() > CACHE_ENTRIES || self.bytes() > CACHE_BYTES {
++			self.entries.pop_front();
++		}
+ 	}
+ 	/// Drops every cached view of `user`, such as after a friendship changes what they share.
+ 	pub(crate) fn forget(&mut self, user: Id) {
+diff --git a/crates/client-core/src/server_admin.rs b/crates/client-core/src/server_admin.rs
+index 3244f9334..76d01780a 100644
+--- a/crates/client-core/src/server_admin.rs
++++ b/crates/client-core/src/server_admin.rs
+@@ -14,6 +14,17 @@ pub struct Event {
+ 	pub result: Result<Outcome, Failure>,
+ }
+ 
++/// Per-source role baselines captured for one queued SetRole request.
++pub(crate) struct RoleFanoutBaseline {
++	pub guild: Id,
++	pub user: Id,
++	pub cache: Option<Vec<Id>>,
++	pub view: Option<Vec<Id>>,
++	pub listed: Option<Vec<Id>>,
++	pub chunked: Option<Vec<Id>>,
++	pub searched: [Option<Vec<Id>>; 2],
++}
++
+ #[derive(Default)]
+ pub struct View {
+ 	webhook_url: Option<model::server_integrations::WebhookUrl>,
+@@ -41,6 +52,10 @@ pub struct View {
+ 	sequence: u64,
+ 	action: Option<Action>,
+ 	prune_days: Option<u8>,
++	/// Per-source member roles captured when a SetRole request was queued, used
++	/// to avoid overwriting newer gateway membership with the REST response.
++	/// Sources legitimately diverge, so each is compared to its own baseline.
++	membership_at_request: Option<RoleFanoutBaseline>,
+ }
+ impl View {
+ 	pub(crate) fn revoke_audit_access(&mut self) {
+@@ -318,18 +333,11 @@ impl State {
+ 				.any(|role| role.cmp_hierarchy(current_role).is_gt())
+ 		})
+ 	}
+-	/// Your own assignments, or a member row in the selected channel's live list or search.
++	/// Your own assignments, or the member's assignments from any loaded source for
++	/// the guild (live list, member search, settings page, or the open profile), so
++	/// role editing works from any channel, not only where the member is listed.
+ 	fn live_member_role_ids(&self, guild: Id, user: Id) -> Option<&[Id]> {
+-		if self.user.as_ref().is_some_and(|own| own.id == user) {
+-			return self
+-				.permissions
+-				.guilds
+-				.get(&guild)?
+-				.member
+-				.as_ref()
+-				.map(|own| own.roles.as_slice());
+-		}
+-		self.live_member_roles(guild, self.selected?, user)
++		self.member_roles_anywhere(guild, user)
+ 	}
+ 	/// Roles you may toggle on a live member, highest first, paired with whether they hold it.
+ 	pub fn member_menu_roles(&self, guild: Id, user: Id) -> Vec<(&p::Role, bool)> {
+@@ -354,9 +362,15 @@ impl State {
+ 	}
+ 	/// A member's roles from the settings member page, else the open channel's live rows.
+ 	fn loaded_member_roles(&self, guild: Id, user: Id) -> Option<&[Id]> {
+-		self.admin_member(guild, user)
+-			.map(|member| member.roles.as_slice())
+-			.or_else(|| self.live_member_role_ids(guild, user))
++		// Live sources first, then the settings page, then the fetched profile:
++		// a stale open profile must not override fresher settings-page roles
++		// when deciding whether the member can be moderated.
++		self.member_roles_live(guild, user)
++			.or_else(|| {
++				self.admin_member(guild, user)
++					.map(|member| member.roles.as_slice())
++			})
++			.or_else(|| self.profile_member_roles(guild, user))
+ 	}
+ 	/// Kick, ban and timeout need the permission and a loaded member you outrank. A member
+ 	/// whose roles are not loaded is refused, since their rank is unknown here.
+@@ -491,6 +505,56 @@ impl State {
+ 			Action::ShowMembers { .. } => self.can_show_members_in_channel_list(guild),
+ 		}
+ 	}
++	/// Capture each fanout source's roles for one queued SetRole request.
++	fn role_fanout_baseline(&self, guild: Id, user: Id) -> RoleFanoutBaseline {
++		let searched = std::array::from_fn(|slot| {
++			self.member_search[slot]
++				.request
++				.as_ref()
++				.filter(|request| request.guild == guild)
++				.and_then(|_| {
++					self.member_search[slot]
++						.rows
++						.iter()
++						.find(|row| row.user.id == user)
++						.map(|row| row.roles.clone())
++				})
++		});
++		RoleFanoutBaseline {
++			guild,
++			user,
++			cache: self
++				.profile_cache
++				.roles_of(user, guild)
++				.map(|roles| roles.to_vec()),
++			view: self
++				.profile
++				.as_ref()
++				.filter(|view| view.user == user && view.guild == Some(guild))
++				.and_then(|view| view.data.as_ref())
++				.and_then(|data| data.guild.as_ref())
++				.filter(|member| member.guild == guild)
++				.map(|member| member.roles.clone()),
++			listed: self
++				.members
++				.as_ref()
++				.filter(|list| list.guild == Some(guild))
++				.and_then(|list| {
++					list.slots
++						.iter()
++						.flatten()
++						.filter_map(|slot| match slot {
++							model::MemberSlot::Person(member) => Some(member),
++							_ => None,
++						})
++						.find(|member| member.user.id == user)
++						.map(|member| member.roles.clone())
++				}),
++			chunked: self.member_chunks.roles_of(user).map(|roles| roles.to_vec()),
++			searched,
++		}
++	}
++
+ 	pub fn request_server_admin(&mut self, guild: Id, mut action: Action) -> Option<Command> {
+ 		match &mut action {
+ 			Action::Roles(action) => action.normalize(),
+@@ -558,6 +622,10 @@ impl State {
+ 			self.server_admin.query = query.clone();
+ 			self.server_admin.member_role_filter = *role;
+ 		}
++		self.server_admin.membership_at_request = match &action {
++			Action::SetRole { user, .. } => Some(self.role_fanout_baseline(guild, *user)),
++			_ => None,
++		};
+ 		self.server_admin.webhook_url = None;
+ 		self.server_admin.guild = Some(guild);
+ 		self.server_admin.sequence = self.server_admin.sequence.wrapping_add(1);
+@@ -650,6 +718,7 @@ impl State {
+ 			return Ok(());
+ 		}
+ 		let action = self.server_admin.action.take();
++		let membership_at_request = self.server_admin.membership_at_request.take();
+ 		self.server_admin.pending = false;
+ 		self.server_admin.saving = false;
+ 		if action.as_ref().is_none_or(|action| {
+@@ -678,6 +747,12 @@ impl State {
+ 					}
+ 					_ => false,
+ 				}
++			} else if let Action::SetRole { user, role, .. } = action {
++				// Role toggles need MANAGE_ROLES (checked per role), not the
++				// MANAGE_GUILD required to open the member settings page.
++				!self.can_edit_member_role(event.guild, *user, *role)
++			} else if let Action::SetNickname { user, .. } = action {
++				!self.can_edit_guild_nickname(event.guild, *user)
+ 			} else if let Some(permission) = moderation_permission(action) {
+ 				!self.guild_permission(event.guild, permission)
+ 			} else {
+@@ -896,6 +971,24 @@ impl State {
+ 				self.server_admin.stickers = Some(page);
+ 			}
+ 			Outcome::Members(page) => {
++				// Refresh retained search rows from the settings page so they
++				// cannot outrank newer assignments in later lookups.
++				for item in &page.items {
++					for view in &mut self.member_search {
++						if view
++							.request
++							.as_ref()
++							.is_some_and(|request| request.guild == event.guild)
++						{
++							for row in &mut view.rows {
++								if row.user.id == item.user.id {
++									row.roles.clone_from(&item.roles);
++									row.nick.clone_from(&item.nick);
++								}
++							}
++						}
++					}
++				}
+ 				if let Some(enabled) = page.show_in_channel_list {
+ 					if self.server_members_shortcuts.len() < 4000
+ 						|| self.server_members_shortcuts.contains_key(&event.guild)
+@@ -948,6 +1041,109 @@ impl State {
+ 							.saturating_sub((before - page.items.len()) as u64);
+ 					}
+ 				}
++				if matches!(action, Some(Action::SetRole { .. })) {
++					// The REST result is authoritative: reflect it everywhere the
++					// profile and menus read from, instead of waiting for a gateway
++					// list update that may never arrive for this member.
++					let (uid, roles) = (member.user.id, member.roles.clone());
++					// Skip sources that moved past both the queued snapshot and
++					// this result: a newer gateway update already won there.
++					let baseline = membership_at_request
++						.as_ref()
++						.filter(|base| base.guild == event.guild && base.user == uid);
++					// Sources legitimately diverge from each other, so each is
++					// compared to its own queued baseline, not a global snapshot.
++					let current_ok = |base: Option<&Vec<Id>>, current: &[Id]| {
++						current == roles.as_slice()
++							|| base.is_some_and(|base| current == base.as_slice())
++					};
++					// A cache entry absent at request time that loaded stale
++					// roles meanwhile is invalidated (next open refetches)
++					// rather than kept or blindly overwritten.
++					let cache_absent = baseline.is_some_and(|base| base.cache.is_none());
++					let cache_stale = cache_absent
++						&& self
++							.profile_cache
++							.roles_of(uid, event.guild)
++							.is_some_and(|current| current != roles.as_slice());
++					if cache_stale {
++						self.profile_cache.invalidate(uid, event.guild);
++					} else {
++						self.profile_cache.update(uid, |data| {
++							if let Some(guild) = data.guild.as_mut()
++								&& guild.guild == event.guild
++								&& (cache_absent
++									|| current_ok(
++										baseline.and_then(|base| base.cache.as_ref()),
++										&guild.roles,
++									))
++							{
++								guild.roles.clone_from(&roles);
++							}
++						});
++					}
++					if let Some(view) = self.profile.as_mut()
++						&& view.user == uid
++						&& view.guild == Some(event.guild)
++						&& let Some(guild) = view
++							.data
++							.as_mut()
++							.and_then(|data| data.guild.as_mut())
++						&& guild.guild == event.guild
++						&& (baseline.is_some_and(|base| base.view.is_none())
++							|| current_ok(
++								baseline.and_then(|base| base.view.as_ref()),
++								&guild.roles,
++							))
++					{
++						guild.roles.clone_from(&roles);
++					}
++					if let Some(list) = self.members.as_mut()
++						&& list.guild == Some(event.guild)
++					{
++						for slot in list.slots.iter_mut().flatten() {
++							if let model::MemberSlot::Person(row) = slot
++								&& row.user.id == uid
++								&& current_ok(
++									baseline.and_then(|base| base.listed.as_ref()),
++									&row.roles,
++								)
++							{
++								row.roles.clone_from(&roles);
++							}
++						}
++					}
++					if self
++						.members
++						.as_ref()
++						.is_some_and(|list| list.guild == Some(event.guild))
++					{
++						self.member_chunks.set_member_roles(
++							uid,
++							baseline.and_then(|base| base.chunked.as_deref()),
++							&roles,
++						);
++					}
++					for (slot, view) in self.member_search.iter_mut().enumerate() {
++						if view
++							.request
++							.as_ref()
++							.is_some_and(|request| request.guild == event.guild)
++						{
++							for row in &mut view.rows {
++								if row.user.id == uid
++									&& current_ok(
++										baseline
++											.and_then(|base| base.searched[slot].as_ref()),
++										&row.roles,
++									)
++								{
++									row.roles.clone_from(&roles);
++								}
++							}
++						}
++					}
++				}
+ 				if let Some(row) = self.server_admin.members.as_mut().and_then(|page| {
+ 					page.items
+ 						.iter_mut()
+diff --git a/crates/session-cache/src/lib.rs b/crates/session-cache/src/lib.rs
+index 0340da46a..0286c91a5 100644
+--- a/crates/session-cache/src/lib.rs
++++ b/crates/session-cache/src/lib.rs
+@@ -33,7 +33,13 @@ pub struct Timeline {
+ 	replace: bool,
+ 	preserve_deleted_messages: bool,
+ 	/// Nickname set while a page was loading; applied to that page's rows of `user`.
+-	pending_nick: Option<(Id, Option<String>)>,
++	pending_nick: std::collections::BTreeMap<Id, Option<String>>,
++	/// Authoritative membership recorded while a page loads; applied over the
++	/// page rows so live clears are not undone by stale history.
++	pending_membership: std::collections::BTreeMap<Id, (Vec<Id>, Option<String>)>,
++	/// A pending update did not fit its bounded map during a page load; the
++	/// page must fail visibly instead of completing with stale author data.
++	pending_overflow: bool,
+ }
+ impl Timeline {
+ 	pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Message> {
+@@ -75,8 +81,20 @@ impl Timeline {
+ 			.filter(|n| !n.is_empty())
+ 			.map(|n| n.chars().take(128).collect::<String>());
+ 		if self.loading {
+-			// The in-flight page may still carry the old nickname.
+-			self.pending_nick = Some((user, next_nick.clone()));
++			// The in-flight page may still carry the old nickname. Replacements
++			// always land; the cap only bounds distinct users.
++			let recorded = self.pending_nick.len() < 256
++				|| self.pending_nick.contains_key(&user);
++			if recorded {
++				self.pending_nick.insert(user, next_nick.clone());
++			}
++			let mut in_membership = self.pending_membership.get_mut(&user);
++			if let Some((_, nick)) = &mut in_membership {
++				nick.clone_from(&next_nick);
++			}
++			if !recorded && in_membership.is_none() {
++				self.pending_overflow = true;
++			}
+ 		}
+ 		let mut any = false;
+ 		for message in self.messages.values_mut().flatten() {
+@@ -101,6 +119,19 @@ impl Timeline {
+ 		any
+ 	}
+ 	pub fn apply_author_membership(&mut self, user: Id, roles: &[Id], nick: Option<&str>) -> bool {
++		if self.loading {
++			if self.pending_membership.len() < 256
++				|| self.pending_membership.contains_key(&user)
++			{
++				self.pending_membership
++					.insert(user, (roles.to_vec(), nick.map(str::to_owned)));
++				if self.pending_nick.len() < 256 || self.pending_nick.contains_key(&user) {
++					self.pending_nick.insert(user, nick.map(str::to_owned));
++				}
++			} else {
++				self.pending_overflow = true;
++			}
++		}
+ 		if user.0 == 0 {
+ 			return false;
+ 		}
+@@ -109,21 +140,22 @@ impl Timeline {
+ 			if message.author.id != user || message.author.webhook {
+ 				continue;
+ 			}
+-			let next_roles =
+-				(!roles.is_empty() && message.author_roles != roles).then(|| roles.to_vec());
+-			let next_nick = nick.filter(|n| !n.is_empty()).and_then(|n| {
+-				(message.author_nick.as_deref() != Some(n))
+-					.then(|| n.chars().take(128).collect::<String>())
+-			});
+-			if next_roles.is_none() && next_nick.is_none() {
++			// Callers pass authoritative live membership: empty roles and a
++			// missing nick clear stale values instead of leaving them forever.
++			// (History fills go through keep_author_membership instead.)
++			let next_roles = (message.author_roles != roles).then(|| roles.to_vec());
++			let next_nick = nick.map(|n| n.chars().take(128).collect::<String>());
++			if next_roles.is_none()
++				&& next_nick.as_deref() == message.author_nick.as_deref()
++			{
+ 				continue;
+ 			}
+ 			let before = message.bytes();
+ 			if let Some(roles) = next_roles {
+ 				message.author_roles = roles;
+ 			}
+-			if let Some(nick) = next_nick {
+-				message.author_nick = Some(nick);
++			if next_nick.as_deref() != message.author_nick.as_deref() {
++				message.author_nick = next_nick;
+ 			}
+ 			self.bytes = self
+ 				.bytes
+@@ -214,6 +246,21 @@ impl Timeline {
+ 			+ tree_bytes::<Id>(self.changed.len())
+ 			+ tree_bytes::<Id>(self.deleted.len())
+ 			+ tree_bytes::<(Id, MessagePatch)>(self.patches.len())
++			+ tree_bytes::<(Id, Option<String>)>(self.pending_nick.len())
++			+ self
++				.pending_nick
++				.values()
++				.map(|nick| nick.as_ref().map_or(0, String::capacity))
++				.sum::<usize>()
++			+ tree_bytes::<(Id, (Vec<Id>, Option<String>))>(self.pending_membership.len())
++			+ self
++				.pending_membership
++				.values()
++				.map(|(roles, nick)| {
++					roles.capacity() * size_of::<Id>()
++						+ nick.as_ref().map_or(0, String::capacity)
++				})
++				.sum::<usize>()
+ 			+ self.patch_bytes
+ 			- self.patches.len() * size_of::<MessagePatch>()
+ 	}
+@@ -225,7 +272,9 @@ impl Timeline {
+ 		self.changed.clear();
+ 		self.patches.clear();
+ 		self.patch_bytes = 0;
+-		self.pending_nick = None;
++		self.pending_nick.clear();
++		self.pending_membership.clear();
++		self.pending_overflow = false;
+ 	}
+ 	pub fn begin_append(&mut self) {
+ 		self.retain_older = false;
+@@ -234,7 +283,9 @@ impl Timeline {
+ 		self.changed.clear();
+ 		self.patches.clear();
+ 		self.patch_bytes = 0;
+-		self.pending_nick = None;
++		self.pending_nick.clear();
++		self.pending_membership.clear();
++		self.pending_overflow = false;
+ 	}
+ 	pub fn cancel_page(&mut self) {
+ 		// Failure stops reconciliation, but preserves the window the user is reading.
+@@ -243,7 +294,9 @@ impl Timeline {
+ 		self.changed.clear();
+ 		self.patches.clear();
+ 		self.patch_bytes = 0;
+-		self.pending_nick = None;
++		self.pending_nick.clear();
++		self.pending_membership.clear();
++		self.pending_overflow = false;
+ 	}
+ 	fn remember(&mut self, id: Id) -> Result<(), &'static str> {
+ 		if self.loading {
+@@ -392,7 +445,17 @@ impl Timeline {
+ 		older: bool,
+ 	) -> Result<(), &'static str> {
+ 		self.retain_older = older;
+-		if let Some((user, nick)) = self.pending_nick.take() {
++		if self.pending_overflow {
++			self.pending_overflow = false;
++			self.pending_nick.clear();
++			self.pending_membership.clear();
++			self.loading = false;
++			self.changed.clear();
++			self.patches.clear();
++			self.patch_bytes = 0;
++			return Err("History page superseded by membership updates; retry");
++		}
++		for (user, nick) in std::mem::take(&mut self.pending_nick) {
+ 			for item in items
+ 				.iter_mut()
+ 				.filter(|item| item.author.id == user && !item.author.webhook)
+@@ -410,6 +473,15 @@ impl Timeline {
+ 				);
+ 			}
+ 		}
++		for (user, (roles, nick)) in std::mem::take(&mut self.pending_membership) {
++			for item in items
++				.iter_mut()
++				.filter(|item| item.author.id == user && !item.author.webhook)
++			{
++				item.author_roles.clone_from(&roles);
++				item.author_nick.clone_from(&nick);
++			}
++		}
+ 		if self.replace {
+ 			self.messages.retain(|id, message| {
+ 				let keep = self.changed.contains(id)
+diff --git a/crates/ui/src/avatars/media.rs b/crates/ui/src/avatars/media.rs
+index a0f6f55aa..06e8edefe 100644
+--- a/crates/ui/src/avatars/media.rs
++++ b/crates/ui/src/avatars/media.rs
+@@ -1626,7 +1626,7 @@ impl Avatars {
+ 			.and_then(|(raw, may_animate)| Some((self.media.source(raw)?, may_animate)))
+ 		else {
+ 			if surface != Surface::Tile {
+-				self.paint_stand_in(ui, media, rect, radius, cover, demo, false);
++				self.paint_stand_in(ui, media, rect, radius, cover, demo, true);
+ 			}
+ 			return Quality::Placeholder { failed: true };
+ 		};
+@@ -1834,6 +1834,15 @@ impl Avatars {
+ 	) -> StandIn {
+ 		let colors = crate::design::palette(ui);
+ 		if self.paint_placeholder(ui, &media.placeholder, rect, radius, cover) {
++			if failed && !demo {
++				ui.painter().text(
++					rect.right_top() + egui::vec2(-4.0, 3.0),
++					egui::Align2::RIGHT_TOP,
++					"!",
++					egui::FontId::proportional(11.0),
++					colors.muted,
++				);
++			}
+ 			return StandIn::ThumbHash;
+ 		}
+ 		ui.painter().rect_filled(rect, 5, colors.canvas);
+@@ -1870,6 +1879,14 @@ impl Avatars {
+ 				egui::FontId::proportional(11.0),
+ 				colors.muted,
+ 			);
++		} else if failed && !demo {
++			ui.painter().text(
++				rect.center(),
++				egui::Align2::CENTER_CENTER,
++				"!",
++				egui::FontId::proportional(11.0),
++				colors.muted,
++			);
+ 		}
+ 		StandIn::Label
+ 	}
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index 5f9081d00..505c173b8 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -373,8 +373,13 @@ fn rows_at<'a>(
+ 	}
+ 	for category in categories {
+ 		let children = groups.remove(&Some(category.id)).unwrap_or_default();
+-		// Opt-in mode drops a category with nothing listed even while showing hidden ones.
+-		if children.is_empty() && (!show_hidden || !state.channel_listed(category)) {
++		// A category the viewer may open stays listed even when nothing inside it is
++		// visible right now (empty, or every child hidden or unlisted). Categories
++		// they cannot view stay hidden, as do unlisted ones in opt-in mode.
++		if children.is_empty()
++			&& !(state.channel_listed(category)
++				&& (show_hidden || state.can_view(category.id)))
++		{
+ 			continue;
+ 		}
+ 		tree.push(Row::Category(category, count(&children)));
+@@ -2240,15 +2245,19 @@ mod tests {
+ 		assert!(state.can_view(Id(4)));
+ 		assert!(!state.can_view(Id(7)));
+ 		assert!(
+-			rows(
+-				&state,
+-				Scope::Guild(Id(100)),
+-				&Roster::default(),
+-				&BTreeSet::new(),
+-				false,
+-				false,
+-			)
+-			.is_empty()
++			matches!(
++				rows(
++					&state,
++					Scope::Guild(Id(100)),
++					&Roster::default(),
++					&BTreeSet::new(),
++					false,
++					false,
++				)
++				.as_slice(),
++				[Row::Category(_, 0)]
++			),
++			"viewable category with no visible children stays listed"
+ 		);
+ 		assert_eq!(
+ 			rows(
+@@ -2265,15 +2274,19 @@ mod tests {
+ 		// Obfuscated children may be omitted from navigation entirely.
+ 		state.channels.retain(|c| c.id != Id(7));
+ 		assert!(
+-			rows(
+-				&state,
+-				Scope::Guild(Id(100)),
+-				&Roster::default(),
+-				&BTreeSet::new(),
+-				false,
+-				false,
+-			)
+-			.is_empty()
++			matches!(
++				rows(
++					&state,
++					Scope::Guild(Id(100)),
++					&Roster::default(),
++					&BTreeSet::new(),
++					false,
++					false,
++				)
++				.as_slice(),
++				[Row::Category(_, 0)]
++			),
++			"viewable empty category stays listed"
+ 		);
+ 		assert_eq!(
+ 			rows(
+@@ -2880,6 +2893,43 @@ mod tests {
+ 		);
+ 	}
+ 
++	#[test]
++	fn empty_category_the_viewer_can_view_stays_listed() {
++		let mut state = test_support::chat_demo_state();
++		// The only child of category 23 is not viewable, but the category is.
++		state.permissions.channels.remove(&Id(20));
++		state.permissions.clear_cache();
++		assert!(!state.can_view(Id(20)) && state.can_view(Id(23)));
++		let listed = rows(
++			&state,
++			Scope::Guild(Id(10)),
++			&Roster::default(),
++			&BTreeSet::new(),
++			false,
++			false,
++		);
++		assert!(
++			listed.iter().any(|row| matches!(row, Row::Category(c, _) if c.id == Id(23))),
++			"viewable empty category must stay listed"
++		);
++		// Without view access to the category itself it stays hidden.
++		state.permissions.channels.remove(&Id(23));
++		state.permissions.clear_cache();
++		assert!(!state.can_view(Id(23)));
++		let unlisted = rows(
++			&state,
++			Scope::Guild(Id(10)),
++			&Roster::default(),
++			&BTreeSet::new(),
++			false,
++			false,
++		);
++		assert!(
++			!unlisted.iter().any(|row| matches!(row, Row::Category(c, _) if c.id == Id(23))),
++			"unviewable empty category must stay hidden"
++		);
++	}
++
+ 	#[test]
+ 	fn voice_unread_marks_need_the_call_and_mentions_stay() {
+ 		let mut state = test_support::demo_state();
+diff --git a/crates/ui/src/components.rs b/crates/ui/src/components.rs
+index f6b797f4d..b5802ef94 100644
+--- a/crates/ui/src/components.rs
++++ b/crates/ui/src/components.rs
+@@ -1062,7 +1062,15 @@ fn field(
+ 						&[],
+ 						Some(&source),
+ 						&mut crate::profiles::ProfileSession::default(),
+-						(&state.channels, &mut None, &state.guilds, &[]),
++						(
++							&state.channels,
++							&mut None,
++							&state.guilds,
++							crate::mentions::known_roles(
++								state,
++								state.selected.unwrap_or(model::Id(0)),
++							),
++						),
+ 						(avatars, state.demo, revealed.entry(key).or_default()),
+ 						&mut surface,
+ 						crate::design::MessageCardSurface::Opaque,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 3eb44bc78..e758ed212 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -3969,9 +3969,13 @@ impl MessagingUi {
+ 		if closed_here || (had_edit && self.editing.is_none()) {
+ 			egui::text_edit::TextEditState::default()
+ 				.store(ctx, ui.make_persistent_id("message-edit"));
+-			ui.weak(crate::i18n::translate(
+-				"lib-composer-message-deleted-the-unchanged-edit-was-closed",
+-			));
++			// A one-frame label is unreadable; the toast outlives this frame.
++			self.toasts.push(
++				design::Level::Warning,
++				crate::i18n::translate(
++					"lib-composer-message-deleted-the-unchanged-edit-was-closed",
++				),
++			);
+ 			ctx.request_repaint();
+ 			return;
+ 		}
+diff --git a/crates/ui/src/markdown.rs b/crates/ui/src/markdown.rs
+index b8a1c6a3c..1d4bbe076 100644
+--- a/crates/ui/src/markdown.rs
++++ b/crates/ui/src/markdown.rs
+@@ -1728,13 +1728,17 @@ impl Formatted {
+ 		let (images, demo, guilds) = media;
+ 		let mut revealed = u32::MAX;
+ 		let mut surface = crate::select::Surface::new(ui, "body");
++		let roles: &[model::permissions::Role] = match source {
++			Some(source) => crate::mentions::known_roles(source.state, source.channel),
++			None => &[],
++		};
+ 		self.show_references(
+ 			ui,
+ 			opening,
+ 			users,
+ 			source,
+ 			profile,
+-			(&[], channel, guilds, &[]),
++			(&[], channel, guilds, roles),
+ 			(images, demo, &mut revealed),
+ 			&mut surface,
+ 			card_surface,
+@@ -2165,9 +2169,17 @@ impl Formatted {
+ 					if spans[start].1.role.is_some() || spans[start].1.mass_mention {
+ 						reserve(ui);
+ 						let style = spans[start].1;
+-						let role = style
+-							.role
+-							.and_then(|id| render.roles.iter().find(|role| role.id == id));
++						let role = style.role.and_then(|id| {
++							render.roles.iter().find(|role| role.id == id).or_else(|| {
++								render.source.and_then(|source| {
++									crate::mentions::resolve_role(
++										source.state,
++										Some(source.channel),
++										id,
++									)
++								})
++							})
++						});
+ 						let label = match style.role {
+ 							Some(id) => format!(
+ 								"@{}",
+@@ -2612,21 +2624,18 @@ impl Formatted {
+ 					text
+ 				}
+ 			} else if let Some(id) = style.role {
++				let found = render.roles.iter().find(|role| role.id == id).or_else(|| {
++					render.source.and_then(|source| {
++						crate::mentions::resolve_role(source.state, Some(source.channel), id)
++					})
++				});
+ 				resolved = format!(
+ 					"@{}",
+-					render
+-						.roles
+-						.iter()
+-						.find(|role| role.id == id)
+-						.map_or("unknown-role", |role| role.name.as_str())
++					found.map_or("unknown-role", |role| role.name.as_str())
+ 				);
+ 				style.mass_mention = true;
+-				style.role_color = render
+-					.roles
+-					.iter()
+-					.find(|role| role.id == id)
+-					.map(|role| role.color)
+-					.filter(|color| *color != 0);
++				style.role_color =
++					found.map(|role| role.color).filter(|color| *color != 0);
+ 				&resolved
+ 			} else if let Some((seconds, kind)) = style.timestamp {
+ 				resolved = crate::local_time::discord_timestamp(seconds, kind)
+@@ -3522,17 +3531,16 @@ impl Formatted {
+ 					pill.clone(),
+ 				)
+ 			} else if let Some(id) = style.role {
+-				let name = roles
+-					.iter()
+-					.find(|role| role.id == id)
++				let found = roles.iter().find(|role| role.id == id).or_else(|| {
++					source.and_then(|source| {
++						crate::mentions::resolve_role(source.state, Some(source.channel), id)
++					})
++				});
++				let name = found
+ 					.map_or_else(|| format!("unknown-role ({id})"), |role| role.name.clone());
+ 				let style = Style {
+ 					mass_mention: true,
+-					role_color: roles
+-						.iter()
+-						.find(|role| role.id == id)
+-						.map(|role| role.color)
+-						.filter(|color| *color != 0),
++					role_color: found.map(|role| role.color).filter(|color| *color != 0),
+ 					..Default::default()
+ 				};
+ 				let mut format = Self::format(ui, &style);
+diff --git a/crates/ui/src/mentions.rs b/crates/ui/src/mentions.rs
+index df57bd6c9..9bd785b5e 100644
+--- a/crates/ui/src/mentions.rs
++++ b/crates/ui/src/mentions.rs
+@@ -166,6 +166,24 @@ pub fn known_roles(state: &State, channel: Id) -> &[model::permissions::Role] {
+ 		.and_then(|guild| state.guild_roles(guild))
+ 		.unwrap_or(&[])
+ }
++/// A role by ID in the channel's guild. Embeds and bot messages often arrive
++/// where no role slice was supplied, so lookups must not depend on the caller
++/// passing one; other guilds are deliberately not searched, so a crafted
++/// mention cannot borrow another server's role name or colour.
++pub fn resolve_role<'a>(
++	state: &'a State,
++	channel: Option<Id>,
++	id: Id,
++) -> Option<&'a model::permissions::Role> {
++	channel
++		.and_then(|channel| {
++			state
++				.channel(channel)
++				.and_then(|c| c.guild)
++				.and_then(|guild| state.guild_roles(guild))
++		})
++		.and_then(|roles| roles.iter().find(|role| role.id == id))
++}
+ pub fn known_users(state: &State, channel: Id) -> Vec<User> {
+ 	known_users_with_search(state, channel, searched_members(state, channel, None))
+ }
+diff --git a/crates/ui/src/profiles.rs b/crates/ui/src/profiles.rs
+index 04afc13c5..cc88a3b3a 100644
+--- a/crates/ui/src/profiles.rs
++++ b/crates/ui/src/profiles.rs
+@@ -2533,6 +2533,18 @@ pub(crate) fn role_chips(
+ ) -> Option<crate::user_menu::Action> {
+ 	let roles = state.profile_roles(user, guild);
+ 	let can_assign = !state.member_menu_roles(guild.guild, user).is_empty();
++	role_chips_with(ui, theme, state, user, guild, &roles, can_assign)
++}
++
++fn role_chips_with(
++	ui: &mut egui::Ui,
++	theme: &Theme,
++	state: &State,
++	user: Id,
++	guild: &model::GuildProfile,
++	roles: &[&model::permissions::Role],
++	can_assign: bool,
++) -> Option<crate::user_menu::Action> {
+ 	if roles.is_empty() && !can_assign {
+ 		return None;
+ 	}
+@@ -3733,13 +3745,37 @@ fn biography(
+ 	}
+ 	let mut linked = ProfileSession::default();
+ 	let mut surface = crate::select::Surface::new(ui, "profile-bio");
++	// Scope resolution to a channel in the profile's guild when one is loaded, so
++	// guild bios resolve roles/users even when viewed from another guild or DM.
++	let guild = state
++		.profile
++		.as_ref()
++		.filter(|view| view.user == user)
++		.and_then(|view| view.guild);
++	let channel = guild
++		.and_then(|guild| {
++			state
++				.channels
++				.iter()
++				.find(|channel| channel.guild == Some(guild))
++				.map(|channel| channel.id)
++		})
++		.or_else(|| if guild.is_none() { state.selected } else { None });
++	let source = channel.map(|channel| crate::mentions::MentionSource { state, channel });
++	let roles: &[model::permissions::Role] = match guild {
++		Some(guild) => state.guild_roles(guild).unwrap_or(&[]),
++		None => match channel {
++			Some(channel) => crate::mentions::known_roles(state, channel),
++			None => &[],
++		},
++	};
+ 	formatted.get(user, bio).show_references(
+ 		ui,
+ 		opening,
+ 		&[],
+-		None,
++		source.as_ref(),
+ 		&mut linked,
+-		(&[], &mut None, &state.guilds, &[]),
++		(&[], &mut None, &state.guilds, roles),
+ 		(avatars, state.demo, &mut session.bio_revealed),
+ 		&mut surface,
+ 		crate::design::MessageCardSurface::Opaque,
+@@ -4650,13 +4686,23 @@ fn card_view(
+ 							!user.webhook && data.is_none() && view.is_none_or(|view| view.loading);
+ 						if let Some(error) = view.and_then(|v| v.error) {
+ 							ui.add_space(4.0);
+-							if ui
+-								.small_button(crate::i18n::translate("profiles-show-retry-profile"))
+-								.on_hover_text(error)
+-								.clicked()
+-							{
+-								action = Some(Action::Retry);
+-							}
++							ui.horizontal(|ui| {
++								ui.spacing_mut().item_spacing.x = 8.0;
++								if ui
++									.small_button(crate::i18n::translate(
++										"profiles-show-retry-profile",
++									))
++									.on_hover_text(error)
++									.clicked()
++								{
++									action = Some(Action::Retry);
++								}
++								ui.label(
++									egui::RichText::new(error)
++										.size(12.0)
++										.color(theme.muted),
++								);
++							});
+ 						}
+ 						if data.is_some() || pending || !activities.is_empty() || spot.is_some() {
+ 							if full {
+@@ -4763,11 +4809,10 @@ fn card_view(
+ 									}
+ 									if let Some(guild) = data.guild.as_ref() {
+ 										let roles = state.profile_roles(data.user.id, guild);
+-										if !roles.is_empty()
+-											|| !state
+-												.member_menu_roles(guild.guild, data.user.id)
+-												.is_empty()
+-										{
++										let can_assign = !state
++											.member_menu_roles(guild.guild, data.user.id)
++											.is_empty();
++										if !roles.is_empty() || can_assign {
+ 											section(
+ 												ui,
+ 												&theme,
+@@ -4775,9 +4820,15 @@ fn card_view(
+ 												"profiles-show-roles",
+ 												full,
+ 											);
+-											if let Some(picked) =
+-												role_chips(ui, &theme, state, data.user.id, guild)
+-											{
++											if let Some(picked) = role_chips_with(
++												ui,
++												&theme,
++												state,
++												data.user.id,
++												guild,
++												&roles,
++												can_assign,
++											) {
+ 												action = Some(Action::Menu(picked));
+ 											}
+ 										}
+diff --git a/crates/ui/src/user_menu.rs b/crates/ui/src/user_menu.rs
+index 95462898b..665e03e4a 100644
+--- a/crates/ui/src/user_menu.rs
++++ b/crates/ui/src/user_menu.rs
+@@ -570,7 +570,8 @@ fn roles_menu(
+ 	user: model::Id,
+ 	action: &mut Option<Action>,
+ ) {
+-	if state.member_menu_roles(guild, user).is_empty() {
++	let assignable = state.member_menu_roles(guild, user);
++	if assignable.is_empty() {
+ 		return;
+ 	}
+ 	// Stays open while roles are toggled so several can be assigned in one go.
+@@ -580,7 +581,7 @@ fn roles_menu(
+ 				.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+ 		)
+ 		.ui(ui, |ui| {
+-			if let Some(picked) = role_checkboxes(ui, state, guild, user) {
++			if let Some(picked) = role_checkboxes_with(ui, state, guild, user, &assignable) {
+ 				*action = Some(picked);
+ 			}
+ 		});
+@@ -593,6 +594,17 @@ pub(crate) fn role_checkboxes(
+ 	state: &State,
+ 	guild: model::Id,
+ 	user: model::Id,
++) -> Option<Action> {
++	let assignable = state.member_menu_roles(guild, user);
++	role_checkboxes_with(ui, state, guild, user, &assignable)
++}
++
++fn role_checkboxes_with(
++	ui: &mut egui::Ui,
++	state: &State,
++	guild: model::Id,
++	user: model::Id,
++	assignable: &[(&model::permissions::Role, bool)],
+ ) -> Option<Action> {
+ 	let enabled = !state.server_admin.pending
+ 		&& !state.server_settings.saving
+@@ -606,7 +618,7 @@ pub(crate) fn role_checkboxes(
+ 	egui::ScrollArea::vertical()
+ 		.max_height(320.0)
+ 		.show(ui, |ui| {
+-			for (role, assigned) in state.member_menu_roles(guild, user) {
++			for (role, assigned) in assignable.iter().copied() {
+ 				let mut checked = assigned;
+ 				let mut name = egui::RichText::new(&role.name);
+ 				if role.color != 0 {

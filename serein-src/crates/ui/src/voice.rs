@@ -4812,7 +4812,7 @@ impl MessagingUi {
 				(NoiseSuppression::Off, "Off"),
 				(NoiseSuppression::RnNoise, "RNNoise"),
 				(NoiseSuppression::WebRtc, "WebRTC"),
-				(NoiseSuppression::DeepFilterNet, "DeepFilterNet"),
+				(NoiseSuppression::DeepFilterNet, "Krisp (DeepFilterNet)"),
 			];
 			design::row(
 				ui,
@@ -4846,7 +4846,7 @@ impl MessagingUi {
 					if self.voice_suppression_fell_back {
 						fell_back
 					} else {
-						"Uses DeepFilterNet, and RNNoise when this device is too busy for it."
+						"Uses DeepFilterNet (local Krisp-style neural noise suppression), and RNNoise when this device is too busy for it."
 					},
 				);
 			}
@@ -6027,6 +6027,101 @@ impl MessagingUi {
 			self.screen.launch(state);
 		} else if edit_settings {
 			self.screen.edit_settings();
+		}
+		true
+	}
+
+	/// Reconnect banner shown above the account card after a crash or restart while in voice.
+	pub(super) fn reconnect_last_voice_section(
+		&mut self,
+		ui: &mut egui::Ui,
+		state: &mut State,
+		commands: &mut Vec<Command>,
+	) -> bool {
+		if state.demo
+			|| state.auth != client_core::auth::AuthState::Authenticated
+			|| !state.gateway_connected
+			|| state.voice.active.is_some()
+		{
+			return false;
+		}
+		let Some(entry) = crate::mods::last_voice_candidate(state) else {
+			return false;
+		};
+		let colors = design::palette(ui);
+		let detail = match &entry.guild_name {
+			Some(guild) => format!("{} / {guild}", entry.channel_name),
+			None => entry.channel_name.clone(),
+		};
+		let mut reconnect = false;
+		let mut dismiss = false;
+		egui::Frame::new()
+			.inner_margin(egui::Margin::symmetric(8, 8))
+			.show(ui, |ui| {
+				ui.set_width(ui.available_width());
+				ui.horizontal(|ui| {
+					ui.spacing_mut().item_spacing.x = 8.0;
+					let (tile, _) = ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
+					ui.painter().rect_filled(tile, 8, colors.base);
+					crate::icons::paint(
+						ui.painter(),
+						crate::icons::Icon::InCall,
+						tile.shrink(9.0),
+						colors.accent,
+					);
+					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+						ui.spacing_mut().item_spacing.x = 4.0;
+						dismiss = crate::icons::button(
+							ui,
+							crate::icons::Icon::Close,
+							24.0,
+							"Dismiss",
+						)
+						.clicked();
+						let button = egui::Button::new(
+							design::semibold(ui, "Reconnect", 12.0).color(egui::Color32::WHITE),
+						)
+						.fill(colors.accent)
+						.corner_radius(4.0)
+						.min_size(egui::vec2(0.0, 26.0));
+						reconnect = ui
+							.add(button)
+							.on_hover_cursor(egui::CursorIcon::PointingHand)
+							.on_hover_text(format!("Reconnect to {}", detail))
+							.clicked();
+						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+							ui.vertical(|ui| {
+								ui.spacing_mut().item_spacing.y = 0.0;
+								ui.add(
+									egui::Label::new(
+										design::semibold(ui, "Last voice channel", 13.0)
+											.color(colors.text_strong),
+									)
+									.truncate()
+									.selectable(false),
+								);
+								ui.add(
+									egui::Label::new(
+										RichText::new(&detail).size(12.0).color(colors.muted),
+									)
+									.truncate()
+									.selectable(false),
+								);
+							});
+						});
+					});
+				});
+			});
+		if dismiss {
+			crate::mods::dismiss_last_voice();
+		} else if reconnect {
+			match self.request_call_audio(state, entry.channel, false, None, commands) {
+				Ok(()) => self.open_once_started(state, entry.guild, entry.channel, commands),
+				Err(reason) => {
+					self.toasts.push(design::Level::Error, reason);
+					crate::mods::dismiss_last_voice();
+				}
+			}
 		}
 		true
 	}

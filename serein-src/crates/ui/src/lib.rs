@@ -3279,11 +3279,14 @@ impl MessagingUi {
 					self.reconnecting_banner(ui, first, state.cached_startup);
 					divider(ui);
 				}
+				crate::mods::sync_last_voice(state);
 				if in_call {
 					if self.voice_stream_section(ui, state) {
 						divider(ui);
 					}
 					self.voice_card_section(ui, state, commands);
+					divider(ui);
+				} else if self.reconnect_last_voice_section(ui, state, commands) {
 					divider(ui);
 				}
 				crate::mods::spotify_player(ui);

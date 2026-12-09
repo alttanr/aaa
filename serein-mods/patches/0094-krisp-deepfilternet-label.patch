@@ -1,0 +1,22 @@
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 29156de..6fc9473 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -4812,7 +4812,7 @@ impl MessagingUi {
+ 				(NoiseSuppression::Off, "Off"),
+ 				(NoiseSuppression::RnNoise, "RNNoise"),
+ 				(NoiseSuppression::WebRtc, "WebRTC"),
+-				(NoiseSuppression::DeepFilterNet, "DeepFilterNet"),
++				(NoiseSuppression::DeepFilterNet, "Krisp (DeepFilterNet)"),
+ 			];
+ 			design::row(
+ 				ui,
+@@ -4846,7 +4846,7 @@ impl MessagingUi {
+ 					if self.voice_suppression_fell_back {
+ 						fell_back
+ 					} else {
+-						"Uses DeepFilterNet, and RNNoise when this device is too busy for it."
++						"Uses DeepFilterNet (local Krisp-style neural noise suppression), and RNNoise when this device is too busy for it."
+ 					},
+ 				);
+ 			}

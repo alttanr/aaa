@@ -1,0 +1,53 @@
+# Antigravity Session Notes (2026-12-09)
+
+Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`, local + personal GitHub only).
+
+---
+
+## 1. Releases Published
+- **`v1.20261209.1`**: Pulled `origin/main` through `78242f9` (`0089` + VS build script fix + `0090`), built and published via `serein-mods/tools/publish-aaa.ps1` (62.9 MB zip, 12.0 MB delta patch from `v1.20261208.4`).
+
+---
+
+## 2. New Patches Added (`serein-mods/patches/`)
+
+### `0091-reconnect-last-vc.patch` — Reconnect to Last Voice Channel
+- **Files:** `serein-src/crates/ui/src/mods.rs`, `serein-src/crates/ui/src/voice.rs`, `serein-src/crates/ui/src/lib.rs`
+- **Behavior:**
+  - Tracks the active voice channel (`channel`, `guild`, `channel_name`, `guild_name`) inside the **existing** per-account `%LOCALAPPDATA%\aaa\serein-mods\sessions-<id>.txt` file as a `last_voice\t...` line (no extra file created on disk; `save_sessions` preserves `last_voice\t...` lines).
+  - If the call ends normally while the app is running (`state.voice.active` becomes `None` after `was_in_call == true`), the `last_voice` line is removed.
+  - If `aaa` restarts or crashes while in voice, once authenticated and gateway-connected (`!state.demo && state.voice.active.is_none()`), `reconnect_last_voice_section` renders a **Last voice channel** card above the account row with **Reconnect** (rejoins via `request_call_audio` + `open_once_started`) and **Dismiss (`×`)** buttons.
+- **Tests:** 3 unit tests in `crates/ui/src/mods.rs` (`mods::last_voice_tests`).
+
+### `0092-upstream-gif-frame-pool-still.patch` — Upstream PR #1409
+- **Source:** `ViceVerse-cz/Serein#1409` (`fix(ui): keep visible GIFs on screen when the inline frame pool is full`)
+- **Files:** `serein-src/crates/ui/src/avatars/media.rs`
+- **Behavior:** When the 128 MiB inline frame pool evicts an animation, it drops only the animation frames and keeps the still texture instead of reverting to the black placeholder.
+
+### `0093-nitro-profile-live-updates.patch` — Live Nitro Profile Invalidation on `USER_UPDATE`
+- **Files:** `serein-src/crates/client-core/src/user_actions.rs`
+- **Problem found:** `ProfileCache` caches profiles for 15 minutes (`CACHE_TTL`), and `USER_UPDATE` (`FriendProfile`) did not invalidate `profile_cache` or refresh an open profile card.
+- **Fix:** `Event::FriendProfile` now calls `self.profile_cache.forget(user)` and `self.refresh_open_profile(user)`, and marks `self.own_profile.reload_required = true` when `user` is the signed-in account (and not currently saving).
+- **Remaining gap for Claude to check later:** `GUILD_MEMBER_UPDATE` in `crates/discord-gateway/src/lib.rs` (`2640`) currently only emits `Permissions::Member` for `owner_id`. Non-owner members who change their per-server Nitro avatar/banner/nick will still keep their cached server profile until `CACHE_TTL` (15 min) expires unless `GUILD_MEMBER_UPDATE` is wired to invalidate `profile_cache` for any updated member.
+
+### `0094-krisp-deepfilternet-label.patch` — Krisp (DeepFilterNet) UI Label
+- **Files:** `serein-src/crates/ui/src/voice.rs`
+- **Research (`Vencord/Vesktop`):** Discord's `discord_krisp.node` is proprietary, DRM-protected native code unavailable to third-party/Electron clients like Vesktop. Serein already ships **DeepFilterNet 3** (`crates/deepfilternet`), a local neural-network noise suppressor.
+- **Change:** Labeled `NoiseSuppression::DeepFilterNet` as `"Krisp (DeepFilterNet)"` in Voice & Video settings and updated the `Automatic` hint to note local Krisp-style neural noise suppression.
+
+---
+
+## 3. Upstream `ViceVerse-cz/Serein` Review Notes
+- **Latest upstream release (`v1.0.0-nightly.20261208.122`):** `serein-src` is based on `v1.0.0-nightly.20261205.116`; `serein-mods/patches` already includes nearly all bug fixes from `20261208.122` (`#1349`, `serde_json 1.0.157`, `#1372`, `#1341`, `#1356`, `#1361`, `#1319`).
+- **PR #1425 (`fix: role mentions, profile role editing, empty categories`):** Saved in `serein-mods/wip/pr-1425-needs-test-updates.patch` (not active). Applied cleanly, but broke 2 existing unit tests (`permissions_tests::member_requests_survive_guild_hydration_and_follow_current_permissions` and `profiles::tests::biography_message_pill_uses_known_server_and_keeps_original_destination`). Needs test reconciliation before enabling.
+- **PR #1413 (`fix(voice): support transport-only encryption on guild Stage channels`):** Conflicts with `0089`/`0090` in `apps/desktop/src/voice.rs`, `apps/desktop/src/watch.rs`, and `crates/discord-voice/src/transport.rs`; needs manual rebase if Stage channels hit 30s DAVE timeouts.
+- **PR #1420 (`video call orientation fix`):** Complements `0079-phone-video-rotation.patch` (passes CVO rotation through async hardware decoders too).
+
+---
+
+## 4. Verification
+- `cargo check --release --locked -p serein --no-default-features`: passed.
+- `cargo test --release --locked --lib -p client-core -p ui`:
+  - `client-core`: **253 passed; 0 failed**
+  - `ui`: **668 passed; 0 failed; 4 ignored** (includes `mods::last_voice_tests`: 3 passed)
+- Note: Running `cargo` with `rust-lld` via `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` without `-Clinker-flavor=lld-link` leaves `*.rcgu.exe` files in `serein-src/`; MSVC `link.exe` (via `vcvars64.bat`) works cleanly.

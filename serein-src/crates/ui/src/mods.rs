@@ -613,6 +613,15 @@ fn save_sessions(account: Option<model::Id>, known: &BTreeSet<String>, names: &B
 		let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
 		text.push_str(&format!("name\t{hash}\t{name}\n"));
 	}
+	if let Ok(existing) = std::fs::read_to_string(&path) {
+		for line in existing.lines() {
+			if line.starts_with("last_voice\t") {
+				text.push_str(line);
+				text.push('\n');
+				break;
+			}
+		}
+	}
 	if let Some(parent) = path.parent() {
 		let _ = std::fs::create_dir_all(parent);
 	}
@@ -1085,5 +1094,232 @@ pub(crate) fn voice_button(ui: &mut egui::Ui, state: &client_core::State) {
 		Voice::Sending => {
 			ui.spinner();
 		}
+	}
+}
+
+// ---- Last voice channel (reconnect after crash or restart) --------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LastVoiceEntry {
+	pub(crate) channel: model::Id,
+	pub(crate) guild: Option<model::Id>,
+	pub(crate) channel_name: String,
+	pub(crate) guild_name: Option<String>,
+}
+
+#[derive(Default)]
+struct LastVoiceState {
+	account: Option<model::Id>,
+	loaded: bool,
+	was_in_call: bool,
+	saved: Option<LastVoiceEntry>,
+}
+
+static LAST_VOICE: LazyLock<Mutex<LastVoiceState>> = LazyLock::new(Default::default);
+
+fn last_voice_lock() -> MutexGuard<'static, LastVoiceState> {
+	LAST_VOICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn sanitize_voice_label(text: &str, max_bytes: usize) -> String {
+	let cleaned: String = text
+		.chars()
+		.map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+		.collect();
+	let trimmed = cleaned.trim();
+	if trimmed.len() <= max_bytes {
+		return trimmed.to_owned();
+	}
+	let mut end = max_bytes;
+	while end > 0 && !trimmed.is_char_boundary(end) {
+		end -= 1;
+	}
+	trimmed[..end].to_owned()
+}
+
+fn format_last_voice(entry: &LastVoiceEntry) -> String {
+	let guild = entry.guild.map_or_else(String::new, |id| id.0.to_string());
+	let channel_name = sanitize_voice_label(&entry.channel_name, 128);
+	let guild_name = entry
+		.guild_name
+		.as_deref()
+		.map(|name| sanitize_voice_label(name, 128))
+		.unwrap_or_default();
+	format!(
+		"last_voice\t{}\t{}\t{}\t{}\n",
+		entry.channel.0, guild, channel_name, guild_name
+	)
+}
+
+fn parse_last_voice(text: &str) -> Option<LastVoiceEntry> {
+	let line = text.lines().find(|line| line.starts_with("last_voice\t"))?;
+	let mut parts = line.splitn(5, '\t');
+	let _tag = parts.next()?;
+	let channel = parts.next()?.trim().parse::<u64>().ok().filter(|&id| id != 0)?;
+	let guild = parts
+		.next()
+		.unwrap_or_default()
+		.trim()
+		.parse::<u64>()
+		.ok()
+		.filter(|&id| id != 0)
+		.map(model::Id);
+	let mut channel_name = sanitize_voice_label(parts.next().unwrap_or_default(), 128);
+	if channel_name.is_empty() {
+		channel_name = if guild.is_some() {
+			"Voice channel".to_owned()
+		} else {
+			"Direct message".to_owned()
+		};
+	}
+	let guild_raw = sanitize_voice_label(parts.next().unwrap_or_default(), 128);
+	let guild_name = (!guild_raw.is_empty()).then_some(guild_raw);
+	Some(LastVoiceEntry {
+		channel: model::Id(channel),
+		guild,
+		channel_name,
+		guild_name,
+	})
+}
+
+fn write_last_voice_to_sessions(account: Option<model::Id>, entry: Option<&LastVoiceEntry>) {
+	let Some(path) = sessions_file(account) else {
+		return;
+	};
+	let mut kept: Vec<String> = std::fs::read_to_string(&path)
+		.ok()
+		.map(|text| {
+			text.lines()
+				.filter(|line| !line.starts_with("last_voice\t"))
+				.map(str::to_owned)
+				.collect()
+		})
+		.unwrap_or_default();
+	if let Some(entry) = entry {
+		kept.push(format_last_voice(entry).trim_end_matches('\n').to_owned());
+	}
+	if kept.is_empty() && !path.exists() {
+		return;
+	}
+	if let Some(parent) = path.parent() {
+		let _ = std::fs::create_dir_all(parent);
+	}
+	let body = if kept.is_empty() {
+		String::new()
+	} else {
+		kept.join("\n") + "\n"
+	};
+	let _ = std::fs::write(path, body);
+}
+
+/// Tracks the active voice channel inside the existing per-account `sessions-<id>.txt` file so a
+/// crash or restart offers a one-click reconnect without creating extra files, while a normal
+/// disconnect clears it.
+pub(crate) fn sync_last_voice(state: &client_core::State) {
+	if state.demo {
+		return;
+	}
+	let account = state.user.as_ref().map(|user| user.id);
+	let mut tracker = last_voice_lock();
+	if tracker.account != account {
+		tracker.account = account;
+		tracker.loaded = false;
+		tracker.was_in_call = false;
+		tracker.saved = None;
+	}
+	if let Some(call) = state.voice.active.as_ref() {
+		if call.phase != client_core::voice::Phase::Failed {
+			tracker.was_in_call = true;
+			let entry = LastVoiceEntry {
+				channel: call.channel,
+				guild: call.guild,
+				channel_name: state
+					.channel(call.channel)
+					.map_or("Direct message", |c| c.name.as_str())
+					.to_owned(),
+				guild_name: call
+					.guild
+					.and_then(|id| state.guild(id))
+					.map(|g| g.name.clone()),
+			};
+			if tracker.saved.as_ref() != Some(&entry) {
+				tracker.saved = Some(entry.clone());
+				write_last_voice_to_sessions(account, Some(&entry));
+			}
+		}
+	} else if tracker.was_in_call {
+		tracker.was_in_call = false;
+		tracker.saved = None;
+		write_last_voice_to_sessions(account, None);
+	} else if !tracker.loaded
+		&& let Some(account) = account
+	{
+		tracker.loaded = true;
+		tracker.saved = sessions_file(Some(account))
+			.and_then(|path| std::fs::read_to_string(path).ok())
+			.and_then(|text| parse_last_voice(&text));
+	}
+}
+
+pub(crate) fn last_voice_candidate(state: &client_core::State) -> Option<LastVoiceEntry> {
+	let tracker = last_voice_lock();
+	let saved = tracker.saved.as_ref()?;
+	let channel_name = state
+		.channel(saved.channel)
+		.map(|c| c.name.clone())
+		.unwrap_or_else(|| saved.channel_name.clone());
+	let guild_name = saved
+		.guild
+		.and_then(|id| state.guild(id).map(|g| g.name.clone()))
+		.or_else(|| saved.guild_name.clone());
+	Some(LastVoiceEntry {
+		channel: saved.channel,
+		guild: saved.guild,
+		channel_name,
+		guild_name,
+	})
+}
+
+pub(crate) fn dismiss_last_voice() {
+	let mut tracker = last_voice_lock();
+	let account = tracker.account;
+	tracker.saved = None;
+	write_last_voice_to_sessions(account, None);
+}
+
+#[cfg(test)]
+mod last_voice_tests {
+	use super::*;
+
+	#[test]
+	fn last_voice_roundtrip_preserves_guild_and_names() {
+		let entry = LastVoiceEntry {
+			channel: model::Id(12345),
+			guild: Some(model::Id(67890)),
+			channel_name: "General\nVoice".to_owned(),
+			guild_name: Some("My Server".to_owned()),
+		};
+		let formatted = format!("known\tabc\n{}", format_last_voice(&entry));
+		let parsed = parse_last_voice(&formatted).expect("valid last-voice entry");
+		assert_eq!(parsed.channel, model::Id(12345));
+		assert_eq!(parsed.guild, Some(model::Id(67890)));
+		assert_eq!(parsed.channel_name, "General Voice");
+		assert_eq!(parsed.guild_name.as_deref(), Some("My Server"));
+	}
+
+	#[test]
+	fn last_voice_dm_defaults_without_names() {
+		let parsed = parse_last_voice("last_voice\t42\t\t\t\n").expect("dm entry");
+		assert_eq!(parsed.channel, model::Id(42));
+		assert_eq!(parsed.guild, None);
+		assert_eq!(parsed.channel_name, "Direct message");
+		assert_eq!(parsed.guild_name, None);
+	}
+
+	#[test]
+	fn last_voice_rejects_missing_or_zero_channel() {
+		assert!(parse_last_voice("").is_none());
+		assert!(parse_last_voice("last_voice\t0\t\t\t\n").is_none());
+		assert!(parse_last_voice("known\tabc\n").is_none());
 	}
 }
