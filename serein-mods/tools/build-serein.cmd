@@ -6,7 +6,7 @@ rem   fast; its exe lands in target\modfast. Leave it out for the full build tha
 setlocal
 call "%~2" >nul 2>nul
 if errorlevel 1 (
-  echo Could not load the Visual Studio build environment from %~2
+  echo Could not load the Visual Studio build environment from "%~2"
   exit /b 1
 )
 if not "%~3"=="" (
