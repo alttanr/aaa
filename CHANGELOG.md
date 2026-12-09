@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### Pending next release (Patch 0104)
+- **Centered Reconnect to Last VC banner (Patch 0104):** Centered the voice-disconnect icon, message, and **Reconnect** button in the top banner, keeping only the `×` dismiss button on the right.
+
 ### Release 9: Pheme 1.20261209.5 (Patches 0102–0103)
 - **Renamed app to Pheme (Patch 0103):** Updated the window title, tray menu/tooltip, Settings version label, Updates page, and updater status messages from `aaa` / `Serein` to `Pheme` (keeping internal update/data paths intact so self-updates keep working).
 - **Top Reconnect to Last VC banner (Patch 0102):** Moved the Reconnect to Last Voice Channel notice from the account dock to a full-width top banner right under the title bar, matching Discord.

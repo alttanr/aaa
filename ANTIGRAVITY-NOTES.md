@@ -72,6 +72,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/apps/desktop/src/main.rs`, `serein-src/apps/desktop/src/updater.rs`, `serein-src/crates/ui/src/updates.rs`, `serein-src/crates/ui/src/settings.rs`, `serein-src/crates/platform/src/tray.rs`
 - **Behavior:** Updates user-facing brand strings (`Serein` / `aaa`) to `Pheme` when `SEREIN_MODS_AAA` is set, while preserving `APP_FOLDER`, `AAA_REPO`, and `aaa.exe` release asset names so delta/zip auto-updates keep working seamlessly.
 
+### `0104-center-reconnect-vc-button.patch` — Center Reconnect Banner Content
+- **Files:** `serein-src/crates/ui/src/voice.rs`
+- **Behavior:** Centers the icon, disconnect text, and **Reconnect** button horizontally in the top notice bar, with `×` on the far right.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes
