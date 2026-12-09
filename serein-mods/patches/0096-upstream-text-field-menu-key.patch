@@ -1,0 +1,516 @@
+diff --git a/crates/ui/src/forum.rs b/crates/ui/src/forum.rs
+index ef6d5657e4..3d2d7e90ef 100644
+--- a/crates/ui/src/forum.rs
++++ b/crates/ui/src/forum.rs
+@@ -165,7 +165,13 @@ impl ForumUi {
+ 		{
+ 			self.draft = None;
+ 		}
++		// An open menu takes Escape first, and so does a field whose menu key was pressed in the
++		// same frame.
+ 		if self.draft.is_some()
++			&& !egui::Popup::is_any_open(ui.ctx())
++			&& ![title_id(), body_id()]
++				.into_iter()
++				.any(|id| crate::text_menu::takes_escape(ui.ctx(), id))
+ 			&& ui
+ 				.ctx()
+ 				.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+@@ -2764,13 +2770,15 @@ mod tests {
+ 		let render = |forum: &mut ForumUi,
+ 		              state: &mut client_core::State,
+ 		              commands: &mut Vec<Command>,
+-		              scratch: &mut Scratch| {
++		              scratch: &mut Scratch,
++		              events: Vec<egui::Event>| {
+ 			let output = ctx.run_ui(
+ 				egui::RawInput {
+ 					screen_rect: Some(egui::Rect::from_min_size(
+ 						egui::Pos2::ZERO,
+ 						egui::vec2(720.0, 640.0),
+ 					)),
++					events,
+ 					..Default::default()
+ 				},
+ 				|ui| {
+@@ -2804,10 +2812,33 @@ mod tests {
+ 			);
+ 			output.drop_without_applying_deltas();
+ 		};
+-		render(&mut forum, &mut state, &mut commands, &mut scratch);
++		render(&mut forum, &mut state, &mut commands, &mut scratch, vec![]);
+ 		forum.start_draft("Roadmap ideas".into());
+-		render(&mut forum, &mut state, &mut commands, &mut scratch);
++		render(&mut forum, &mut state, &mut commands, &mut scratch, vec![]);
+ 		assert!(commands.is_empty(), "rendering never posts by itself");
++		// Escape closes a title menu opened from the keyboard and keeps the draft and the
++		// title's focus, also when both keys land in one frame, as during a stall.
++		let press = |key| egui::Event::Key {
++			key,
++			physical_key: None,
++			pressed: true,
++			repeat: false,
++			modifiers: Default::default(),
++		};
++		for frames in [
++			vec![vec![press(egui::Key::Menu)], vec![press(egui::Key::Escape)]],
++			vec![vec![press(egui::Key::Menu), press(egui::Key::Escape)]],
++		] {
++			ctx.memory_mut(|memory| memory.request_focus(title_id()));
++			render(&mut forum, &mut state, &mut commands, &mut scratch, vec![]);
++			for events in frames {
++				render(&mut forum, &mut state, &mut commands, &mut scratch, events);
++			}
++			render(&mut forum, &mut state, &mut commands, &mut scratch, vec![]);
++			assert!(!egui::Popup::is_any_open(&ctx));
++			assert!(forum.draft.is_some(), "the menu took Escape");
++			assert_eq!(ctx.memory(|memory| memory.focused()), Some(title_id()));
++		}
+ 		// An image without text is still a post; Discord accepts an empty starter body.
+ 		let draft = forum.draft.as_ref().expect("composer stays open");
+ 		let command = state
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 4180134dc4..e2d2349aee 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -4746,7 +4746,9 @@ impl MessagingUi {
+                             && !ime_this_frame
+                             && ctx.memory(|m| {
+                                 m.has_focus(composer_id) || m.had_focus_last_frame(composer_id)
+-                            });
++                            })
++                            // The field's text menu takes Escape before the reply or edit does.
++                            && !text_menu::takes_escape(ctx, composer_id);
+                         self.composer_escape_frame = composer_escape.then_some(composer_id);
+                         cancel_edit |= editing_here
+                             && composer_escape
+@@ -4962,7 +4964,7 @@ impl MessagingUi {
+                                 } else {
+                                     // Visual-order drafts move glyphs away from their chars.
+                                     self.spelling.paint(ui, &output, draft);
+-                                    self.spelling.track_pointer(ctx, composer_id, &output, draft);
++                                    self.spelling.track_menu_target(ctx, composer_id, &output, draft);
+                                 }
+                                 output
+                             }).inner;
+@@ -7553,6 +7555,69 @@ mod composer_tests {
+ 			.memory(|memory| memory.focused())
+ 			.expect("composer focused");
+ 		let rect = ctx.read_response(composer).unwrap().rect;
++		let key = |key| {
++			[true, false]
++				.map(|pressed| egui::Event::Key {
++					key,
++					physical_key: None,
++					pressed,
++					repeat: false,
++					modifiers: Default::default(),
++				})
++				.to_vec()
++		};
++		// The Menu key opens the same menu with a row focused; Escape hands focus back.
++		frame(&mut view, &mut state, key(egui::Key::Menu));
++		let labels = frame(&mut view, &mut state, vec![]);
++		assert!(labels.iter().any(|(text, _)| text == "Paste"), "{labels:?}");
++		assert_ne!(ctx.memory(|memory| memory.focused()), Some(composer));
++		frame(&mut view, &mut state, key(egui::Key::Escape));
++		let labels = frame(&mut view, &mut state, vec![]);
++		assert!(
++			!labels.iter().any(|(text, _)| text == "Paste"),
++			"{labels:?}"
++		);
++		assert_eq!(ctx.memory(|memory| memory.focused()), Some(composer));
++		// While the menu is open, or opening in the same frame, Escape closes it and keeps
++		// the reply; only a later Escape cancels the reply.
++		state.reply = Some(client_core::Reply::to(Id(20)));
++		frame(&mut view, &mut state, vec![]);
++		let replying = ctx.read_response(composer).unwrap().rect;
++		// egui hit-tests a click against the pointer's previous position, so move it first.
++		frame(
++			&mut view,
++			&mut state,
++			vec![egui::Event::PointerMoved(replying.center())],
++		);
++		frame(
++			&mut view,
++			&mut state,
++			click(replying.center(), egui::PointerButton::Secondary),
++		);
++		let labels = frame(&mut view, &mut state, vec![]);
++		assert!(labels.iter().any(|(text, _)| text == "Paste"), "{labels:?}");
++		for escape in [
++			key(egui::Key::Escape),
++			[key(egui::Key::Menu), key(egui::Key::Escape)].concat(),
++		] {
++			frame(&mut view, &mut state, escape);
++			let labels = frame(&mut view, &mut state, vec![]);
++			assert!(
++				!labels.iter().any(|(text, _)| text == "Paste"),
++				"{labels:?}"
++			);
++			assert!(state.reply.is_some(), "the menu took Escape");
++		}
++		// The field kept its focus, so the next Escape is the reply's.
++		assert_eq!(ctx.memory(|memory| memory.focused()), Some(composer));
++		frame(&mut view, &mut state, key(egui::Key::Escape));
++		assert!(state.reply.is_none());
++		frame(&mut view, &mut state, vec![]);
++		frame(
++			&mut view,
++			&mut state,
++			vec![egui::Event::PointerMoved(rect.center())],
++		);
+ 		frame(
+ 			&mut view,
+ 			&mut state,
+@@ -8252,9 +8317,14 @@ mod composer_tests {
+ 				spelling::Dictionary::new("SET UTF-8\n", "2\nhello\nworld\n").unwrap(),
+ 			),
+ 		);
++		view.refocus_composer = true;
+ 		let mut red = 0;
+ 		for _ in 0..3 {
+-			let mut output = ctx.run_ui(Default::default(), |ui| {
++			let input = egui::RawInput {
++				focused: true,
++				..Default::default()
++			};
++			let mut output = ctx.run_ui(input, |ui| {
+ 				view.composer(ui, &mut state, Id(10), &ctx, &mut vec![]);
+ 			});
+ 			output.textures_delta.clear();
+@@ -8266,6 +8336,65 @@ mod composer_tests {
+ 				.count();
+ 		}
+ 		assert_eq!(red, 1, "one squiggle under \"helo\"");
++		// The Menu key corrects the word at the caret: its first suggestion takes focus. A
++		// word with no suggestion focuses Add to dictionary, which hands focus back too.
++		let composer = ctx
++			.memory(|memory| memory.focused())
++			.expect("composer focused");
++		for (draft, caret, expected) in [
++			("helo world ", 2, "hello world "),
++			("hello qxzv ", 8, "hello qxzv "),
++		] {
++			state.drafts.insert(Id(10), draft.into());
++			let mut editor = egui::TextEdit::load_state(&ctx, composer).unwrap();
++			editor
++				.cursor
++				.set_char_range(Some(egui::text::CCursorRange::one(
++					egui::text::CCursor::new(caret),
++				)));
++			editor.store(&ctx, composer);
++			for key in [
++				Some(egui::Key::Menu),
++				None,
++				Some(egui::Key::Enter),
++				None,
++				None,
++			] {
++				let events = key
++					.into_iter()
++					.flat_map(|key| {
++						[true, false].map(|pressed| egui::Event::Key {
++							key,
++							physical_key: None,
++							pressed,
++							repeat: false,
++							modifiers: Default::default(),
++						})
++					})
++					.collect();
++				let mut output = ctx.run_ui(
++					egui::RawInput {
++						events,
++						focused: true,
++						..Default::default()
++					},
++					|ui| {
++						view.composer(ui, &mut state, Id(10), &ctx, &mut vec![]);
++					},
++				);
++				output.textures_delta.clear();
++			}
++			assert_eq!(
++				state.drafts.get(&Id(10)).map(String::as_str),
++				Some(expected)
++			);
++			assert_eq!(
++				ctx.memory(|memory| memory.focused()),
++				Some(composer),
++				"{draft}"
++			);
++		}
++		assert!(view.spelling.misspelled("qxzv", None).is_empty());
+ 		// Logging out keeps the device's spelling settings and dictionaries.
+ 		view.clear();
+ 		assert_eq!(view.spelling.misspelled("helo world ", None).len(), 1);
+diff --git a/crates/ui/src/spelling.rs b/crates/ui/src/spelling.rs
+index 0d580603d5..dcfd2bcc9f 100644
+--- a/crates/ui/src/spelling.rs
++++ b/crates/ui/src/spelling.rs
+@@ -440,25 +440,39 @@ impl Spelling {
+ 		}
+ 	}
+ 
+-	/// Remembers the misspelled word under a secondary click, which the text menu then corrects.
+-	pub(crate) fn track_pointer(
++	/// Remembers the misspelled word under a secondary click, or under the caret when the menu
++	/// key opens the text menu, which the menu then corrects.
++	pub(crate) fn track_menu_target(
+ 		&mut self,
+ 		ctx: &egui::Context,
+ 		id: egui::Id,
+ 		output: &egui::text_edit::TextEditOutput,
+ 		text: &str,
+ 	) {
+-		if !ctx.input(|input| input.pointer.button_pressed(egui::PointerButton::Secondary)) {
++		let keyboard = crate::text_menu::opens_from_keyboard(&output.response);
++		if !keyboard
++			&& !ctx.input(|input| input.pointer.button_pressed(egui::PointerButton::Secondary))
++		{
+ 			return;
+ 		}
+ 		self.target = None;
+-		if !output.response.hovered() || !self.active() {
++		if !self.active() {
+ 			return;
+ 		}
+-		let Some(pointer) = ctx.input(|input| input.pointer.interact_pos()) else {
+-			return;
++		let cursor = if keyboard {
++			let Some(range) = output.cursor_range else {
++				return;
++			};
++			range.primary
++		} else {
++			let Some(pointer) = ctx
++				.input(|input| input.pointer.interact_pos())
++				.filter(|_| output.response.hovered())
++			else {
++				return;
++			};
++			output.galley.cursor_from_pos(pointer - output.galley_pos)
+ 		};
+-		let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
+ 		let index = byte(text, cursor.index.0);
+ 		let Some(range) = self
+ 			.misspelled(text, None)
+@@ -494,6 +508,7 @@ impl Spelling {
+ 		ui: &mut egui::Ui,
+ 		id: egui::Id,
+ 		text: &str,
++		focus: &mut bool,
+ 		correction_fits: impl Fn(&Range<usize>, &str) -> bool,
+ 	) -> Option<(Range<usize>, String)> {
+ 		if !self.loaded {
+@@ -511,34 +526,29 @@ impl Spelling {
+ 				);
+ 			}
+ 			for suggestion in &target.suggestions {
+-				if ui
+-					.add_enabled(
+-						correction_fits(&target.range, suggestion),
+-						egui::Button::new(suggestion),
+-					)
+-					.clicked()
+-				{
++				let fits = correction_fits(&target.range, suggestion);
++				let row = ui.add_enabled(fits, egui::Button::new(suggestion));
++				crate::text_menu::focus_first(&row, fits, focus);
++				if row.clicked() {
+ 					replace = Some((target.range.clone(), suggestion.clone()));
+ 					ui.close();
+ 				}
+ 			}
+ 			ui.separator();
+-			if ui
+-				.button(crate::i18n::translate("spelling-add-to-dictionary"))
+-				.clicked()
+-			{
++			let add = ui.button(crate::i18n::translate("spelling-add-to-dictionary"));
++			crate::text_menu::focus_first(&add, true, focus);
++			if add.clicked() {
+ 				self.add_word(&target.word);
+ 				ui.close();
+ 			}
+ 		}
+ 		let mut enabled = self.settings.enabled;
+-		if ui
+-			.checkbox(
+-				&mut enabled,
+-				crate::i18n::translate("spelling-check-spelling"),
+-			)
+-			.changed()
+-		{
++		let check = ui.checkbox(
++			&mut enabled,
++			crate::i18n::translate("spelling-check-spelling"),
++		);
++		crate::text_menu::focus_first(&check, true, focus);
++		if check.changed() {
+ 			self.set_enabled(enabled);
+ 		}
+ 		ui.menu_button(crate::i18n::translate("spelling-languages"), |ui| {
+diff --git a/crates/ui/src/text_menu.rs b/crates/ui/src/text_menu.rs
+index 931b89b9bb..2194c5f643 100644
+--- a/crates/ui/src/text_menu.rs
++++ b/crates/ui/src/text_menu.rs
+@@ -37,6 +37,37 @@ fn refocus_id(id: egui::Id) -> egui::Id {
+ 	id.with("text-menu-refocus")
+ }
+ 
++/// The Menu key, or Shift+F10 where there is none, opens the focused field's menu at the caret.
++pub(crate) fn menu_key_pressed(input: &egui::InputState) -> bool {
++	input.events.iter().any(|event| {
++		matches!(event, egui::Event::Key { key: egui::Key::Menu, pressed: true, modifiers, .. } if modifiers.is_none())
++			|| matches!(event, egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. } if modifiers.shift_only())
++	})
++}
++
++/// Whether the menu key opens the text menu of the field `response` this frame.
++pub(crate) fn opens_from_keyboard(response: &egui::Response) -> bool {
++	response.has_focus() && !response.context_menu_opened() && response.ctx.input(menu_key_pressed)
++}
++
++/// Whether the text menu of edit `id` takes this frame's Escape: it is open, or the menu key
++/// was pressed for the field this frame. Escape handlers that run before the field is shown
++/// check this. egui drops focus on Escape before the app runs, hence last frame's focus.
++pub(crate) fn takes_escape(ctx: &egui::Context, id: egui::Id) -> bool {
++	ctx.read_response(id)
++		.is_some_and(|response| response.context_menu_opened())
++		|| (ctx.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
++			&& ctx.input(menu_key_pressed))
++}
++
++/// Focuses the first enabled row of a menu opened from the keyboard, so arrows and Enter work.
++/// Pass `enabled` explicitly: a new popup's sizing pass reports every row as disabled.
++pub(crate) fn focus_first(row: &egui::Response, enabled: bool, pending: &mut bool) {
++	if enabled && std::mem::take(pending) {
++		row.request_focus();
++	}
++}
++
+ /// Call before showing the text edit `id`. Returns the selection a menu opening this frame keeps.
+ pub(crate) fn selection_for_menu(ctx: &egui::Context, id: egui::Id) -> Option<CCursorRange> {
+ 	// The click on a menu item lands outside the field, which surrenders its focus that frame,
+@@ -77,8 +108,40 @@ pub(crate) fn show(
+ 	}
+ 	let mut paste = false;
+ 	let mut changed = false;
+-	response.context_menu(|ui| {
+-		let ctx = ui.ctx().clone();
++	let ctx = response.ctx.clone();
++	let popup = egui::Popup::default_response_id(response);
++	let caret = popup.with("caret");
++	let mut keyboard = opens_from_keyboard(response);
++	if keyboard {
++		ctx.input_mut(|input| {
++			input.consume_key(egui::Modifiers::NONE, egui::Key::Menu);
++			input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10);
++		});
++		let at = ctx
++			.output(|output| output.ime.map(|ime| ime.cursor_rect.left_bottom()))
++			.unwrap_or(response.rect.left_bottom());
++		ctx.data_mut(|data| data.insert_temp(caret, at));
++		egui::Popup::open_id(&ctx, popup);
++	} else if response.secondary_clicked() || !egui::Popup::is_id_open(&ctx, popup) {
++		ctx.data_mut(|data| data.remove_temp::<egui::Pos2>(caret));
++	}
++	// Escape closes the menu and drops focus; give it back to the field. Menu and Escape in one
++	// frame open no menu, but egui has already dropped the focus too.
++	let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
++	if escape && egui::Popup::is_id_open(&ctx, popup) {
++		ctx.data_mut(|data| data.insert_temp(refocus_id(id), true));
++	} else if escape
++		&& ctx.input(menu_key_pressed)
++		&& ctx.memory(|memory| memory.had_focus_last_frame(id))
++	{
++		ctx.memory_mut(|memory| memory.request_focus(id));
++	}
++	let menu = egui::Popup::context_menu(response);
++	let menu = match ctx.data(|data| data.get_temp::<egui::Pos2>(caret)) {
++		Some(at) => menu.at_position(at),
++		None => menu,
++	};
++	menu.show(|ui| {
+ 		let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+ 		let selected = state
+ 			.cursor
+@@ -88,16 +151,6 @@ pub(crate) fn show(
+ 				byte(text, start.index.0)..byte(text, end.index.0)
+ 			})
+ 			.filter(|range| !range.is_empty());
+-		// The glyph follows the row's text colour, so it dims when disabled.
+-		let item = |ui: &mut egui::Ui, icon: Icon, key: &str, enabled: bool| {
+-			let button = egui::Button::new((
+-				egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
+-					icons::paint(ui.painter(), icon, args.rect, args.fallback_text_color);
+-				}),
+-				crate::i18n::translate(key),
+-			));
+-			ui.add_enabled(enabled, button).clicked()
+-		};
+ 		let refocus = |ui: &mut egui::Ui| {
+ 			ctx.memory_mut(|memory| memory.request_focus(id));
+ 			ctx.data_mut(|data| data.insert_temp(refocus_id(id), true));
+@@ -105,15 +158,17 @@ pub(crate) fn show(
+ 		};
+ 		if let Some(spelling) = spelling.as_mut()
+ 			&& let Some((range, correction)) =
+-				spelling.spelling.menu(ui, id, text, |range, correction| {
+-					correction_fits(
+-						text,
+-						range,
+-						correction,
+-						spelling.content_limit,
+-						spelling.allow_silent,
+-					)
+-				}) {
++				spelling
++					.spelling
++					.menu(ui, id, text, &mut keyboard, |range, correction| {
++						correction_fits(
++							text,
++							range,
++							correction,
++							spelling.content_limit,
++							spelling.allow_silent,
++						)
++					}) {
+ 			let caret = text[..range.start].chars().count() + correction.chars().count();
+ 			text.replace_range(range, &correction);
+ 			changed = true;
+@@ -124,6 +179,23 @@ pub(crate) fn show(
+ 			refocus(ui);
+ 			return;
+ 		}
++		// A spelling row that closes the menu without an edit, such as Add to dictionary.
++		if ui.will_parent_close() {
++			refocus(ui);
++			return;
++		}
++		// The glyph follows the row's text colour, so it dims when disabled.
++		let mut item = |ui: &mut egui::Ui, icon: Icon, key: &str, enabled: bool| {
++			let button = egui::Button::new((
++				egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
++					icons::paint(ui.painter(), icon, args.rect, args.fallback_text_color);
++				}),
++				crate::i18n::translate(key),
++			));
++			let response = ui.add_enabled(enabled, button);
++			focus_first(&response, enabled, &mut keyboard);
++			response.clicked()
++		};
+ 		if item(ui, Icon::Cut, "text-menu-cut", selected.is_some())
+ 			&& let Some(range) = selected.clone()
+ 		{
+@@ -141,7 +213,7 @@ pub(crate) fn show(
+ 			&& let Some(range) = selected.clone()
+ 		{
+ 			ctx.copy_text(text[range].to_owned());
+-			ui.close();
++			refocus(ui);
+ 		}
+ 		if item(ui, Icon::Paste, "text-menu-paste", paste_enabled) {
+ 			paste = true;

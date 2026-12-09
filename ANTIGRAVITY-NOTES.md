@@ -41,6 +41,18 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Cause:** `create_stage()` opened and locked `.serein-update.lock` in the installation folder, then dropped the lock without removing the file.
 - **Fix:** In `cleanup(directory)`, after `fs::remove_dir(directory)` succeeds, acquire `try_lock()` on `.serein-update.lock` (to avoid racing with an active updater) and remove the file. Also deleted the stale `G:\ai\DISCORD\.serein-update.lock`.
 
+### `0096-upstream-text-field-menu-key.patch` — Upstream PR #1392
+- **Source:** `ViceVerse-cz/Serein#1392` (`fix(ui): open the text field menu with the Menu key or Shift+F10`)
+- **Files:** `crates/ui/src/forum.rs`, `crates/ui/src/lib.rs`, `crates/ui/src/select.rs`, `crates/ui/src/text_menu.rs`
+
+### `0097-upstream-fakeip-dns-downloads.patch` — Upstream PR #1369
+- **Source:** `ViceVerse-cz/Serein#1369` (`fix(extensions): allow FakeIP DNS answers in download checks`)
+- **Files:** `apps/desktop/src/extensions.rs` (exempts `198.18.0.0/15` only)
+
+### `0098-upstream-forum-edit-tags.patch` — Upstream PR #1411
+- **Source:** `ViceVerse-cz/Serein#1411` (`feat(ui): add an Edit Tags submenu to forum post menus`, docs/screenshots stripped)
+- **Files:** `apps/desktop/src/channel_demo.rs`, `crates/client-core/src/channel_actions.rs`, `crates/client-core/src/forum.rs`, `crates/discord-api/src/channel_actions.rs`, `crates/ui/src/post_menu.rs`, `crates/ui/locales/*/main.ftl`
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

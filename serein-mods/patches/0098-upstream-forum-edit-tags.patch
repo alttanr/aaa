@@ -1,0 +1,811 @@
+diff --git a/apps/desktop/src/channel_demo.rs b/apps/desktop/src/channel_demo.rs
+index 9e7921565..763c9154a 100644
+--- a/apps/desktop/src/channel_demo.rs
++++ b/apps/desktop/src/channel_demo.rs
+@@ -57,6 +57,7 @@ pub fn execute(
+ 			| Action::PostArchive(_)
+ 			| Action::PostLock(_)
+ 			| Action::PostRename(_)
++			| Action::PostTag(..)
+ 			| Action::PostPin(_)
+ 			| Action::PostMute(_)
+ 			| Action::PostNotifications(_)) => {
+@@ -71,6 +72,13 @@ pub fn execute(
+ 					Action::PostArchive(value) => details.archived = value,
+ 					Action::PostLock(value) => details.locked = value,
+ 					Action::PostRename(value) => updated.name = value,
++					Action::PostTag(tag, on) => {
++						let applied = &mut updated.tags.get_or_insert_default().applied;
++						applied.retain(|id| *id != tag);
++						if on {
++							applied.push(tag);
++						}
++					}
+ 					Action::PostPin(value) => details.pinned = value,
+ 					Action::PostNotifications(value) => details.level = value,
+ 					Action::PostMute(value) => {
+diff --git a/crates/client-core/src/channel_actions.rs b/crates/client-core/src/channel_actions.rs
+index 525897bc6..bc28cd34f 100644
+--- a/crates/client-core/src/channel_actions.rs
++++ b/crates/client-core/src/channel_actions.rs
+@@ -162,6 +162,8 @@ pub enum Action {
+ 	PostArchive(bool),
+ 	PostLock(bool),
+ 	PostRename(String),
++	/// Adds (`true`) or removes one tag on a forum post, applied to its current tags.
++	PostTag(Id, bool),
+ 	PostPin(bool),
+ 	PostMute(Mute),
+ 	PostNotifications(u8),
+@@ -222,6 +224,7 @@ impl Action {
+ 				matches!(seconds, 900 | 3600 | 10800 | 28800 | 86400)
+ 			}
+ 			Self::Notifications(level) | Self::PostNotifications(level) => *level <= 3,
++			Self::PostTag(tag, _) => tag.0 != 0,
+ 			_ => true,
+ 		}
+ 	}
+@@ -625,6 +628,7 @@ impl State {
+ 							})
+ 					}
+ 					Action::PostRename(_) => self.can_edit_post(channel),
++					Action::PostTag(tag, on) => self.can_toggle_post_tag(channel, *tag, *on),
+ 					Action::CreateThread { message, .. } => {
+ 						self.can_create_thread(channel)
+ 							&& message.is_none_or(|id| {
+@@ -891,6 +895,7 @@ impl State {
+ 					| Action::PostArchive(_)
+ 					| Action::PostLock(_)
+ 					| Action::PostRename(_)
++					| Action::PostTag(..)
+ 					| Action::PostPin(_)
+ 					| Action::PostMute(_)
+ 					| Action::PostNotifications(_),
+@@ -914,6 +919,7 @@ impl State {
+ 							Action::PostLock(value) => details.locked == *value,
+ 							Action::PostPin(value) => details.pinned == *value,
+ 							Action::PostRename(value) => target.name == *value,
++							Action::PostTag(tag, on) => has_tag(target, *tag) == *on,
+ 							Action::PostMute(value) => details.muted == (*value != Mute::Unmute),
+ 							Action::PostNotifications(value) => details.level == *value,
+ 							_ => true,
+@@ -989,20 +995,24 @@ impl State {
+ 				details,
+ 			}) => {
+ 				if observed
+-					&& matches!(action, Action::PostRename(_))
+ 					&& self.is_thread_channel(channel)
+ 					&& self.can_view(channel)
+-					&& self
+-						.channel(channel)
+-						.is_some_and(|c| c.name == updated.name)
+-				{
+-					// The name confirms the rename, but a same-name update can change other details.
++					&& self.channel(channel).is_some_and(|c| match &action {
++						Action::PostRename(_) => c.name == updated.name,
++						Action::PostTag(tag, on) => has_tag(c, *tag) == *on,
++						_ => false,
++					}) {
++					// The echo confirms the edit, but the same update can change other details.
+ 					self.channel_actions.post = None;
+ 				} else if self.is_thread_channel(channel) && self.can_view(channel) && !observed {
+-					if self
++					let renamed = self
+ 						.channel(channel)
+-						.is_some_and(|c| c.name != updated.name)
+-					{
++						.is_some_and(|c| c.name != updated.name);
++					let retagged = matches!(action, Action::PostTag(..) | Action::PostLoad)
++						&& self
++							.channel(channel)
++							.is_some_and(|c| c.tags != updated.tags);
++					if renamed || retagged {
+ 						self.apply(crate::Envelope {
+ 							generation: self.generation,
+ 							event: crate::Event::ChannelChanged(model::ChannelPatch {
+@@ -1010,14 +1020,22 @@ impl State {
+ 								bitrate: Patch::Absent,
+ 								slowmode: Patch::Absent,
+ 								id: channel,
+-								name: Patch::Value(updated.name.clone()),
++								name: if renamed {
++									Patch::Value(updated.name.clone())
++								} else {
++									Patch::Absent
++								},
+ 								icon: Patch::Absent,
+ 								last_message: Patch::Absent,
+ 								parent_id: Patch::Absent,
+ 								position: Patch::Absent,
+ 								kind: Patch::Absent,
+ 								message_count: Patch::Absent,
+-								tags: Patch::Absent,
++								tags: match &updated.tags {
++									_ if !retagged => Patch::Absent,
++									Some(tags) => Patch::Value(tags.clone()),
++									None => Patch::Null,
++								},
+ 							}),
+ 						});
+ 					}
+@@ -1035,12 +1053,12 @@ impl State {
+ 						} else if let Some(index) =
+ 							page.threads.iter().position(|c| c.id == channel)
+ 						{
+-							if page.bytes() - page.threads[index].name.capacity()
+-								+ updated.name.len()
+-								<= model::archives::MAX_BYTES
+-							{
+-								page.threads[index].name = updated.name.clone();
+-							} else {
++							// Archived cards and tag filters read this row, so it follows the
++							// confirmed name and tags within the page's byte budget.
++							let row = &mut page.threads[index];
++							row.name = updated.name.clone();
++							row.tags = updated.tags.clone();
++							if page.bytes() > model::archives::MAX_BYTES {
+ 								view.page = None;
+ 							}
+ 						}
+@@ -1258,6 +1276,12 @@ impl State {
+ 		Ok(())
+ 	}
+ }
++fn has_tag(post: &model::Channel, tag: Id) -> bool {
++	post.tags
++		.as_deref()
++		.is_some_and(|tags| tags.applied.contains(&tag))
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+@@ -1595,6 +1619,163 @@ mod tests {
+ 		);
+ 	}
+ 
++	/// A post owner without Manage Threads toggles plain tags but not moderated or foreign ones,
++	/// and only a refreshed post that reflects the toggle counts as success.
++	#[test]
++	fn a_post_owner_edits_only_the_tags_they_may_apply() {
++		let (mut state, mut thread, details) = owned_post();
++		let tag = |id, moderated| model::forum::Tag {
++			id: Id(id),
++			name: format!("tag {id}"),
++			moderated,
++			emoji_id: None,
++			emoji_name: None,
++		};
++		let forum = state.channels.iter_mut().find(|c| c.id == Id(3)).unwrap();
++		forum.kind = 15;
++		forum.tags = Some(Box::new(model::forum::Tags {
++			available: vec![tag(10, false), tag(11, true), tag(12, false)],
++			..Default::default()
++		}));
++		let applied = |ids: &[u64]| {
++			Some(Box::new(model::forum::Tags {
++				applied: ids.iter().copied().map(Id).collect(),
++				..Default::default()
++			}))
++		};
++		state
++			.channels
++			.iter_mut()
++			.find(|c| c.id == Id(4))
++			.unwrap()
++			.tags = applied(&[10, 11]);
++		state.permissions.clear_cache();
++		assert!(state.is_forum_post(Id(4)));
++		for (tag, on) in [(11, false), (13, true)] {
++			assert!(
++				state
++					.request_channel_action(Id(4), Action::PostTag(Id(tag), on))
++					.is_none(),
++				"{tag} {on}"
++			);
++		}
++		let mut toggle = |state: &mut State, tag, on, response: &[u64]| {
++			let request = state
++				.request_channel_action(Id(4), Action::PostTag(Id(tag), on))
++				.expect("a plain offered tag may be toggled");
++			thread.tags = applied(response);
++			finish(
++				state,
++				request,
++				Ok(Outcome::Post {
++					channel: Box::new(thread.clone()),
++					details,
++				}),
++			);
++			state.channel_action_succeeded(Id(4))
++		};
++		assert!(!toggle(&mut state, 12, true, &[10, 11]));
++		assert!(toggle(&mut state, 12, true, &[11, 10, 12]));
++		let post = state.channel(Id(4)).unwrap();
++		assert_eq!(
++			post.tags.as_ref().unwrap().applied,
++			vec![Id(11), Id(10), Id(12)]
++		);
++
++		// Discord's echo of the edit may arrive first; the matching response is still success.
++		let request = state
++			.request_channel_action(Id(4), Action::PostTag(Id(10), false))
++			.unwrap();
++		state.apply(Envelope {
++			generation: state.generation,
++			event: CoreEvent::ThreadChanged {
++				guild: Id(2),
++				patch: model::ChannelPatch {
++					user_limit: Patch::Absent,
++					bitrate: Patch::Absent,
++					slowmode: Patch::Absent,
++					id: Id(4),
++					name: Patch::Absent,
++					icon: Patch::Absent,
++					last_message: Patch::Absent,
++					parent_id: Patch::Value(Id(3)),
++					position: Patch::Absent,
++					kind: Patch::Value(11),
++					message_count: Patch::Absent,
++					tags: Patch::Value(applied(&[11, 12]).unwrap()),
++				},
++			},
++		});
++		thread.tags = applied(&[11, 12]);
++		finish(
++			&mut state,
++			request,
++			Ok(Outcome::Post {
++				channel: Box::new(thread.clone()),
++				details,
++			}),
++		);
++		assert!(state.channel_action_succeeded(Id(4)));
++
++		// Reloading after a failed refresh picks up tags the write already applied.
++		let request = state
++			.request_channel_action(Id(4), Action::PostLoad)
++			.unwrap();
++		thread.tags = applied(&[11]);
++		finish(
++			&mut state,
++			request,
++			Ok(Outcome::Post {
++				channel: Box::new(thread),
++				details,
++			}),
++		);
++		let post = state.channel(Id(4)).unwrap();
++		assert_eq!(post.tags.as_ref().unwrap().applied, vec![Id(11)]);
++
++		// An archived post's card and the tag filter read its archive row, which follows too.
++		let mut archived = state.channel(Id(4)).unwrap().clone();
++		state.auth = crate::auth::AuthState::Authenticated;
++		state.gateway_connected = true;
++		let guild = state.permissions.guilds.get_mut(&Id(2)).unwrap();
++		guild.roles.as_mut().unwrap()[0].bits |= model::permissions::READ_MESSAGE_HISTORY;
++		state.permissions.clear_cache();
++		assert!(state.can_archive(Id(3), model::archives::Kind::Public));
++		state.archives = Some(crate::archives::View {
++			parent: Id(3),
++			guild: Id(2),
++			kind: model::archives::Kind::Public,
++			before: None,
++			request: 0,
++			loading: false,
++			error: None,
++			page: Some(model::archives::Page {
++				threads: vec![archived.clone()],
++				next: None,
++			}),
++		});
++		let request = state
++			.request_channel_action(Id(4), Action::PostTag(Id(12), true))
++			.unwrap();
++		archived.tags = applied(&[11, 12]);
++		finish(
++			&mut state,
++			request,
++			Ok(Outcome::Post {
++				channel: Box::new(archived),
++				details: PostDetails {
++					archived: true,
++					..details
++				},
++			}),
++		);
++		let page = state.archives.as_ref().unwrap().page.as_ref().unwrap();
++		assert_eq!(
++			page.threads[0].tags.as_ref().unwrap().applied,
++			vec![Id(11), Id(12)]
++		);
++	}
++
+ 	/// Discord echoes this client's own rename as a thread update, often before the response.
+ 	#[test]
+ 	fn renaming_a_post_survives_the_echo_of_its_own_rename() {
+diff --git a/crates/client-core/src/forum.rs b/crates/client-core/src/forum.rs
+index 77d615e72..5977c50d5 100644
+--- a/crates/client-core/src/forum.rs
++++ b/crates/client-core/src/forum.rs
+@@ -143,6 +143,34 @@ impl State {
+ 		!tag.moderated || self.permission(forum, p::MANAGE_THREADS) == Some(true)
+ 	}
+ 
++	/// Whether one tag may be added to or removed from a post: the forum offers it, a
++	/// moderated tag needs Manage Threads either way, and the known limits hold.
++	pub fn can_toggle_post_tag(&self, post: Id, tag: Id, on: bool) -> bool {
++		let Some(channel) = self.channel(post).filter(|_| self.is_forum_post(post)) else {
++			return false;
++		};
++		let Some(forum) = channel.parent_id else {
++			return false;
++		};
++		let offered = self.forum_tags(forum);
++		let Some(tag) = offered.iter().find(|t| t.id == tag) else {
++			return false;
++		};
++		let applied = channel.tags.as_deref().map_or(0, |tags| {
++			tags.applied
++				.iter()
++				.filter(|id| offered.iter().any(|t| t.id == **id))
++				.count()
++		});
++		self.can_edit_post(post)
++			&& self.can_apply_tag(forum, tag)
++			&& if on {
++				applied < model::forum::MAX_APPLIED_TAGS
++			} else {
++				!(self.forum_requires_tag(forum) && applied <= 1)
++			}
++	}
++
+ 	pub fn post_summary(&self, channel: Id) -> Option<&model::forum::Summary> {
+ 		if !self.gateway_connected || !self.can_read_history(channel) {
+ 			return None;
+diff --git a/crates/discord-api/src/channel_actions.rs b/crates/discord-api/src/channel_actions.rs
+index 24a664d65..8ff4900d7 100644
+--- a/crates/discord-api/src/channel_actions.rs
++++ b/crates/discord-api/src/channel_actions.rs
+@@ -92,6 +92,48 @@ fn created_thread_result(bytes: &[u8], guild: Id, parent: Id) -> Result<Outcome,
+ 	})
+ }
+ // GET channel includes the current user's member object for joined threads.
++/// The post's current tags with one added or removed, keeping only tags its forum still offers,
++/// so a toggle never reverts a change made since the menu last loaded.
++fn toggled_tags(
++	post: &model::Channel,
++	forum: &Value,
++	tag: Id,
++	on: bool,
++) -> Result<Vec<Id>, Failure> {
++	let offered: Vec<Id> = forum["available_tags"]
++		.as_array()
++		.into_iter()
++		.flatten()
++		.filter_map(|tag| tag["id"].as_str()?.parse().ok().map(Id))
++		.collect();
++	if !offered.contains(&tag) {
++		return Err(Failure::ProtocolAt("This tag is no longer offered"));
++	}
++	let mut tags: Vec<Id> = post
++		.tags
++		.as_deref()
++		.map_or(&[][..], |tags| tags.applied.as_slice())
++		.iter()
++		.copied()
++		.filter(|id| offered.contains(id) && *id != tag)
++		.collect();
++	if on {
++		tags.push(tag);
++	}
++	if tags.len() > model::forum::MAX_APPLIED_TAGS {
++		return Err(Failure::ProtocolAt("A post can have at most 5 tags"));
++	}
++	// REQUIRE_TAG, read fresh: another editor may have removed the other tags meanwhile.
++	if tags.is_empty()
++		&& forum["flags"]
++			.as_u64()
++			.is_some_and(|flags| flags & 1 << 4 != 0)
++	{
++		return Err(Failure::ProtocolAt("This forum requires a tag"));
++	}
++	Ok(tags)
++}
++
+ fn post_result(bytes: &[u8], guild: Id, channel: Id) -> Result<Outcome, Failure> {
+ 	let Outcome::Channel {
+ 		channel: target, ..
+@@ -490,6 +532,7 @@ impl DiscordApi {
+ 				| Action::PostArchive(_)
+ 				| Action::PostLock(_)
+ 				| Action::PostRename(_)
++				| Action::PostTag(..)
+ 				| Action::PostPin(_)
+ 				| Action::PostMute(_)
+ 				| Action::PostNotifications(_)
+@@ -775,6 +818,11 @@ impl DiscordApi {
+ 				(Method::PATCH, path.clone(), Some(json!({"locked":locked})))
+ 			}
+ 			Action::PostRename(name) => (Method::PATCH, path.clone(), Some(json!({"name":name}))),
++			Action::PostTag(tag, on) => (
++				Method::PATCH,
++				path.clone(),
++				Some(json!({"applied_tags": toggled_tags(target, &parent_value, *tag, *on)?})),
++			),
+ 			Action::PostPin(pinned) => {
+ 				let flags = source
+ 					.get("flags")
+@@ -1011,6 +1059,50 @@ mod tests {
+ 			.unwrap();
+ 		payload
+ 	}
++	/// A toggle applies to the post's current tags, so a tag added elsewhere since the menu
++	/// loaded survives, tags the forum retired are dropped, and a required tag is never removed last.
++	#[test]
++	fn a_tag_toggle_keeps_newer_tags_and_drops_retired_ones() {
++		let forum = json!({"available_tags": [{"id": "1"}, {"id": "2"}, {"id": "3"}, {"id": "x"}]});
++		let post = |applied: &[u64]| model::Channel {
++			tags: Some(Box::new(model::forum::Tags {
++				applied: applied.iter().copied().map(Id).collect(),
++				..Default::default()
++			})),
++			user_limit: None,
++			bitrate: None,
++			slowmode: 0,
++			id: Id(4),
++			guild: Some(Id(2)),
++			parent_id: Some(Id(3)),
++			kind: 11,
++			name: String::new(),
++			position: 0,
++			recipients: vec![],
++			last_message: None,
++			icon: None,
++			member_list_id: None,
++			message_count: None,
++		};
++		assert_eq!(
++			toggled_tags(&post(&[1, 2, 9]), &forum, Id(3), true).unwrap(),
++			vec![Id(1), Id(2), Id(3)]
++		);
++		assert_eq!(
++			toggled_tags(&post(&[1, 2]), &forum, Id(1), false).unwrap(),
++			vec![Id(2)]
++		);
++		assert!(toggled_tags(&post(&[1]), &forum, Id(9), true).is_err());
++		let required = json!({"flags": 16, "available_tags": [{"id": "1"}, {"id": "2"}]});
++		assert_eq!(
++			toggled_tags(&post(&[1, 2]), &required, Id(1), false).unwrap(),
++			vec![Id(2)]
++		);
++		assert!(toggled_tags(&post(&[1]), &required, Id(1), false).is_err());
++		let many = json!({"available_tags": (1..=6).map(|id| json!({"id": id.to_string()})).collect::<Vec<_>>()});
++		assert!(toggled_tags(&post(&[1, 2, 3, 4, 5]), &many, Id(6), true).is_err());
++	}
++
+ 	#[test]
+ 	fn post_details_validate_thread_scope_and_member_flags() {
+ 		let mut value = json!({"id":"4","guild_id":"2","parent_id":"3","type":11,"name":"Post","owner_id":"7","flags":2,"thread_metadata":{"archived":false,"locked":true},"member":{"id":"4","flags":5,"muted":true}});
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index 5514980fb..bd1cd0006 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -2024,6 +2024,8 @@ post-menu-context-delete-thread = Smazat vlákno
+ # Context: context
+ post-menu-context-edit-post = Upravit příspěvek
+ # Context: context
++post-menu-context-edit-tags = Upravit značky
++# Context: context
+ post-menu-context-edit-thread = Upravit vlákno
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Oblíbené položky jsou uloženy v tomto zařízení.
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 3f4e5b59e..135dfd886 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -2014,6 +2014,8 @@ post-menu-context-delete-thread = Thread löschen
+ # Context: context
+ post-menu-context-edit-post = Beitrag bearbeiten
+ # Context: context
++post-menu-context-edit-tags = Tags bearbeiten
++# Context: context
+ post-menu-context-edit-thread = Thread bearbeiten
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Favoriten werden auf diesem Gerät gespeichert.
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index a5d96f9d5..5da3e277d 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -2065,6 +2065,8 @@ post-menu-context-delete-thread = Delete Thread
+ # Context: context
+ post-menu-context-edit-post = Edit Post
+ # Context: context
++post-menu-context-edit-tags = Edit Tags
++# Context: context
+ post-menu-context-edit-thread = Edit Thread
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Favorites are saved on this device.
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index 2d1e86e36..2c92ae27b 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -2014,6 +2014,8 @@ post-menu-context-delete-thread = Eliminar hilo
+ # Context: context
+ post-menu-context-edit-post = Editar publicación
+ # Context: context
++post-menu-context-edit-tags = Editar etiquetas
++# Context: context
+ post-menu-context-edit-thread = Editar hilo
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Los favoritos se guardan en este dispositivo.
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 34b634efc..147bcb877 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -2014,6 +2014,8 @@ post-menu-context-delete-thread = Supprimer le fil de discussion
+ # Context: context
+ post-menu-context-edit-post = Modifier le message
+ # Context: context
++post-menu-context-edit-tags = Modifier les balises
++# Context: context
+ post-menu-context-edit-thread = Modifier le fil de discussion
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Les favoris sont enregistrés sur cet appareil.
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 85bc77d9f..54c419afa 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -2014,6 +2014,8 @@ post-menu-context-delete-thread = Elimina discussione
+ # Context: context
+ post-menu-context-edit-post = Modifica messaggio
+ # Context: context
++post-menu-context-edit-tags = Modifica tag
++# Context: context
+ post-menu-context-edit-thread = Modifica discussione
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = I preferiti vengono salvati su questo dispositivo.
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 4e8c66e56..b469d2d0d 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -1948,6 +1948,8 @@ post-menu-context-delete-thread = スレッドの削除
+ # Context: context
+ post-menu-context-edit-post = 投稿の編集
+ # Context: context
++post-menu-context-edit-tags = タグの編集
++# Context: context
+ post-menu-context-edit-thread = スレッドの編集
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = お気に入りはこのデバイスに保存されます。
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index 769c1f186..304521056 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -1987,6 +1987,8 @@ post-menu-context-delete-thread = 스레드 삭제
+ # Context: context
+ post-menu-context-edit-post = 게시물 편집
+ # Context: context
++post-menu-context-edit-tags = 태그 편집
++# Context: context
+ post-menu-context-edit-thread = 스레드 편집
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = 즐겨찾기는 이 기기에 저장됩니다.
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 94fc72a1b..f2c604960 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -1950,6 +1950,8 @@ post-menu-context-delete-thread = Usuń wątek
+ # Context: context
+ post-menu-context-edit-post = Edytuj post
+ # Context: context
++post-menu-context-edit-tags = Edytuj tagi
++# Context: context
+ post-menu-context-edit-thread = Edytuj wątek
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Ulubione są zapisane na tym urządzeniu.
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index a3e3c3fb7..f2a2d5816 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -2014,6 +2014,8 @@ post-menu-context-delete-thread = Excluir tópico
+ # Context: context
+ post-menu-context-edit-post = Editar postagem
+ # Context: context
++post-menu-context-edit-tags = Editar tags
++# Context: context
+ post-menu-context-edit-thread = Editar tópico
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Os favoritos são salvos neste dispositivo.
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 610a01ff6..1c681cc7a 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -2039,6 +2039,8 @@ post-menu-context-delete-thread = Удалить ветку
+ # Context: context
+ post-menu-context-edit-post = Изменить публикацию
+ # Context: context
++post-menu-context-edit-tags = Изменить теги
++# Context: context
+ post-menu-context-edit-thread = Изменить ветку
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Избранное сохраняется на этом устройстве.
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 02ef39f2c..6d72c4264 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -2015,6 +2015,8 @@ post-menu-context-delete-thread = Konuyu Sil
+ # Context: context
+ post-menu-context-edit-post = Gönderiyi Düzenle
+ # Context: context
++post-menu-context-edit-tags = Etiketleri Düzenle
++# Context: context
+ post-menu-context-edit-thread = Konuyu Düzenle
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Favoriler bu cihaza kaydedilir.
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index 3f94fac49..74f1fc4ad 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -2071,6 +2071,8 @@ post-menu-context-delete-thread = Xóa chủ đề
+ # Context: context
+ post-menu-context-edit-post = Chỉnh sửa bài đăng
+ # Context: context
++post-menu-context-edit-tags = Chỉnh sửa thẻ
++# Context: context
+ post-menu-context-edit-thread = Chỉnh sửa chủ đề
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = Mục yêu thích được lưu trên thiết bị này.
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index 4cbf78474..e57cdf30f 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -2021,6 +2021,8 @@ post-menu-context-delete-thread = 删除帖子
+ # Context: context
+ post-menu-context-edit-post = 编辑贴文
+ # Context: context
++post-menu-context-edit-tags = 编辑标签
++# Context: context
+ post-menu-context-edit-thread = 编辑帖子
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = 最爱会保存在这个设备上。
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index d03e42baf..6ffce97a2 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -2021,6 +2021,8 @@ post-menu-context-delete-thread = 刪除討論串
+ # Context: context
+ post-menu-context-edit-post = 編輯貼文
+ # Context: context
++post-menu-context-edit-tags = 編輯標籤
++# Context: context
+ post-menu-context-edit-thread = 編輯討論串
+ # Context: context
+ post-menu-context-favorites-are-saved-on-this-device = 最愛會儲存在這台裝置上。
+diff --git a/crates/ui/src/post_menu.rs b/crates/ui/src/post_menu.rs
+index 902c80abe..230bc5b43 100644
+--- a/crates/ui/src/post_menu.rs
++++ b/crates/ui/src/post_menu.rs
+@@ -29,6 +29,8 @@ pub(super) struct PostMenu {
+ 	editor: Option<Editor>,
+ 	feedback: Option<Id>,
+ 	failure: Option<Id>,
++	/// A post whose tag change is in flight; its details reload if the change cleared them.
++	retagged: Option<Id>,
+ 	generation: u64,
+ }
+ 
+@@ -192,6 +194,9 @@ impl PostMenu {
+ 				{
+ 					intent = Some(Intent::Edit);
+ 				}
++				if let Some((tag, on)) = tags_menu(ui, state, post.id, available) {
++					intent = Some(Intent::Write(Action::PostTag(tag, on)));
++				}
+ 				if row(ui, "post-menu-context-copy-link", true, false).clicked() {
+ 					if let Some(guild) = post.guild {
+ 						ui.ctx()
+@@ -339,8 +344,11 @@ impl PostMenu {
+ 					}
+ 				}
+ 				if let Some(intent) = intent {
++					// Tags change one at a time, so the menu stays open for the next toggle.
++					if !matches!(intent, Intent::Write(Action::PostTag(..))) {
++						ui.close();
++					}
+ 					self.requested = Some((post.id, intent));
+-					ui.close();
+ 				}
+ 			});
+ 		if shown.is_none() && self.opened == Some(id) {
+@@ -362,6 +370,14 @@ impl PostMenu {
+ 			};
+ 			return;
+ 		}
++		if let Some(id) = self.retagged
++			&& !state.channel_action_pending()
++		{
++			self.retagged = None;
++			if state.post_details(id).is_none() && state.channel_action_succeeded(id) {
++				self.load = Some(id);
++			}
++		}
+ 		if let Some(id) = self.load
+ 			&& !state.channel_action_pending()
+ 		{
+@@ -385,10 +401,16 @@ impl PostMenu {
+ 					}
+ 				}
+ 				Intent::Write(action) => {
+-					let on_fail =
+-						matches!(action, Action::PostMute(_) | Action::PostNotifications(_));
++					let on_fail = matches!(
++						action,
++						Action::PostMute(_) | Action::PostNotifications(_) | Action::PostTag(..)
++					);
++					let retag = matches!(action, Action::PostTag(..));
+ 					if let Some(command) = state.request_channel_action(id, action) {
+ 						commands.push(command);
++						if retag {
++							self.retagged = Some(id);
++						}
+ 						if on_fail {
+ 							self.failure = Some(id);
+ 						} else {
+@@ -591,6 +613,56 @@ impl PostMenu {
+ 	}
+ }
+ 
++/// Toggles the tags a forum offers on one of its posts; returns the tag toggled this frame.
++fn tags_menu(ui: &mut egui::Ui, state: &State, post: Id, available: bool) -> Option<(Id, bool)> {
++	// Archived cards hand over a page copy; the live channel has the latest tags.
++	let channel = state.channel(post)?;
++	let forum = channel.parent_id?;
++	let offered = state.forum_tags(forum);
++	if offered.is_empty() || !state.is_forum_post(post) || !state.can_edit_post(post) {
++		return None;
++	}
++	let applied: &[Id] = channel.tags.as_deref().map_or(&[], |tags| &tags.applied);
++	let mut picked = None;
++	// Stays open while tags are toggled, like the member roles menu.
++	egui::containers::menu::SubMenuButton::new(crate::i18n::translate(
++		"post-menu-context-edit-tags",
++	))
++	.config(
++		egui::containers::menu::MenuConfig::find(ui)
++			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
++	)
++	.ui(ui, |ui| {
++		ui.set_min_width(180.0);
++		egui::ScrollArea::vertical()
++			.max_height(320.0)
++			.show(ui, |ui| {
++				for tag in offered {
++					let on = applied.contains(&tag.id);
++					let allowed = available && state.can_toggle_post_tag(post, tag.id, !on);
++					let label = match (&tag.emoji_id, &tag.emoji_name) {
++						(None, Some(emoji)) => format!("{emoji} {}", tag.name),
++						_ => tag.name.clone(),
++					};
++					let mut checked = on;
++					let response =
++						ui.add_enabled(allowed, egui::Checkbox::new(&mut checked, label));
++					let response = if tag.moderated && !state.can_apply_tag(forum, tag) {
++						response.on_disabled_hover_text(crate::i18n::translate(
++							"forum-post-tags-only-moderators-can-apply-this-tag",
++						))
++					} else {
++						response
++					};
++					if response.clicked() {
++						picked = Some((tag.id, !on));
++					}
++				}
++			});
++	});
++	picked
++}
++
+ /// "Post" inside a forum, "Thread" anywhere else; both use the same bounded channel actions.
+ fn noun(state: &State, channel: Id) -> &'static str {
+ 	if state.is_forum_post(channel) {

@@ -7,6 +7,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### Pending next release (Patches 0096–0098)
+- **Keyboard text-field context menu (Patch 0096, #1392):** Pressing the Menu key or Shift+F10 opens the text field context menu, and Escape closes it without dismissing an open forum draft.
+- **FakeIP DNS support for extension downloads (Patch 0097, #1369):** Allows extension downloads when DNS resolves to `198.18.0.0/15` (used by FakeIP DNS proxies like sing-box / Mihomo) while still blocking all private/loopback/link-local addresses.
+- **Edit Tags in forum post menus (Patch 0098, #1411):** Adds an **Edit Tags** submenu to forum post context menus so moderators/authors can toggle forum post tags directly.
+
 ### Release 7: aaa 1.20261209.3 (Patch 0095)
 - **Cleaner updater cleanup:** `.serein-update.lock` is now removed once the updater finishes cleaning up its staging directory (only when no other updater instance holds the lock).
 
