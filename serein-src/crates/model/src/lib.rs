@@ -1,5 +1,8 @@
 //! UI-neutral session entities. No filesystem or network dependencies.
 pub mod account;
+/// Serein Mods: the name a hidden channel is listed under when Discord withholds its real
+/// name and none is known from before.
+pub const HIDDEN_CHANNEL_NAME: &str = "hidden-channel";
 pub mod application_commands;
 mod image_sharing;
 pub mod polls;

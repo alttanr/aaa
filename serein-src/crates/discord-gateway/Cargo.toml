@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Serein Mods: why a moved call's confirmation is refused, in the opt-in diagnostic log.
+diagnostics.workspace = true
 model.workspace = true
 client-core.workspace = true
 discord-protocol.workspace = true

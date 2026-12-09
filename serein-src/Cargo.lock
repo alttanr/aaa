@@ -1590,6 +1590,7 @@ version = "0.1.0"
 dependencies = [
  "btls",
  "client-core",
+ "diagnostics",
  "discord-protocol",
  "flate2",
  "futures-util",

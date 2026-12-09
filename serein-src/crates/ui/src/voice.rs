@@ -6122,7 +6122,13 @@ impl MessagingUi {
 							true,
 							crate::i18n::translate("voice-connection-title"),
 						));
-						self.voice_latency.popup(connection.on_hover_cursor(egui::CursorIcon::PointingHand));
+						self.voice_latency.popup(
+						connection.on_hover_cursor(egui::CursorIcon::PointingHand),
+						&crate::voice_latency::ConnectionDetails {
+							server: self.voice_server.as_deref(),
+							privacy_code: self.voice_privacy_code.as_deref(),
+						},
+					);
 					}
 					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 						ui.spacing_mut().item_spacing.x = 2.0;

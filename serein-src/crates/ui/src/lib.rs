@@ -715,6 +715,8 @@ pub struct MessagingUi {
 	voice_held_chords: [(u64, Vec<model::KeyChord>); 2],
 	pub voice_privacy_code: Option<String>,
 	pub voice_latency: VoiceLatency,
+	/// Serein Mods: the current call's voice server name, for the Voice Connected popup.
+	pub voice_server: Option<String>,
 	/// Latest media activity, capped at 64 IDs (512 bytes) by the voice host.
 	pub voice_speaking: Vec<Id>,
 	pub notifications_enabled: bool,

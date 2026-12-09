@@ -2887,7 +2887,7 @@ impl State {
 				premium_type,
 				user,
 				guilds,
-				channels,
+				mut channels,
 				permissions,
 				read_state,
 				notifications,
@@ -2895,6 +2895,19 @@ impl State {
 				mut warnings,
 				threads,
 			} = data;
+			// Serein Mods: a hidden channel Discord sends without its name keeps the name it was
+			// known by (from the saved session or before a reconnect).
+			for channel in &mut channels {
+				if channel.name == model::HIDDEN_CHANNEL_NAME
+					&& let Some(known) = self
+						.channels
+						.iter()
+						.find(|known| known.id == channel.id)
+						.filter(|known| known.name != model::HIDDEN_CHANNEL_NAME)
+				{
+					channel.name.clone_from(&known.name);
+				}
+			}
 			self.apply_with_permissions(
 				Envelope {
 					generation: envelope.generation,

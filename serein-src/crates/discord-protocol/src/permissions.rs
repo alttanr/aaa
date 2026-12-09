@@ -415,7 +415,7 @@ fn checked_snapshot(
 			// listed locked: its rule denies viewing (and so joining) to everyone.
 			if !matches!(channel.kind, Some(10..=12)) {
 				let overwrites = if channel.flags & (1 << 17) != 0 {
-					Some(hidden_overwrites(guild.id))
+					Some(hidden_overwrites(overwrites, user))
 				} else {
 					overwrites
 				};
@@ -629,15 +629,20 @@ pub struct ChannelUpdate {
 	pub guild: Option<Id>,
 	pub overwrites: Patch<Vec<p::Overwrite>>,
 }
-/// Serein Mods: the permission rule a hidden (obfuscated) channel is listed with: nobody may
-/// view or join it, so it shows locked and cannot be opened.
-pub fn hidden_overwrites(guild: Id) -> Vec<p::Overwrite> {
-	vec![p::Overwrite {
-		id: guild,
-		kind: 0,
+/// Serein Mods: the permission rules a hidden (obfuscated) channel is listed with: its real
+/// rules, kept so the interface can show who may see it, plus a rule on this account that
+/// denies viewing and joining. A member rule outranks every role rule, so the channel always
+/// shows locked and can never be opened or joined.
+pub fn hidden_overwrites(real: Option<Vec<p::Overwrite>>, user: Id) -> Vec<p::Overwrite> {
+	let mut rules = real.unwrap_or_default();
+	rules.retain(|rule| !(rule.kind == 1 && rule.id == user));
+	rules.push(p::Overwrite {
+		id: user,
+		kind: 1,
 		allow: 0,
 		deny: p::VIEW_CHANNEL | p::CONNECT,
-	}]
+	});
+	rules
 }
 pub fn channel(bytes: &[u8], user: Id) -> Result<Option<ChannelUpdate>, DecodeError> {
 	let channel: Channel = decode(bytes)?;
@@ -647,10 +652,14 @@ pub fn channel(bytes: &[u8], user: Id) -> Result<Option<ChannelUpdate>, DecodeEr
 	}
 	// Serein Mods: a hidden server channel stays listed, locked.
 	if channel.flags & (1 << 17) != 0 && !matches!(channel.kind, Some(10..=12)) {
+		let real = match channel.permission_overwrites {
+			Patch::Value(rows) => overwrites(rows, user).ok(),
+			_ => None,
+		};
 		return Ok(channel.guild_id.map(|guild| ChannelUpdate {
 			id: channel.id,
 			guild: Some(guild),
-			overwrites: Patch::Value(hidden_overwrites(guild)),
+			overwrites: Patch::Value(hidden_overwrites(real, user)),
 		}));
 	}
 	let overwrites = match channel.permission_overwrites {
@@ -772,7 +781,7 @@ mod tests {
 			// joining to everyone; the thread 6 still is not a permission source.
 			assert_eq!(snapshot.channels.len(), 2);
 			let hidden = snapshot.channels.iter().find(|c| c.id == Id(5)).unwrap();
-			assert_eq!(hidden.overwrites, Some(hidden_overwrites(Id(1))));
+			assert_eq!(hidden.overwrites, Some(hidden_overwrites(None, Id(9))));
 			let overwrites = snapshot.channels[0].overwrites.as_ref().unwrap();
 			assert_eq!(
 				overwrites

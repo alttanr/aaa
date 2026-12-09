@@ -167,7 +167,8 @@ impl WatchUpdate {
 			Status::RemoteAudio
 			| Status::Speaking(_)
 			| Status::CameraAvailable(_)
-			| Status::Latency(_) => return false,
+			| Status::Latency(_)
+			| Status::PacketLoss(_) => return false,
 		};
 		self.notice = Some(Notice::Status(status));
 		true

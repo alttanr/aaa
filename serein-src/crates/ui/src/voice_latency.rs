@@ -9,6 +9,15 @@ const SAMPLES: usize = 24;
 pub struct VoiceLatency {
 	millis: [u16; SAMPLES],
 	len: usize,
+	/// Serein Mods: the share of this client's voice packets Discord last reported lost.
+	loss: Option<u8>,
+}
+
+/// Serein Mods: the rest of Discord's Connection Info for the Voice Connected popup.
+pub(crate) struct ConnectionDetails<'a> {
+	pub server: Option<&'a str>,
+	/// Discord's end-to-end encryption (DAVE) is active when the call has a privacy code.
+	pub privacy_code: Option<&'a str>,
 }
 
 impl VoiceLatency {
@@ -21,12 +30,19 @@ impl VoiceLatency {
 		self.millis[self.len - 1] = sample.as_millis().min(u128::from(u16::MAX)) as u16;
 	}
 
-	pub(crate) fn popup(&self, trigger: Response) {
+	/// Serein Mods: records Discord's latest outbound packet loss report, in percent.
+	pub fn set_loss(&mut self, percent: u8) {
+		self.loss = Some(percent.min(100));
+	}
+
+	pub(crate) fn popup(&self, trigger: Response, details: &ConnectionDetails<'_>) {
 		let samples = &self.millis[..self.len];
+		let loss = self.loss;
 		let Some(&last) = samples.last() else {
 			let trigger = trigger.on_hover_text("—");
 			show_popup(&trigger, |ui| {
 				ui.label(i18n::translate("voice-connection-ping-pending"));
+				connection_details(ui, loss, details);
 			});
 			return;
 		};
@@ -48,7 +64,41 @@ impl VoiceLatency {
 				&[("value", &last)],
 			));
 			ui.label(i18n::translate("voice-connection-ping-description"));
+			connection_details(ui, loss, details);
 		});
+	}
+}
+
+/// Serein Mods: outbound packet loss, the voice server and the call's encryption, as Discord's
+/// Connection Info lists them.
+fn connection_details(ui: &mut Ui, loss: Option<u8>, details: &ConnectionDetails<'_>) {
+	let colors = design::palette(ui);
+	ui.label(match loss {
+		Some(percent) => format!("Outbound packet loss rate: {percent}%"),
+		None => "Outbound packet loss rate: waiting for Discord's report".to_owned(),
+	});
+	ui.separator();
+	if let Some(server) = details.server.filter(|server| !server.is_empty()) {
+		ui.label(format!("Server: {server}"));
+	}
+	ui.label("Transport encryption: XChaCha20-Poly1305");
+	match details.privacy_code.filter(|code| !code.is_empty()) {
+		Some(code) => {
+			ui.label("End-to-end encryption: on (DAVE)");
+			ui.label(
+				egui::RichText::new("Voice privacy code")
+					.size(12.0)
+					.color(colors.muted),
+			);
+			ui.add(
+				egui::Label::new(egui::RichText::new(code).monospace().size(12.0))
+					.selectable(true)
+					.wrap(),
+			);
+		}
+		None => {
+			ui.label("End-to-end encryption: not active");
+		}
 	}
 }
 

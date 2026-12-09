@@ -1185,6 +1185,13 @@ impl MessagingUi {
 									)
 								})
 								.inner;
+							// Serein Mods (ShowHiddenChannels): a locked channel shows its details on
+							// hover; it still can't be opened or joined.
+							let response = if access.hidden() && channel.guild.is_some() {
+								response.on_hover_ui(|ui| hidden_channel_card(ui, state, channel))
+							} else {
+								response
+							};
 							let row = rect.shrink2(egui::vec2(0.0, 1.0));
 							if draggable && response.drag_started_by(egui::PointerButton::Primary) {
 								response.dnd_set_drag_payload(ChannelDrag(channel.id));
@@ -2046,6 +2053,104 @@ pub fn debug_thread_navigation_check(state: &mut State) {
 	println!(
 		"Thread debug check passed: image post dispatch permission, created posts, open and joined threads, newest join first."
 	);
+}
+
+/// Serein Mods (ShowHiddenChannels): a locked channel's hover card: its name (or a note that
+/// Discord withheld it), kind, topic, and which roles may see it.
+fn hidden_channel_card(ui: &mut egui::Ui, state: &State, channel: &Channel) {
+	let colors = crate::design::palette(ui);
+	ui.set_max_width(300.0);
+	let kind = match channel.kind {
+		2 => "Voice channel",
+		13 => "Stage channel",
+		4 => "Category",
+		5 => "Announcement channel",
+		15 => "Forum",
+		16 => "Media channel",
+		_ => "Text channel",
+	};
+	let named = channel.name != model::HIDDEN_CHANNEL_NAME;
+	ui.label(
+		egui::RichText::new(if named {
+			channel.name.as_str()
+		} else {
+			"Name not shared by Discord"
+		})
+		.strong()
+		.color(colors.text_strong),
+	);
+	ui.label(
+		egui::RichText::new(format!("{kind} · hidden from you"))
+			.size(12.0)
+			.color(colors.muted),
+	);
+	if let Some(topic) = model::channel_topics::get(channel.id) {
+		ui.add_space(4.0);
+		ui.add(egui::Label::new(egui::RichText::new(topic.as_ref()).size(13.0)).wrap());
+	}
+	let who = who_can_see(state, channel);
+	if !who.is_empty() {
+		ui.add_space(4.0);
+		ui.add(
+			egui::Label::new(
+				egui::RichText::new(format!("Who can see it: {}", who.join(", "))).size(12.0),
+			)
+			.wrap(),
+		);
+	}
+	ui.add_space(2.0);
+	ui.label(
+		egui::RichText::new("You can't open or join it.")
+			.size(12.0)
+			.color(colors.muted),
+	);
+}
+
+/// Roles that may view `channel`, highest first, from its permission rules: "Everyone" when
+/// the @everyone role can, otherwise administrator roles and roles a rule lets in.
+fn who_can_see(state: &State, channel: &Channel) -> Vec<String> {
+	use model::permissions::{ADMINISTRATOR, VIEW_CHANNEL};
+	let Some(guild) = channel.guild else {
+		return Vec::new();
+	};
+	let Some(roles) = state
+		.permissions
+		.guilds
+		.get(&guild)
+		.and_then(|record| record.roles.as_ref())
+	else {
+		return Vec::new();
+	};
+	let rules = state
+		.permissions
+		.channels
+		.get(&channel.id)
+		.and_then(|record| record.overwrites.as_deref())
+		.unwrap_or(&[]);
+	let rule = |id: Id| rules.iter().find(|rule| rule.kind == 0 && rule.id == id);
+	let everyone_bits = roles
+		.iter()
+		.find(|role| role.id == guild)
+		.map_or(0, |role| role.bits);
+	let everyone = rule(guild);
+	if everyone.is_some_and(|rule| rule.allow & VIEW_CHANNEL != 0)
+		|| (everyone_bits & VIEW_CHANNEL != 0
+			&& everyone.is_none_or(|rule| rule.deny & VIEW_CHANNEL == 0))
+	{
+		return vec!["Everyone".into()];
+	}
+	let mut allowed: Vec<_> = roles
+		.iter()
+		.filter(|role| role.id != guild)
+		.filter(|role| {
+			role.bits & ADMINISTRATOR != 0
+				|| rule(role.id).is_some_and(|rule| rule.allow & VIEW_CHANNEL != 0)
+		})
+		.map(|role| (role.position, role.name.clone()))
+		.collect();
+	allowed.sort_by(|a, b| b.0.cmp(&a.0));
+	allowed.truncate(12);
+	allowed.into_iter().map(|(_, name)| name).collect()
 }
 
 #[cfg(test)]

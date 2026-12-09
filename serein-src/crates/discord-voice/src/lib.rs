@@ -89,6 +89,9 @@ pub enum Status {
 	RemoteAudio,
 	/// Round trip on the call's signaling socket. Cleared when the socket is replaced.
 	Latency(Option<std::time::Duration>),
+	/// Serein Mods: the share of this client's voice packets Discord last reported lost, in
+	/// percent (its RTCP reception report).
+	PacketLoss(u8),
 	/// Latest active user IDs, zero-padded to the 64-participant limit.
 	Speaking(Box<[u64; 64]>),
 }

@@ -956,6 +956,11 @@ async fn run_inner(
 					   if let Some(control)=crypto.open_rtcp(&packet[..length]) {
 						   let now=Instant::now();
 						   let _=receive_reports.sender_reports(&control,now.into_std());
+						   // Serein Mods: Discord's report on this client's own voice packets gives
+						   // the outbound packet loss its Connection Info shows.
+						   if let Some(loss)=crate::crypto::Encryption::parse_feedback(&control,ssrc).and_then(|feedback|feedback.loss) {
+							   emit(Status::PacketLoss(((u32::from(loss)*100+128)/256) as u8)).map_err(|_|"Call interface closed")?;
+						   }
 						   if video.announced && let Some(feedback)=crate::crypto::Encryption::parse_feedback(&control,video.ssrc()) && (feedback.keyframe || !feedback.nacks.is_empty()) && now>=camera_keyframe_at {
 							   crate::camera::request_keyframe();
 							   camera_keyframe_at=now+Duration::from_millis(500);
@@ -3783,7 +3788,8 @@ mod tests {
 							if let Some(sender) = waiting_tx.take() { sender.send(()).unwrap(); }
 						}
 						Status::Connecting | Status::Discovering | Status::Securing
-						| Status::TransportReady | Status::Speaking(_) | Status::CameraAvailable(_) => {}
+						| Status::TransportReady | Status::Speaking(_) | Status::CameraAvailable(_)
+						| Status::PacketLoss(_) => {}
 						Status::Latency(_) => unreachable!("latency uses its own queue"),
 					},
 					result = &mut captured_rx, if !captured => {

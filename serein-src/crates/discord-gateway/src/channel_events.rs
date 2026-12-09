@@ -189,10 +189,17 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
 		&& channel.guild_id.is_some_and(|id| id.0 != 0)
 		&& channel.id.0 != 0
 	{
+		// A real name in the update is kept; without one the channel keeps the name it is
+		// already known by (only a channel seen for the first time gets the stand-in).
+		let named = channel
+			.name
+			.as_deref()
+			.is_some_and(|name| !name.trim().is_empty());
 		let restored = channel.into_listed_model();
 		let mut changed = patch.into_model();
-		// Keep the listed stand-in rather than any hidden placeholder name.
-		changed.name = model::Patch::Value(restored.name.clone());
+		if !named {
+			changed.name = model::Patch::Absent;
+		}
 		return Ok(Update {
 			restored: Some(restored),
 			event: Event::ChannelChanged(changed),
@@ -296,7 +303,9 @@ mod tests {
 			permissions,
 			Event::Permissions(client_core::permissions::Event::Channel {
 				overwrites: Patch::Value(ref rules), ..
-			}) if rules[0].deny & model::permissions::VIEW_CHANNEL != 0
+			}) if rules.iter().any(|rule| rule.kind == 1
+				&& rule.id == Id(9)
+				&& rule.deny & model::permissions::VIEW_CHANNEL != 0)
 		));
 		assert!(matches!(
 			create(

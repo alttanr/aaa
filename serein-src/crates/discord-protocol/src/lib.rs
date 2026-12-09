@@ -280,7 +280,7 @@ impl ChannelDto {
 	/// Serein Mods: `into_model`, with a stand-in name when Discord hides the real one.
 	pub fn into_listed_model(mut self) -> model::Channel {
 		if self.is_obfuscated() && self.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
-			self.name = Some("hidden-channel".into());
+			self.name = Some(model::HIDDEN_CHANNEL_NAME.into());
 		}
 		self.into_model()
 	}

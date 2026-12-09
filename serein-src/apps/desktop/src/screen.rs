@@ -684,7 +684,8 @@ impl Screen {
 					Status::RemoteAudio
 					| Status::Speaking(_)
 					| Status::CameraAvailable(_)
-					| Status::Latency(_) => {
+					| Status::Latency(_)
+					| Status::PacketLoss(_) => {
 						return Ok(());
 					}
 				};

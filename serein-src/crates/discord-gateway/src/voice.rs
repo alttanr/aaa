@@ -59,6 +59,11 @@ pub(super) struct Calls {
 	active_session: Option<Secret>,
 	// A candidate is replaceable until this device authenticates its voice transport.
 	session_confirmed: bool,
+	/// Serein Mods: the channel Discord last moved this device's confirmed session into, which
+	/// may be one the account cannot see. While the call is there, events that report the
+	/// channel unavailable (as a hidden channel can look) do not end it; Discord's own voice
+	/// state still does.
+	followed: Option<Id>,
 	negotiation_revision: u64,
 	negotiation_server: Option<(Secret, Option<String>)>,
 	/// Voice servers that came for the confirmed session and may belong to a move Discord has
@@ -119,6 +124,23 @@ impl Calls {
 		self.users.clear();
 	}
 	pub(super) fn invalidate(&mut self, channel: Id) {
+		if self.followed == Some(channel)
+			&& self.active.is_some_and(|(active, _)| active == channel)
+		{
+			diagnostics::record(
+				diagnostics::Category::Call,
+				diagnostics::Level::Info,
+				"moved call kept although its channel reads unavailable",
+			);
+			return;
+		}
+		if self.active.is_some_and(|(active, _)| active == channel) {
+			diagnostics::record(
+				diagnostics::Category::Call,
+				diagnostics::Level::Warn,
+				"call channel became unavailable; call cleared",
+			);
+		}
 		self.allowed.remove(&channel);
 		if self.active.is_some_and(|(active, _)| active == channel) {
 			self.active = None;
@@ -337,15 +359,37 @@ impl Calls {
 		request: u64,
 		revision: u64,
 	) -> Option<Event> {
-		if self.active != Some((channel, request))
-			|| self.allowed.get(&channel) != Some(&self.active_guild)
-			|| self.active_session.is_none()
-			|| self
-				.negotiation_server
-				.as_ref()
-				.is_none_or(|(_, endpoint)| endpoint.is_none())
-			|| self.negotiation_revision != revision
+		// Serein Mods: a refusal says why in the diagnostic log.
+		let refused = if self.active != Some((channel, request)) {
+			Some(if self.active.is_none() {
+				"no active call"
+			} else {
+				"a different call is active"
+			})
+		} else if self.allowed.get(&channel) != Some(&self.active_guild)
+			&& self.followed != Some(channel)
 		{
+			Some("call channel not admitted")
+		} else if self.active_session.is_none() {
+			Some("no voice session")
+		} else if self
+			.negotiation_server
+			.as_ref()
+			.is_none_or(|(_, endpoint)| endpoint.is_none())
+		{
+			Some("no voice server")
+		} else if self.negotiation_revision != revision {
+			Some("superseded negotiation")
+		} else {
+			None
+		};
+		if let Some(reason) = refused {
+			diagnostics::record_fields(
+				diagnostics::Category::Call,
+				diagnostics::Level::Warn,
+				"voice confirmation refused",
+				&[("reason", reason.into())],
+			);
 			return None;
 		}
 		self.session_confirmed = true;
@@ -1036,6 +1080,7 @@ impl Calls {
 					.is_some_and(|active| active.expose() == session.as_str())
 			}) {
 			self.active = Some((channel, request));
+			self.followed = Some(channel);
 			self.stream = None;
 			self.watches.clear();
 			self.camera = false;
@@ -1103,6 +1148,12 @@ impl Calls {
 			});
 		let taken_over = own && (moved || changed_session);
 		if taken_over {
+			diagnostics::record_fields(
+				diagnostics::Category::Call,
+				diagnostics::Level::Warn,
+				"call taken over",
+				&[("moved", moved.into()), ("changed_session", changed_session.into())],
+			);
 			let (channel, request) = self.active.take().expect("confirmed active call");
 			self.active_guild = None;
 			self.active_session = None;
@@ -1149,6 +1200,16 @@ impl Calls {
 			request_to_speak: participant.request_to_speak,
 		}))?;
 		if own && self.active.is_some() && !matches_active {
+			diagnostics::record_fields(
+				diagnostics::Category::Call,
+				diagnostics::Level::Warn,
+				"own voice state left the call",
+				&[
+					("to_channel", state.channel_id.is_some().into()),
+					("admitted", allowed.into()),
+					("same_server", (self.active_guild == state.guild_id).into()),
+				],
+			);
 			self.active = None;
 			self.active_guild = None;
 			self.active_session = None;
@@ -2500,6 +2561,11 @@ mod tests {
 				})
 			]
 		));
+		// Serein Mods: the channel it was moved into reading unavailable (as a hidden channel
+		// can) keeps the call; the confirmation is then still accepted.
+		calls.invalidate(Id(21));
+		assert_eq!(calls.active, Some((Id(21), 5)));
+		assert!(calls.allowed.contains_key(&Id(21)));
 		// Another client's session in an unknown channel is still a takeover.
 		calls
 			.dispatch(

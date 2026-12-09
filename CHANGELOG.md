@@ -7,6 +7,39 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-08
 
+### Being dragged into a voice channel you can't see, second fix (Patch 0089)
+- Release 4 still failed: your log showed the move followed, the new voice server arrived and
+  media connected, but Discord's join was never confirmed within 30 seconds.
+- **Fix:** the gateway now remembers the channel Discord moved your session into. While you're
+  in it, messages that report that channel unavailable (which a channel you can't see can look
+  like) no longer cancel the call. If you really leave or are disconnected, Discord's own voice
+  state still ends it.
+- **Logging:** the diagnostic log now records exactly why a voice confirmation is refused, and
+  every time the gateway clears a call (channel unavailable, your voice state moving elsewhere,
+  or a takeover). If a drag into a hidden channel still fails, the log names the cause.
+- Tests: 73 gateway tests pass, including a new check that a moved call survives its channel
+  reading unavailable.
+
+### Hidden channels show their names and info; Voice Connected shows connection info (Patch 0089)
+- **Names:** a hidden channel shows its real name whenever Discord sends one. When Discord
+  leaves the name out, it keeps the name it was last known by, from your saved session or from
+  before it turned hidden. Only a channel never seen with a name shows "hidden-channel".
+  - Fixes a release 4 bug: a channel you could see that turned hidden without a name was
+    renamed "hidden-channel", wiping its real name.
+- **Info on hover:** hovering a locked channel shows its name (or "Name not shared by
+  Discord"), its type, its topic, and which roles can see it ("Everyone", or the
+  administrator roles and roles its permission rules let in).
+- **Still locked:** a hidden channel keeps its real permission rules now (so the hover card can
+  show who can see it), plus a rule on your own account that denies viewing and joining. A rule
+  on your own account outranks every role rule, so it can never be opened or joined.
+- **Voice Connected:** clicking it shows Discord's Connection Info:
+  - the ping graph, average ping and last ping, as before;
+  - **outbound packet loss rate**, read from Discord's own reports on your voice packets (Serein
+    received them before, but only used them for video);
+  - **server**, the voice server's name;
+  - **encryption**: the transport encryption (XChaCha20-Poly1305) and whether end-to-end
+    encryption (Discord's DAVE) is on, with the voice privacy code.
+
 ### Fixed: hidden channels, and being moved into one (Patch 0088)
 - **What was wrong:** Discord sends channels you can't see with a "hidden" flag, and often no
   real name. Serein treated every flagged channel as gone, which caused two problems:

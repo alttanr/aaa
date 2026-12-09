@@ -1,0 +1,676 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1fb9460..1ce0450 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1590,6 +1590,7 @@ version = "0.1.0"
+ dependencies = [
+  "btls",
+  "client-core",
++ "diagnostics",
+  "discord-protocol",
+  "flate2",
+  "futures-util",
+diff --git a/apps/desktop/src/screen.rs b/apps/desktop/src/screen.rs
+index fddfe2e..1faae64 100644
+--- a/apps/desktop/src/screen.rs
++++ b/apps/desktop/src/screen.rs
+@@ -684,7 +684,8 @@ impl Screen {
+ 					Status::RemoteAudio
+ 					| Status::Speaking(_)
+ 					| Status::CameraAvailable(_)
+-					| Status::Latency(_) => {
++					| Status::Latency(_)
++					| Status::PacketLoss(_) => {
+ 						return Ok(());
+ 					}
+ 				};
+diff --git a/apps/desktop/src/voice.rs b/apps/desktop/src/voice.rs
+index f7bc21a..9892ed5 100644
+--- a/apps/desktop/src/voice.rs
++++ b/apps/desktop/src/voice.rs
+@@ -1214,6 +1214,7 @@ impl Voice {
+ 			ui.voice_camera_preview = None;
+ 			ui.voice_camera_status = "";
+ 			ui.voice_privacy_code = None;
++			ui.voice_server = None;
+ 		}
+ 		// Remote camera textures exist only for live media and are always dropped together
+ 		// with the ids the view borrows, so no tile can draw a freed texture.
+@@ -1305,6 +1306,20 @@ impl Voice {
+ 			) || ui.voice_ptm_active;
+ 			let input_enabled = state.can_speak(pending.channel);
+ 			let waited = pending.started.elapsed().as_millis() as u64;
++			// Serein Mods: the voice server's name, for the Voice Connected popup.
++			ui.voice_server = pending.server.as_ref().map(|(_, endpoint)| {
++				let host = endpoint
++					.trim_start_matches("wss://")
++					.split(['/', '?'])
++					.next()
++					.unwrap_or_default();
++				host.rsplit_once(':')
++					.filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
++					.map_or(host, |(name, _)| name)
++					.chars()
++					.take(128)
++					.collect()
++			});
+ 			match self.start_media(runtime, pending, ui, ctx, listen_only, input_enabled) {
+ 				Ok(()) => note(Level::Info, "media started", &[("wait_ms", waited.into())]),
+ 				// Initial unconfirmed candidates can belong to another device. Only a rejoin
+@@ -2248,6 +2263,12 @@ impl Voice {
+ 							status_wake.request_repaint();
+ 							return Ok(());
+ 						}
++						// Serein Mods: shown in the Voice Connected popup.
++						Status::PacketLoss(loss) => {
++							latency_send.send_modify(|latency| latency.set_loss(loss));
++							status_wake.request_repaint();
++							return Ok(());
++						}
+ 						Status::Speaking(users) => {
+ 							speaking.send_replace(*users);
+ 							status_wake.request_repaint();
+diff --git a/apps/desktop/src/watch.rs b/apps/desktop/src/watch.rs
+index f7007c2..27ff239 100644
+--- a/apps/desktop/src/watch.rs
++++ b/apps/desktop/src/watch.rs
+@@ -167,7 +167,8 @@ impl WatchUpdate {
+ 			Status::RemoteAudio
+ 			| Status::Speaking(_)
+ 			| Status::CameraAvailable(_)
+-			| Status::Latency(_) => return false,
++			| Status::Latency(_)
++			| Status::PacketLoss(_) => return false,
+ 		};
+ 		self.notice = Some(Notice::Status(status));
+ 		true
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index 6906c50..7c56fe9 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -2887,7 +2887,7 @@ impl State {
+ 				premium_type,
+ 				user,
+ 				guilds,
+-				channels,
++				mut channels,
+ 				permissions,
+ 				read_state,
+ 				notifications,
+@@ -2895,6 +2895,19 @@ impl State {
+ 				mut warnings,
+ 				threads,
+ 			} = data;
++			// Serein Mods: a hidden channel Discord sends without its name keeps the name it was
++			// known by (from the saved session or before a reconnect).
++			for channel in &mut channels {
++				if channel.name == model::HIDDEN_CHANNEL_NAME
++					&& let Some(known) = self
++						.channels
++						.iter()
++						.find(|known| known.id == channel.id)
++						.filter(|known| known.name != model::HIDDEN_CHANNEL_NAME)
++				{
++					channel.name.clone_from(&known.name);
++				}
++			}
+ 			self.apply_with_permissions(
+ 				Envelope {
+ 					generation: envelope.generation,
+diff --git a/crates/discord-gateway/Cargo.toml b/crates/discord-gateway/Cargo.toml
+index d8e10e0..01094f8 100644
+--- a/crates/discord-gateway/Cargo.toml
++++ b/crates/discord-gateway/Cargo.toml
+@@ -5,6 +5,8 @@ edition.workspace = true
+ license.workspace = true
+ 
+ [dependencies]
++# Serein Mods: why a moved call's confirmation is refused, in the opt-in diagnostic log.
++diagnostics.workspace = true
+ model.workspace = true
+ client-core.workspace = true
+ discord-protocol.workspace = true
+diff --git a/crates/discord-gateway/src/channel_events.rs b/crates/discord-gateway/src/channel_events.rs
+index c035db4..f413697 100644
+--- a/crates/discord-gateway/src/channel_events.rs
++++ b/crates/discord-gateway/src/channel_events.rs
+@@ -189,10 +189,17 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
+ 		&& channel.guild_id.is_some_and(|id| id.0 != 0)
+ 		&& channel.id.0 != 0
+ 	{
++		// A real name in the update is kept; without one the channel keeps the name it is
++		// already known by (only a channel seen for the first time gets the stand-in).
++		let named = channel
++			.name
++			.as_deref()
++			.is_some_and(|name| !name.trim().is_empty());
+ 		let restored = channel.into_listed_model();
+ 		let mut changed = patch.into_model();
+-		// Keep the listed stand-in rather than any hidden placeholder name.
+-		changed.name = model::Patch::Value(restored.name.clone());
++		if !named {
++			changed.name = model::Patch::Absent;
++		}
+ 		return Ok(Update {
+ 			restored: Some(restored),
+ 			event: Event::ChannelChanged(changed),
+@@ -296,7 +303,9 @@ mod tests {
+ 			permissions,
+ 			Event::Permissions(client_core::permissions::Event::Channel {
+ 				overwrites: Patch::Value(ref rules), ..
+-			}) if rules[0].deny & model::permissions::VIEW_CHANNEL != 0
++			}) if rules.iter().any(|rule| rule.kind == 1
++				&& rule.id == Id(9)
++				&& rule.deny & model::permissions::VIEW_CHANNEL != 0)
+ 		));
+ 		assert!(matches!(
+ 			create(
+diff --git a/crates/discord-gateway/src/voice.rs b/crates/discord-gateway/src/voice.rs
+index 9a0b681..14b1a57 100644
+--- a/crates/discord-gateway/src/voice.rs
++++ b/crates/discord-gateway/src/voice.rs
+@@ -59,6 +59,11 @@ pub(super) struct Calls {
+ 	active_session: Option<Secret>,
+ 	// A candidate is replaceable until this device authenticates its voice transport.
+ 	session_confirmed: bool,
++	/// Serein Mods: the channel Discord last moved this device's confirmed session into, which
++	/// may be one the account cannot see. While the call is there, events that report the
++	/// channel unavailable (as a hidden channel can look) do not end it; Discord's own voice
++	/// state still does.
++	followed: Option<Id>,
+ 	negotiation_revision: u64,
+ 	negotiation_server: Option<(Secret, Option<String>)>,
+ 	/// Voice servers that came for the confirmed session and may belong to a move Discord has
+@@ -119,6 +124,23 @@ impl Calls {
+ 		self.users.clear();
+ 	}
+ 	pub(super) fn invalidate(&mut self, channel: Id) {
++		if self.followed == Some(channel)
++			&& self.active.is_some_and(|(active, _)| active == channel)
++		{
++			diagnostics::record(
++				diagnostics::Category::Call,
++				diagnostics::Level::Info,
++				"moved call kept although its channel reads unavailable",
++			);
++			return;
++		}
++		if self.active.is_some_and(|(active, _)| active == channel) {
++			diagnostics::record(
++				diagnostics::Category::Call,
++				diagnostics::Level::Warn,
++				"call channel became unavailable; call cleared",
++			);
++		}
+ 		self.allowed.remove(&channel);
+ 		if self.active.is_some_and(|(active, _)| active == channel) {
+ 			self.active = None;
+@@ -337,15 +359,37 @@ impl Calls {
+ 		request: u64,
+ 		revision: u64,
+ 	) -> Option<Event> {
+-		if self.active != Some((channel, request))
+-			|| self.allowed.get(&channel) != Some(&self.active_guild)
+-			|| self.active_session.is_none()
+-			|| self
+-				.negotiation_server
+-				.as_ref()
+-				.is_none_or(|(_, endpoint)| endpoint.is_none())
+-			|| self.negotiation_revision != revision
++		// Serein Mods: a refusal says why in the diagnostic log.
++		let refused = if self.active != Some((channel, request)) {
++			Some(if self.active.is_none() {
++				"no active call"
++			} else {
++				"a different call is active"
++			})
++		} else if self.allowed.get(&channel) != Some(&self.active_guild)
++			&& self.followed != Some(channel)
++		{
++			Some("call channel not admitted")
++		} else if self.active_session.is_none() {
++			Some("no voice session")
++		} else if self
++			.negotiation_server
++			.as_ref()
++			.is_none_or(|(_, endpoint)| endpoint.is_none())
+ 		{
++			Some("no voice server")
++		} else if self.negotiation_revision != revision {
++			Some("superseded negotiation")
++		} else {
++			None
++		};
++		if let Some(reason) = refused {
++			diagnostics::record_fields(
++				diagnostics::Category::Call,
++				diagnostics::Level::Warn,
++				"voice confirmation refused",
++				&[("reason", reason.into())],
++			);
+ 			return None;
+ 		}
+ 		self.session_confirmed = true;
+@@ -1036,6 +1080,7 @@ impl Calls {
+ 					.is_some_and(|active| active.expose() == session.as_str())
+ 			}) {
+ 			self.active = Some((channel, request));
++			self.followed = Some(channel);
+ 			self.stream = None;
+ 			self.watches.clear();
+ 			self.camera = false;
+@@ -1103,6 +1148,12 @@ impl Calls {
+ 			});
+ 		let taken_over = own && (moved || changed_session);
+ 		if taken_over {
++			diagnostics::record_fields(
++				diagnostics::Category::Call,
++				diagnostics::Level::Warn,
++				"call taken over",
++				&[("moved", moved.into()), ("changed_session", changed_session.into())],
++			);
+ 			let (channel, request) = self.active.take().expect("confirmed active call");
+ 			self.active_guild = None;
+ 			self.active_session = None;
+@@ -1149,6 +1200,16 @@ impl Calls {
+ 			request_to_speak: participant.request_to_speak,
+ 		}))?;
+ 		if own && self.active.is_some() && !matches_active {
++			diagnostics::record_fields(
++				diagnostics::Category::Call,
++				diagnostics::Level::Warn,
++				"own voice state left the call",
++				&[
++					("to_channel", state.channel_id.is_some().into()),
++					("admitted", allowed.into()),
++					("same_server", (self.active_guild == state.guild_id).into()),
++				],
++			);
+ 			self.active = None;
+ 			self.active_guild = None;
+ 			self.active_session = None;
+@@ -2500,6 +2561,11 @@ mod tests {
+ 				})
+ 			]
+ 		));
++		// Serein Mods: the channel it was moved into reading unavailable (as a hidden channel
++		// can) keeps the call; the confirmation is then still accepted.
++		calls.invalidate(Id(21));
++		assert_eq!(calls.active, Some((Id(21), 5)));
++		assert!(calls.allowed.contains_key(&Id(21)));
+ 		// Another client's session in an unknown channel is still a takeover.
+ 		calls
+ 			.dispatch(
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index cb39a85..1b301bf 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -280,7 +280,7 @@ impl ChannelDto {
+ 	/// Serein Mods: `into_model`, with a stand-in name when Discord hides the real one.
+ 	pub fn into_listed_model(mut self) -> model::Channel {
+ 		if self.is_obfuscated() && self.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
+-			self.name = Some("hidden-channel".into());
++			self.name = Some(model::HIDDEN_CHANNEL_NAME.into());
+ 		}
+ 		self.into_model()
+ 	}
+diff --git a/crates/discord-protocol/src/permissions.rs b/crates/discord-protocol/src/permissions.rs
+index dafaf1c..df0cffa 100644
+--- a/crates/discord-protocol/src/permissions.rs
++++ b/crates/discord-protocol/src/permissions.rs
+@@ -415,7 +415,7 @@ fn checked_snapshot(
+ 			// listed locked: its rule denies viewing (and so joining) to everyone.
+ 			if !matches!(channel.kind, Some(10..=12)) {
+ 				let overwrites = if channel.flags & (1 << 17) != 0 {
+-					Some(hidden_overwrites(guild.id))
++					Some(hidden_overwrites(overwrites, user))
+ 				} else {
+ 					overwrites
+ 				};
+@@ -629,15 +629,20 @@ pub struct ChannelUpdate {
+ 	pub guild: Option<Id>,
+ 	pub overwrites: Patch<Vec<p::Overwrite>>,
+ }
+-/// Serein Mods: the permission rule a hidden (obfuscated) channel is listed with: nobody may
+-/// view or join it, so it shows locked and cannot be opened.
+-pub fn hidden_overwrites(guild: Id) -> Vec<p::Overwrite> {
+-	vec![p::Overwrite {
+-		id: guild,
+-		kind: 0,
++/// Serein Mods: the permission rules a hidden (obfuscated) channel is listed with: its real
++/// rules, kept so the interface can show who may see it, plus a rule on this account that
++/// denies viewing and joining. A member rule outranks every role rule, so the channel always
++/// shows locked and can never be opened or joined.
++pub fn hidden_overwrites(real: Option<Vec<p::Overwrite>>, user: Id) -> Vec<p::Overwrite> {
++	let mut rules = real.unwrap_or_default();
++	rules.retain(|rule| !(rule.kind == 1 && rule.id == user));
++	rules.push(p::Overwrite {
++		id: user,
++		kind: 1,
+ 		allow: 0,
+ 		deny: p::VIEW_CHANNEL | p::CONNECT,
+-	}]
++	});
++	rules
+ }
+ pub fn channel(bytes: &[u8], user: Id) -> Result<Option<ChannelUpdate>, DecodeError> {
+ 	let channel: Channel = decode(bytes)?;
+@@ -647,10 +652,14 @@ pub fn channel(bytes: &[u8], user: Id) -> Result<Option<ChannelUpdate>, DecodeEr
+ 	}
+ 	// Serein Mods: a hidden server channel stays listed, locked.
+ 	if channel.flags & (1 << 17) != 0 && !matches!(channel.kind, Some(10..=12)) {
++		let real = match channel.permission_overwrites {
++			Patch::Value(rows) => overwrites(rows, user).ok(),
++			_ => None,
++		};
+ 		return Ok(channel.guild_id.map(|guild| ChannelUpdate {
+ 			id: channel.id,
+ 			guild: Some(guild),
+-			overwrites: Patch::Value(hidden_overwrites(guild)),
++			overwrites: Patch::Value(hidden_overwrites(real, user)),
+ 		}));
+ 	}
+ 	let overwrites = match channel.permission_overwrites {
+@@ -772,7 +781,7 @@ mod tests {
+ 			// joining to everyone; the thread 6 still is not a permission source.
+ 			assert_eq!(snapshot.channels.len(), 2);
+ 			let hidden = snapshot.channels.iter().find(|c| c.id == Id(5)).unwrap();
+-			assert_eq!(hidden.overwrites, Some(hidden_overwrites(Id(1))));
++			assert_eq!(hidden.overwrites, Some(hidden_overwrites(None, Id(9))));
+ 			let overwrites = snapshot.channels[0].overwrites.as_ref().unwrap();
+ 			assert_eq!(
+ 				overwrites
+diff --git a/crates/discord-voice/src/lib.rs b/crates/discord-voice/src/lib.rs
+index f0afacc..a760b8e 100644
+--- a/crates/discord-voice/src/lib.rs
++++ b/crates/discord-voice/src/lib.rs
+@@ -89,6 +89,9 @@ pub enum Status {
+ 	RemoteAudio,
+ 	/// Round trip on the call's signaling socket. Cleared when the socket is replaced.
+ 	Latency(Option<std::time::Duration>),
++	/// Serein Mods: the share of this client's voice packets Discord last reported lost, in
++	/// percent (its RTCP reception report).
++	PacketLoss(u8),
+ 	/// Latest active user IDs, zero-padded to the 64-participant limit.
+ 	Speaking(Box<[u64; 64]>),
+ }
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index 5575be8..f240e7b 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -956,6 +956,11 @@ async fn run_inner(
+ 					   if let Some(control)=crypto.open_rtcp(&packet[..length]) {
+ 						   let now=Instant::now();
+ 						   let _=receive_reports.sender_reports(&control,now.into_std());
++						   // Serein Mods: Discord's report on this client's own voice packets gives
++						   // the outbound packet loss its Connection Info shows.
++						   if let Some(loss)=crate::crypto::Encryption::parse_feedback(&control,ssrc).and_then(|feedback|feedback.loss) {
++							   emit(Status::PacketLoss(((u32::from(loss)*100+128)/256) as u8)).map_err(|_|"Call interface closed")?;
++						   }
+ 						   if video.announced && let Some(feedback)=crate::crypto::Encryption::parse_feedback(&control,video.ssrc()) && (feedback.keyframe || !feedback.nacks.is_empty()) && now>=camera_keyframe_at {
+ 							   crate::camera::request_keyframe();
+ 							   camera_keyframe_at=now+Duration::from_millis(500);
+@@ -3783,7 +3788,8 @@ mod tests {
+ 							if let Some(sender) = waiting_tx.take() { sender.send(()).unwrap(); }
+ 						}
+ 						Status::Connecting | Status::Discovering | Status::Securing
+-						| Status::TransportReady | Status::Speaking(_) | Status::CameraAvailable(_) => {}
++						| Status::TransportReady | Status::Speaking(_) | Status::CameraAvailable(_)
++						| Status::PacketLoss(_) => {}
+ 						Status::Latency(_) => unreachable!("latency uses its own queue"),
+ 					},
+ 					result = &mut captured_rx, if !captured => {
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index 9ead3d4..e7545c2 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -1,5 +1,8 @@
+ //! UI-neutral session entities. No filesystem or network dependencies.
+ pub mod account;
++/// Serein Mods: the name a hidden channel is listed under when Discord withholds its real
++/// name and none is known from before.
++pub const HIDDEN_CHANNEL_NAME: &str = "hidden-channel";
+ pub mod application_commands;
+ mod image_sharing;
+ pub mod polls;
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index 3ae0ca0..82e3b46 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -1185,6 +1185,13 @@ impl MessagingUi {
+ 									)
+ 								})
+ 								.inner;
++							// Serein Mods (ShowHiddenChannels): a locked channel shows its details on
++							// hover; it still can't be opened or joined.
++							let response = if access.hidden() && channel.guild.is_some() {
++								response.on_hover_ui(|ui| hidden_channel_card(ui, state, channel))
++							} else {
++								response
++							};
+ 							let row = rect.shrink2(egui::vec2(0.0, 1.0));
+ 							if draggable && response.drag_started_by(egui::PointerButton::Primary) {
+ 								response.dnd_set_drag_payload(ChannelDrag(channel.id));
+@@ -2048,6 +2055,104 @@ pub fn debug_thread_navigation_check(state: &mut State) {
+ 	);
+ }
+ 
++/// Serein Mods (ShowHiddenChannels): a locked channel's hover card: its name (or a note that
++/// Discord withheld it), kind, topic, and which roles may see it.
++fn hidden_channel_card(ui: &mut egui::Ui, state: &State, channel: &Channel) {
++	let colors = crate::design::palette(ui);
++	ui.set_max_width(300.0);
++	let kind = match channel.kind {
++		2 => "Voice channel",
++		13 => "Stage channel",
++		4 => "Category",
++		5 => "Announcement channel",
++		15 => "Forum",
++		16 => "Media channel",
++		_ => "Text channel",
++	};
++	let named = channel.name != model::HIDDEN_CHANNEL_NAME;
++	ui.label(
++		egui::RichText::new(if named {
++			channel.name.as_str()
++		} else {
++			"Name not shared by Discord"
++		})
++		.strong()
++		.color(colors.text_strong),
++	);
++	ui.label(
++		egui::RichText::new(format!("{kind} · hidden from you"))
++			.size(12.0)
++			.color(colors.muted),
++	);
++	if let Some(topic) = model::channel_topics::get(channel.id) {
++		ui.add_space(4.0);
++		ui.add(egui::Label::new(egui::RichText::new(topic.as_ref()).size(13.0)).wrap());
++	}
++	let who = who_can_see(state, channel);
++	if !who.is_empty() {
++		ui.add_space(4.0);
++		ui.add(
++			egui::Label::new(
++				egui::RichText::new(format!("Who can see it: {}", who.join(", "))).size(12.0),
++			)
++			.wrap(),
++		);
++	}
++	ui.add_space(2.0);
++	ui.label(
++		egui::RichText::new("You can't open or join it.")
++			.size(12.0)
++			.color(colors.muted),
++	);
++}
++
++/// Roles that may view `channel`, highest first, from its permission rules: "Everyone" when
++/// the @everyone role can, otherwise administrator roles and roles a rule lets in.
++fn who_can_see(state: &State, channel: &Channel) -> Vec<String> {
++	use model::permissions::{ADMINISTRATOR, VIEW_CHANNEL};
++	let Some(guild) = channel.guild else {
++		return Vec::new();
++	};
++	let Some(roles) = state
++		.permissions
++		.guilds
++		.get(&guild)
++		.and_then(|record| record.roles.as_ref())
++	else {
++		return Vec::new();
++	};
++	let rules = state
++		.permissions
++		.channels
++		.get(&channel.id)
++		.and_then(|record| record.overwrites.as_deref())
++		.unwrap_or(&[]);
++	let rule = |id: Id| rules.iter().find(|rule| rule.kind == 0 && rule.id == id);
++	let everyone_bits = roles
++		.iter()
++		.find(|role| role.id == guild)
++		.map_or(0, |role| role.bits);
++	let everyone = rule(guild);
++	if everyone.is_some_and(|rule| rule.allow & VIEW_CHANNEL != 0)
++		|| (everyone_bits & VIEW_CHANNEL != 0
++			&& everyone.is_none_or(|rule| rule.deny & VIEW_CHANNEL == 0))
++	{
++		return vec!["Everyone".into()];
++	}
++	let mut allowed: Vec<_> = roles
++		.iter()
++		.filter(|role| role.id != guild)
++		.filter(|role| {
++			role.bits & ADMINISTRATOR != 0
++				|| rule(role.id).is_some_and(|rule| rule.allow & VIEW_CHANNEL != 0)
++		})
++		.map(|role| (role.position, role.name.clone()))
++		.collect();
++	allowed.sort_by(|a, b| b.0.cmp(&a.0));
++	allowed.truncate(12);
++	allowed.into_iter().map(|(_, name)| name).collect()
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 77442b6..0f293c3 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -715,6 +715,8 @@ pub struct MessagingUi {
+ 	voice_held_chords: [(u64, Vec<model::KeyChord>); 2],
+ 	pub voice_privacy_code: Option<String>,
+ 	pub voice_latency: VoiceLatency,
++	/// Serein Mods: the current call's voice server name, for the Voice Connected popup.
++	pub voice_server: Option<String>,
+ 	/// Latest media activity, capped at 64 IDs (512 bytes) by the voice host.
+ 	pub voice_speaking: Vec<Id>,
+ 	pub notifications_enabled: bool,
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index ac61b86..29156de 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -6122,7 +6122,13 @@ impl MessagingUi {
+ 							true,
+ 							crate::i18n::translate("voice-connection-title"),
+ 						));
+-						self.voice_latency.popup(connection.on_hover_cursor(egui::CursorIcon::PointingHand));
++						self.voice_latency.popup(
++						connection.on_hover_cursor(egui::CursorIcon::PointingHand),
++						&crate::voice_latency::ConnectionDetails {
++							server: self.voice_server.as_deref(),
++							privacy_code: self.voice_privacy_code.as_deref(),
++						},
++					);
+ 					}
+ 					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ 						ui.spacing_mut().item_spacing.x = 2.0;
+diff --git a/crates/ui/src/voice_latency.rs b/crates/ui/src/voice_latency.rs
+index c062c61..c7c5d5f 100644
+--- a/crates/ui/src/voice_latency.rs
++++ b/crates/ui/src/voice_latency.rs
+@@ -9,6 +9,15 @@ const SAMPLES: usize = 24;
+ pub struct VoiceLatency {
+ 	millis: [u16; SAMPLES],
+ 	len: usize,
++	/// Serein Mods: the share of this client's voice packets Discord last reported lost.
++	loss: Option<u8>,
++}
++
++/// Serein Mods: the rest of Discord's Connection Info for the Voice Connected popup.
++pub(crate) struct ConnectionDetails<'a> {
++	pub server: Option<&'a str>,
++	/// Discord's end-to-end encryption (DAVE) is active when the call has a privacy code.
++	pub privacy_code: Option<&'a str>,
+ }
+ 
+ impl VoiceLatency {
+@@ -21,12 +30,19 @@ impl VoiceLatency {
+ 		self.millis[self.len - 1] = sample.as_millis().min(u128::from(u16::MAX)) as u16;
+ 	}
+ 
+-	pub(crate) fn popup(&self, trigger: Response) {
++	/// Serein Mods: records Discord's latest outbound packet loss report, in percent.
++	pub fn set_loss(&mut self, percent: u8) {
++		self.loss = Some(percent.min(100));
++	}
++
++	pub(crate) fn popup(&self, trigger: Response, details: &ConnectionDetails<'_>) {
+ 		let samples = &self.millis[..self.len];
++		let loss = self.loss;
+ 		let Some(&last) = samples.last() else {
+ 			let trigger = trigger.on_hover_text("—");
+ 			show_popup(&trigger, |ui| {
+ 				ui.label(i18n::translate("voice-connection-ping-pending"));
++				connection_details(ui, loss, details);
+ 			});
+ 			return;
+ 		};
+@@ -48,10 +64,44 @@ impl VoiceLatency {
+ 				&[("value", &last)],
+ 			));
+ 			ui.label(i18n::translate("voice-connection-ping-description"));
++			connection_details(ui, loss, details);
+ 		});
+ 	}
+ }
+ 
++/// Serein Mods: outbound packet loss, the voice server and the call's encryption, as Discord's
++/// Connection Info lists them.
++fn connection_details(ui: &mut Ui, loss: Option<u8>, details: &ConnectionDetails<'_>) {
++	let colors = design::palette(ui);
++	ui.label(match loss {
++		Some(percent) => format!("Outbound packet loss rate: {percent}%"),
++		None => "Outbound packet loss rate: waiting for Discord's report".to_owned(),
++	});
++	ui.separator();
++	if let Some(server) = details.server.filter(|server| !server.is_empty()) {
++		ui.label(format!("Server: {server}"));
++	}
++	ui.label("Transport encryption: XChaCha20-Poly1305");
++	match details.privacy_code.filter(|code| !code.is_empty()) {
++		Some(code) => {
++			ui.label("End-to-end encryption: on (DAVE)");
++			ui.label(
++				egui::RichText::new("Voice privacy code")
++					.size(12.0)
++					.color(colors.muted),
++			);
++			ui.add(
++				egui::Label::new(egui::RichText::new(code).monospace().size(12.0))
++					.selectable(true)
++					.wrap(),
++			);
++		}
++		None => {
++			ui.label("End-to-end encryption: not active");
++		}
++	}
++}
++
+ fn milliseconds(millis: u32) -> String {
+ 	i18n::translate_args(
+ 		"voice-connection-ping-value",

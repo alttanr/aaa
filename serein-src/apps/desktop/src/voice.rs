@@ -1214,6 +1214,7 @@ impl Voice {
 			ui.voice_camera_preview = None;
 			ui.voice_camera_status = "";
 			ui.voice_privacy_code = None;
+			ui.voice_server = None;
 		}
 		// Remote camera textures exist only for live media and are always dropped together
 		// with the ids the view borrows, so no tile can draw a freed texture.
@@ -1305,6 +1306,20 @@ impl Voice {
 			) || ui.voice_ptm_active;
 			let input_enabled = state.can_speak(pending.channel);
 			let waited = pending.started.elapsed().as_millis() as u64;
+			// Serein Mods: the voice server's name, for the Voice Connected popup.
+			ui.voice_server = pending.server.as_ref().map(|(_, endpoint)| {
+				let host = endpoint
+					.trim_start_matches("wss://")
+					.split(['/', '?'])
+					.next()
+					.unwrap_or_default();
+				host.rsplit_once(':')
+					.filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+					.map_or(host, |(name, _)| name)
+					.chars()
+					.take(128)
+					.collect()
+			});
 			match self.start_media(runtime, pending, ui, ctx, listen_only, input_enabled) {
 				Ok(()) => note(Level::Info, "media started", &[("wait_ms", waited.into())]),
 				// Initial unconfirmed candidates can belong to another device. Only a rejoin
@@ -2245,6 +2260,12 @@ impl Voice {
 							} else {
 								latency_send.send_replace(ui::VoiceLatency::default());
 							}
+							status_wake.request_repaint();
+							return Ok(());
+						}
+						// Serein Mods: shown in the Voice Connected popup.
+						Status::PacketLoss(loss) => {
+							latency_send.send_modify(|latency| latency.set_loss(loss));
 							status_wake.request_repaint();
 							return Ok(());
 						}
