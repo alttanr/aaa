@@ -33,7 +33,7 @@ pub(crate) const VERSION: &str = match option_env!("SEREIN_MODS_AAA_VERSION") {
 	None => env!("CARGO_PKG_VERSION"),
 };
 /// What the status lines call this app.
-const APP: &str = if AAA { "aaa" } else { "Serein" };
+const APP: &str = if AAA { "Pheme" } else { "Serein" };
 fn releases_url() -> String {
 	if AAA {
 		format!("https://api.github.com/repos/{AAA_REPO}/releases")

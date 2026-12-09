@@ -722,7 +722,15 @@ impl MessagingUi {
 				}
 				ui.add_space(12.0);
 				ui.label(
-					RichText::new(format!("Serein {}", self.build.version))
+					RichText::new(format!(
+						"{} {}",
+						if option_env!("SEREIN_MODS_AAA").is_some() {
+							"Pheme"
+						} else {
+							"Serein"
+						},
+						self.build.version
+					))
 						.size(12.0)
 						.color(colors.muted),
 				);

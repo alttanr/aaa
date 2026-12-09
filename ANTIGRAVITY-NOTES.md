@@ -68,6 +68,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/ui/src/lib.rs`, `serein-src/crates/ui/src/voice.rs`
 - **Behavior:** Moved `reconnect_last_voice_section` from the bottom-left account dock to `reconnect_last_voice_banner` (`egui::Panel::top("serein-mods-reconnect-vc")`, 34 px blurple bar right under the title bar / streamer mode banner).
 
+### `0103-rename-app-to-pheme.patch` — Rename Display Name to Pheme
+- **Files:** `serein-src/apps/desktop/src/main.rs`, `serein-src/apps/desktop/src/updater.rs`, `serein-src/crates/ui/src/updates.rs`, `serein-src/crates/ui/src/settings.rs`, `serein-src/crates/platform/src/tray.rs`
+- **Behavior:** Updates user-facing brand strings (`Serein` / `aaa`) to `Pheme` when `SEREIN_MODS_AAA` is set, while preserving `APP_FOLDER`, `AAA_REPO`, and `aaa.exe` release asset names so delta/zip auto-updates keep working seamlessly.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

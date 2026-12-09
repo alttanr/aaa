@@ -1,6 +1,12 @@
 //! Opt-out native tray icon. Minimizing keeps its normal window behavior; the application
 //! decides what closing does: hide when supported, otherwise ask the compositor to minimize.
 
+const TRAY_APP_NAME: &str = if option_env!("SEREIN_MODS_AAA").is_some() {
+	"Pheme"
+} else {
+	"Serein"
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Event {
@@ -114,9 +120,23 @@ impl MenuState {
 		if !rows.is_empty() {
 			rows.push(Row::Separator);
 		}
-		rows.push(action("Show Serein", Event::Show));
+		rows.push(action(
+			if option_env!("SEREIN_MODS_AAA").is_some() {
+				"Show Pheme"
+			} else {
+				"Show Serein"
+			},
+			Event::Show,
+		));
 		#[cfg(target_os = "linux")]
-		rows.push(action("Minimize Serein", Event::Minimize));
+		rows.push(action(
+			if option_env!("SEREIN_MODS_AAA").is_some() {
+				"Minimize Pheme"
+			} else {
+				"Minimize Serein"
+			},
+			Event::Minimize,
+		));
 		rows.push(Row::Separator);
 		rows.push(Row::Action {
 			label: "Mute",
@@ -138,8 +158,22 @@ impl MenuState {
 			enabled: self.call.is_some(),
 		});
 		rows.push(Row::Separator);
-		rows.push(action("Restart Serein", Event::Restart));
-		rows.push(action("Quit Serein", Event::Quit));
+		rows.push(action(
+			if option_env!("SEREIN_MODS_AAA").is_some() {
+				"Restart Pheme"
+			} else {
+				"Restart Serein"
+			},
+			Event::Restart,
+		));
+		rows.push(action(
+			if option_env!("SEREIN_MODS_AAA").is_some() {
+				"Quit Pheme"
+			} else {
+				"Quit Serein"
+			},
+			Event::Quit,
+		));
 		rows
 	}
 }
@@ -357,7 +391,7 @@ mod native {
 				},
 				..Default::default()
 			};
-			for (slot, unit) in data.szTip.iter_mut().zip("Serein".encode_utf16()) {
+			for (slot, unit) in data.szTip.iter_mut().zip(super::TRAY_APP_NAME.encode_utf16()) {
 				*slot = unit;
 			}
 			let tray = Self {
@@ -450,11 +484,20 @@ mod native {
 	}
 
 	fn voice_state_tip(state: super::VoiceState) -> &'static str {
-		match state {
-			super::VoiceState::Unmuted => "Serein",
-			super::VoiceState::Speaking => "Serein (Speaking)",
-			super::VoiceState::Muted => "Serein (Muted)",
-			super::VoiceState::Deafened => "Serein (Deafened)",
+		if option_env!("SEREIN_MODS_AAA").is_some() {
+			match state {
+				super::VoiceState::Unmuted => "Pheme",
+				super::VoiceState::Speaking => "Pheme (Speaking)",
+				super::VoiceState::Muted => "Pheme (Muted)",
+				super::VoiceState::Deafened => "Pheme (Deafened)",
+			}
+		} else {
+			match state {
+				super::VoiceState::Unmuted => "Serein",
+				super::VoiceState::Speaking => "Serein (Speaking)",
+				super::VoiceState::Muted => "Serein (Muted)",
+				super::VoiceState::Deafened => "Serein (Deafened)",
+			}
 		}
 	}
 

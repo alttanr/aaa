@@ -638,7 +638,7 @@ fn main() -> eframe::Result {
 		..Default::default()
 	};
 	let result = eframe::run_native(
-		"Serein",
+		if updater::AAA { "Pheme" } else { "Serein" },
 		options,
 		Box::new(move |cc| {
 			let mut desktop = Desktop::new(

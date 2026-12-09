@@ -396,7 +396,7 @@ impl MessagingUi {
 						ui.label(
 							design::semibold(
 								ui,
-								format!("{} {}", if AAA { "aaa" } else { "Serein" }, self.build.version),
+								format!("{} {}", if AAA { "Pheme" } else { "Serein" }, self.build.version),
 								17.0,
 							)
 								.color(colors.text_strong),
@@ -710,7 +710,7 @@ impl MessagingUi {
 				if index > 0 {
 					design::card_divider(ui);
 				}
-				let title = format!("{} {}", if AAA { "aaa" } else { "Serein" }, entry.version);
+				let title = format!("{} {}", if AAA { "Pheme" } else { "Serein" }, entry.version);
 				egui::CollapsingHeader::new(
 					design::semibold(ui, &title, 14.0).color(colors.text_strong),
 				)

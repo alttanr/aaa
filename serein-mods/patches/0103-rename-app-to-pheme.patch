@@ -1,0 +1,172 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 24b88ad..1d3fd15 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -638,7 +638,7 @@ fn main() -> eframe::Result {
+ 		..Default::default()
+ 	};
+ 	let result = eframe::run_native(
+-		"Serein",
++		if updater::AAA { "Pheme" } else { "Serein" },
+ 		options,
+ 		Box::new(move |cc| {
+ 			let mut desktop = Desktop::new(
+diff --git a/apps/desktop/src/updater.rs b/apps/desktop/src/updater.rs
+index 3b8b4ac..86e2360 100644
+--- a/apps/desktop/src/updater.rs
++++ b/apps/desktop/src/updater.rs
+@@ -33,7 +33,7 @@ pub(crate) const VERSION: &str = match option_env!("SEREIN_MODS_AAA_VERSION") {
+ 	None => env!("CARGO_PKG_VERSION"),
+ };
+ /// What the status lines call this app.
+-const APP: &str = if AAA { "aaa" } else { "Serein" };
++const APP: &str = if AAA { "Pheme" } else { "Serein" };
+ fn releases_url() -> String {
+ 	if AAA {
+ 		format!("https://api.github.com/repos/{AAA_REPO}/releases")
+diff --git a/crates/platform/src/tray.rs b/crates/platform/src/tray.rs
+index 50434bc..3d1759d 100644
+--- a/crates/platform/src/tray.rs
++++ b/crates/platform/src/tray.rs
+@@ -1,6 +1,12 @@
+ //! Opt-out native tray icon. Minimizing keeps its normal window behavior; the application
+ //! decides what closing does: hide when supported, otherwise ask the compositor to minimize.
+ 
++const TRAY_APP_NAME: &str = if option_env!("SEREIN_MODS_AAA").is_some() {
++	"Pheme"
++} else {
++	"Serein"
++};
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ #[repr(u8)]
+ pub enum Event {
+@@ -114,9 +120,23 @@ impl MenuState {
+ 		if !rows.is_empty() {
+ 			rows.push(Row::Separator);
+ 		}
+-		rows.push(action("Show Serein", Event::Show));
++		rows.push(action(
++			if option_env!("SEREIN_MODS_AAA").is_some() {
++				"Show Pheme"
++			} else {
++				"Show Serein"
++			},
++			Event::Show,
++		));
+ 		#[cfg(target_os = "linux")]
+-		rows.push(action("Minimize Serein", Event::Minimize));
++		rows.push(action(
++			if option_env!("SEREIN_MODS_AAA").is_some() {
++				"Minimize Pheme"
++			} else {
++				"Minimize Serein"
++			},
++			Event::Minimize,
++		));
+ 		rows.push(Row::Separator);
+ 		rows.push(Row::Action {
+ 			label: "Mute",
+@@ -138,8 +158,22 @@ impl MenuState {
+ 			enabled: self.call.is_some(),
+ 		});
+ 		rows.push(Row::Separator);
+-		rows.push(action("Restart Serein", Event::Restart));
+-		rows.push(action("Quit Serein", Event::Quit));
++		rows.push(action(
++			if option_env!("SEREIN_MODS_AAA").is_some() {
++				"Restart Pheme"
++			} else {
++				"Restart Serein"
++			},
++			Event::Restart,
++		));
++		rows.push(action(
++			if option_env!("SEREIN_MODS_AAA").is_some() {
++				"Quit Pheme"
++			} else {
++				"Quit Serein"
++			},
++			Event::Quit,
++		));
+ 		rows
+ 	}
+ }
+@@ -357,7 +391,7 @@ mod native {
+ 				},
+ 				..Default::default()
+ 			};
+-			for (slot, unit) in data.szTip.iter_mut().zip("Serein".encode_utf16()) {
++			for (slot, unit) in data.szTip.iter_mut().zip(super::TRAY_APP_NAME.encode_utf16()) {
+ 				*slot = unit;
+ 			}
+ 			let tray = Self {
+@@ -450,11 +484,20 @@ mod native {
+ 	}
+ 
+ 	fn voice_state_tip(state: super::VoiceState) -> &'static str {
+-		match state {
+-			super::VoiceState::Unmuted => "Serein",
+-			super::VoiceState::Speaking => "Serein (Speaking)",
+-			super::VoiceState::Muted => "Serein (Muted)",
+-			super::VoiceState::Deafened => "Serein (Deafened)",
++		if option_env!("SEREIN_MODS_AAA").is_some() {
++			match state {
++				super::VoiceState::Unmuted => "Pheme",
++				super::VoiceState::Speaking => "Pheme (Speaking)",
++				super::VoiceState::Muted => "Pheme (Muted)",
++				super::VoiceState::Deafened => "Pheme (Deafened)",
++			}
++		} else {
++			match state {
++				super::VoiceState::Unmuted => "Serein",
++				super::VoiceState::Speaking => "Serein (Speaking)",
++				super::VoiceState::Muted => "Serein (Muted)",
++				super::VoiceState::Deafened => "Serein (Deafened)",
++			}
+ 		}
+ 	}
+ 
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index 9e786e5..e9c2852 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -722,7 +722,15 @@ impl MessagingUi {
+ 				}
+ 				ui.add_space(12.0);
+ 				ui.label(
+-					RichText::new(format!("Serein {}", self.build.version))
++					RichText::new(format!(
++						"{} {}",
++						if option_env!("SEREIN_MODS_AAA").is_some() {
++							"Pheme"
++						} else {
++							"Serein"
++						},
++						self.build.version
++					))
+ 						.size(12.0)
+ 						.color(colors.muted),
+ 				);
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 954afc8..8517053 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -396,7 +396,7 @@ impl MessagingUi {
+ 						ui.label(
+ 							design::semibold(
+ 								ui,
+-								format!("{} {}", if AAA { "aaa" } else { "Serein" }, self.build.version),
++								format!("{} {}", if AAA { "Pheme" } else { "Serein" }, self.build.version),
+ 								17.0,
+ 							)
+ 								.color(colors.text_strong),
+@@ -710,7 +710,7 @@ impl MessagingUi {
+ 				if index > 0 {
+ 					design::card_divider(ui);
+ 				}
+-				let title = format!("{} {}", if AAA { "aaa" } else { "Serein" }, entry.version);
++				let title = format!("{} {}", if AAA { "Pheme" } else { "Serein" }, entry.version);
+ 				egui::CollapsingHeader::new(
+ 					design::semibold(ui, &title, 14.0).color(colors.text_strong),
+ 				)
