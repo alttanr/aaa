@@ -38,13 +38,13 @@ jobs:
         run: |
           set -euo pipefail
           tag="$(tr -d '\r\n' < tag.txt)"
-          if ! [[ "$tag" =~ ^v1\.[0-9]{8}\.[0-9]+$ ]]; then
+          if ! [[ "$tag" =~ ^v1\.[0-9]+\.[0-9]+$ ]]; then
             echo "Unexpected tag: $tag"; exit 1
           fi
           zip="aaa-${tag}-Windows-X64.zip"
           test -f "$zip"
           # An optional patch from the previous release: aaa-<tag>-from-<previous tag>.patch.
-          patch="$(ls | grep -E "^aaa-${tag//./\\.}-from-v1\.[0-9]{8}\.[0-9]+\.patch$" || true)"
+          patch="$(ls | grep -E "^aaa-${tag//./\\.}-from-v1\.[0-9]+\.[0-9]+\.patch$" || true)"
           expected="SHA256SUMS.txt ${zip} notes.md${patch:+ $patch} tag.txt "
           test "$(ls | LC_ALL=C sort | tr '\n' ' ')" = "$(echo $expected | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')"
           # The aaa.exe line is for checking a patched result; that file is not uploaded.
@@ -54,7 +54,7 @@ jobs:
           unzip -Z1 "$zip" | grep -qx 'aaa.exe'
           test "$(unzip -Z1 "$zip" | wc -l)" -eq 1
           gh release create "$tag" "$zip" SHA256SUMS.txt ${patch:+"$patch"} \
-            --repo "$GITHUB_REPOSITORY" --title "aaa ${tag#v}" --notes-file notes.md --target main
+            --repo "$GITHUB_REPOSITORY" --title "Pheme ${tag#v}" --notes-file notes.md --target main
 
       - name: Remove the upload branch
         if: always()

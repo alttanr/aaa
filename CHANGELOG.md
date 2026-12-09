@@ -7,32 +7,27 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
-### Release 10: Pheme 1.20261209.6 (Patches 0104–0105)
-- **New Pheme DM button icon (Patch 0105):** Replaced the Serein mark on the Direct Messages button (server rail & compact bar) and Updates page badge with the new Pheme logo.
-- **Centered Reconnect to Last VC banner (Patch 0104):** Centered the voice-disconnect icon, message, and **Reconnect** button in the top banner, keeping only the `×` dismiss button on the right.
-
-### Release 9: Pheme 1.20261209.5 (Patches 0102–0103)
-- **Renamed app to Pheme (Patch 0103):** Updated the window title, tray menu/tooltip, Settings version label, Updates page, and updater status messages from `aaa` / `Serein` to `Pheme` (keeping internal update/data paths intact so self-updates keep working).
-- **Top Reconnect to Last VC banner (Patch 0102):** Moved the Reconnect to Last Voice Channel notice from the account dock to a full-width top banner right under the title bar, matching Discord.
-
-### Release 8: aaa 1.20261209.4 (Patches 0096–0101)
+### Pheme 1.1.0 (Patches 0100–0105)
+- **Rebranded to Pheme (Patches 0103, 0105):** Updated the window title, tray menu/tooltip, Settings version label, Updates page, Direct Messages button, and custom glitch chat-bubble logo (Patch 0100).
+- **Top Reconnect to Last VC banner (Patches 0102, 0104):** Centered full-width top notice bar under the title bar after a crash or restart.
 - **In-app changelog (Patch 0101):** Added a collapsible **Changelog** section directly on the Updates settings page so past releases, fixes, and patches remain readable even when already up to date.
-- **Keyboard text-field context menu (Patch 0096, #1392):** Pressing the Menu key or Shift+F10 opens the text field context menu, and Escape closes it without dismissing an open forum draft.
-- **FakeIP DNS support for extension downloads (Patch 0097, #1369):** Allows extension downloads when DNS resolves to `198.18.0.0/15` (used by FakeIP DNS proxies like sing-box / Mihomo) while still blocking all private/loopback/link-local addresses.
-- **Edit Tags in forum post menus (Patch 0098, #1411):** Adds an **Edit Tags** submenu to forum post context menus so moderators/authors can toggle forum post tags directly.
-- **Ignore key repeat on Mute/Deafen toggles (Patch 0099):** Prevents holding a Toggle Mute or Toggle Deafen keybind past the OS key-repeat delay from firing mute and unmute back-to-back.
-- **Custom app logo (Patch 0100):** Updated `packaging/windows/serein.png`, `packaging/windows/Serein.ico`, and `assets/brand/serein-1024.png` with the custom glitch chat-bubble logo.
 
-### Release 7: aaa 1.20261209.3 (Patch 0095)
+### 1.0.5 (Patches 0096–0099)
+- **Ignore key repeat on Mute/Deafen toggles (Patch 0099):** Prevents holding a Toggle Mute or Toggle Deafen keybind past the OS key-repeat delay from firing mute and unmute back-to-back.
+- **Edit Tags in forum post menus (Patch 0098, #1411):** Adds an **Edit Tags** submenu to forum post context menus so moderators/authors can toggle forum post tags directly.
+- **FakeIP DNS support for extension downloads (Patch 0097, #1369):** Allows extension downloads when DNS resolves to `198.18.0.0/15` (used by FakeIP DNS proxies like sing-box / Mihomo) while still blocking all private/loopback/link-local addresses.
+- **Keyboard text-field context menu (Patch 0096, #1392):** Pressing the Menu key or Shift+F10 opens the text field context menu, and Escape closes it without dismissing an open forum draft.
+
+### 1.0.4 (Patch 0095)
 - **Cleaner updater cleanup:** `.serein-update.lock` is now removed once the updater finishes cleaning up its staging directory (only when no other updater instance holds the lock).
 
-### Release 6: aaa 1.20261209.2 (Patches 0091–0094)
-- **Reconnect to last voice channel (Patch 0091):** If `aaa` crashes or restarts while you're in a voice call, a **Last voice channel** card appears above your account row once signed in, with **Reconnect** and **Dismiss** buttons. Your last active channel is stored as a `last_voice` line inside your existing per-account `sessions-<id>.txt` file (no new file created) and cleared automatically when you disconnect normally.
+### 1.0.3 (Patches 0091–0094)
+- **Reconnect to last voice channel (Patch 0091):** Your last active channel is stored as a `last_voice` line inside your existing per-account `sessions-<id>.txt` file (no new file created) and cleared automatically when you disconnect normally.
 - **Keep visible GIF stills on screen (Patch 0092, #1409):** When the 128 MiB inline animation frame pool fills up, evicted GIFs drop only their animation frames and keep their still image instead of flashing black placeholders.
 - **Live Nitro profile updates (Patch 0093):** `USER_UPDATE` now invalidates `profile_cache` and refreshes any open profile card immediately instead of waiting for the 15-minute cache TTL.
 - **Krisp (DeepFilterNet) label (Patch 0094):** Labeled `DeepFilterNet` as `Krisp (DeepFilterNet)` in Voice & Video settings (Discord's proprietary `discord_krisp.node` is unavailable in third-party clients, and Serein already ships local DeepFilterNet 3 neural noise suppression).
 
-### Release 5: aaa 1.20261209.1 (Patches 0089–0090)
+### 1.0.2 (Patches 0089–0090)
 - Delivered hidden-channel names/hover info, hidden-voice-channel move fixes + join-confirmation logging (`0089`), Voice Connected details (`0089`), Visual Studio `(x86)` build-script support, and in-call DAVE stall recovery (`0090`).
 
 ### A stalled call-encryption change no longer drops the call (Patch 0090)

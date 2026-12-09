@@ -36,6 +36,8 @@ param(
 	[switch]$Small,
 	# Build and pack only; publish nothing.
 	[switch]$NoPublish,
+	# Bump the first x (1.(X+1).0) for big changes/proper version updates instead of the second x (1.X.(Y+1)).
+	[switch]$Major,
 	# Where every published aaa.exe is kept (one folder per tag) to make the next patch from.
 	[string]$Archive = 'G:\ai\DISCORD\aaa-releases',
 	# The patch maker (serein-mods\tools\aaa-delta, built with cargo).
@@ -50,12 +52,23 @@ function Say([string]$text) { Write-Host "[publish-aaa] $text" }
 $remote = "https://github.com/$Repo.git"
 
 # --- 1. Version -------------------------------------------------------------------------------
-$day = Get-Date -Format 'yyyyMMdd'
-$taken = @(git ls-remote --tags $remote "v1.$day.*" 2>$null | ForEach-Object { ($_ -split 'refs/tags/')[-1] })
+$taken = @(git ls-remote --tags $remote "v1.*" 2>$null | ForEach-Object { ($_ -split 'refs/tags/')[-1] })
 if ($LASTEXITCODE -ne 0) { throw "Cannot read the release tags of $Repo." }
-$numbers = $taken | Where-Object { $_ -match "^v1\.$day\.(\d+)$" } | ForEach-Object { [int]$Matches[1] }
-$next = 1 + ($numbers | Measure-Object -Maximum).Maximum
-$version = "1.$day.$next"
+$semver = @($taken | ForEach-Object {
+	if ($_ -match '^v1\.(\d+)\.(\d+)$' -and [int]$Matches[1] -lt 10000) {
+		[PSCustomObject]@{ Minor = [int]$Matches[1]; Patch = [int]$Matches[2] }
+	}
+} | Sort-Object Minor, Patch)
+if ($semver.Count -eq 0) {
+	$version = '1.1.0'
+} else {
+	$latest = $semver[-1]
+	if ($Major) {
+		$version = "1.$($latest.Minor + 1).0"
+	} else {
+		$version = "1.$($latest.Minor).$($latest.Patch + 1)"
+	}
+}
 $tag = "v$version"
 Say "Version $version"
 
@@ -111,8 +124,8 @@ Copy-Item $built (Join-Path $kept 'aaa.exe') -Force
 # version downloads only the patch; any other copy takes the zip.
 $patch = $null
 $previous = @(git ls-remote --tags $remote 'v1.*' 2>$null | ForEach-Object { ($_ -split 'refs/tags/')[-1] } |
-	Where-Object { $_ -match '^v1\.\d{8}\.\d+$' -and $_ -ne $tag } |
-	Sort-Object { [version]($_.Substring(1)) } -Descending) | Select-Object -First 1
+	Where-Object { $_ -match '^v1\.\d+\.\d+$' -and $_ -ne $tag } |
+	Sort-Object { if ([int](($_ -split '\.')[1]) -lt 10000) { 1 } else { 0 } }, { [version]($_.Substring(1)) } -Descending) | Select-Object -First 1
 $previousExe = if ($previous) { Join-Path (Join-Path $Archive $previous) 'aaa.exe' }
 if ($previousExe -and (Test-Path $previousExe)) {
 	$patchName = "aaa-$tag-from-$previous.patch"

@@ -80,6 +80,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/ui/src/icons.rs`, `serein-src/crates/ui/src/notifications.rs`, `serein-src/crates/ui/src/updates.rs`
 - **Behavior:** Added `paint_pheme_logo` (decoding `packaging/windows/serein.png` into an `egui` temp texture) and used it for the server-rail Direct Messages tile, compact DM button, and Updates page badge when `SEREIN_MODS_AAA` is set.
 
+### `0106-semver-changelog.patch` & `1.x.x` Release Versioning
+- **Files:** `.github/workflows/publish-aaa.yml`, `serein-mods/tools/publish-aaa.ps1`, `CHANGELOG.md`, `serein-src/crates/ui/src/updates.rs`
+- **Behavior:** Switched `publish-aaa.ps1` and `publish-aaa.yml` from `1.YYYYMMDD.N` to `1.X.Y` (`-Major` bumps the first `x` to `1.(X+1).0`; default bumps the second `x` to `1.X.(Y+1)`), and reformatted `CHANGELOG.md` and `AAA_CHANGELOG` to `1.x.x`. Note: existing installs running `1.20261209.x` treat `20261209 > 1`, so switching to `1.1.0` requires a one-time manual swap of `aaa-new.exe` (or removing the old `v1.202612*` tags + swapping once).
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes
