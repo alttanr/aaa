@@ -60,6 +60,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 ### `0100-custom-app-logo.patch` — Custom Glitch Chat-Bubble App Logo
 - **Files:** `serein-src/packaging/windows/serein.png` (256×256), `serein-src/packaging/windows/Serein.ico` (multi-size), `serein-src/assets/brand/serein-1024.png` (1024×1024).
 
+### `0101-in-app-changelog.patch` — In-App Changelog on Updates Page
+- **Files:** `serein-src/crates/ui/src/updates.rs`
+- **Behavior:** `update_log` only shows when `self.updates.log` is non-empty (when an update is pending). Added `aaa_changelog` right below it on `update_settings` so users can expand and read all past `aaa` releases and patches even when up to date.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

@@ -1,0 +1,118 @@
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index b1be80e..954afc8 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -433,6 +433,7 @@ impl MessagingUi {
+ 			}
+ 		});
+ 		self.update_log(ui);
++		self.aaa_changelog(ui);
+ 		design::group(
+ 			ui,
+ 			&crate::i18n::translate("updates-update-settings-preferences"),
+@@ -741,8 +742,105 @@ impl MessagingUi {
+ 			}
+ 		});
+ 	}
++
++	/// Bundled release changelog shown on the Updates settings page so past fixes and patches
++	/// stay readable even when already up to date.
++	fn aaa_changelog(&self, ui: &mut egui::Ui) {
++		if !AAA {
++			return;
++		}
++		let colors = design::palette(ui);
++		design::group(ui, "Changelog", |ui| {
++			for (index, (version, date, items)) in AAA_CHANGELOG.iter().enumerate() {
++				if index > 0 {
++					design::card_divider(ui);
++				}
++				egui::CollapsingHeader::new(
++					design::semibold(ui, *version, 14.0).color(colors.text_strong),
++				)
++				.id_salt(("aaa-changelog", *version))
++				.default_open(index == 0)
++				.show(ui, |ui| {
++					if !date.is_empty() {
++						ui.label(
++							egui::RichText::new(*date)
++								.size(12.0)
++								.color(colors.muted),
++						);
++					}
++					for item in *items {
++						ui.horizontal_top(|ui| {
++							ui.label(egui::RichText::new("•").size(13.0).color(colors.muted));
++							ui.add(
++								egui::Label::new(egui::RichText::new(*item).size(13.0)).wrap(),
++							);
++						});
++					}
++				});
++			}
++		});
++	}
+ }
+ 
++const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"aaa 1.20261209.4",
++		"2026-12-09 · Patches 0096–0101",
++		&[
++			"In-app changelog (0101): browse past releases, fixes, and patches right here on the Updates page.",
++			"Custom app logo (0100): updated the window icon, taskbar/Explorer icon, and brand mark.",
++			"Mute/unmute key-repeat fix (0099): holding Toggle Mute or Toggle Deafen no longer fires mute and unmute back-to-back.",
++			"Forum Edit Tags submenu (0098, #1411): toggle forum post tags directly from the post context menu.",
++			"FakeIP DNS for extension downloads (0097, #1369): allows 198.18.0.0/15 FakeIP proxy DNS answers while still blocking private networks.",
++			"Keyboard text-field context menu (0096, #1392): Menu key and Shift+F10 open the text menu; Escape closes it without dropping a forum draft.",
++		],
++	),
++	(
++		"aaa 1.20261209.3",
++		"2026-12-09 · Patch 0095",
++		&[
++			"Updater lock cleanup (0095): removes .serein-update.lock automatically after an update finishes.",
++		],
++	),
++	(
++		"aaa 1.20261209.2",
++		"2026-12-09 · Patches 0091–0094",
++		&[
++			"Reconnect to last voice channel (0091): shows a Last voice channel card above the account row after a crash or restart, stored in your existing per-account sessions file.",
++			"Keep visible GIF stills (0092, #1409): evicted GIFs drop only animation frames instead of flashing black placeholders.",
++			"Live Nitro profile updates (0093): USER_UPDATE invalidates cached profiles and refreshes open profile cards immediately.",
++			"Krisp (DeepFilterNet) label (0094): labels DeepFilterNet as Krisp (DeepFilterNet) in Voice & Video settings.",
++		],
++	),
++	(
++		"aaa 1.20261209.1",
++		"2026-12-09 · Patches 0089–0090",
++		&[
++			"In-call DAVE stall recovery (0090): recovers inside the call when an encryption change stalls instead of dropping and rejoining.",
++			"Hidden channels & moves (0089): keeps real channel names, shows hover info, and prevents unavailable-channel updates from cancelling a drag into a hidden voice channel.",
++			"Voice Connected details (0089): shows outbound packet loss, voice server name, transport encryption, and DAVE E2EE privacy code.",
++		],
++	),
++	(
++		"aaa 1.20261208.1 – 1.20261208.4",
++		"2026-12-08 · Patches 0085–0088",
++		&[
++			"Hidden channels listed locked and drag-into-hidden-VC support (0088).",
++			"Delta patch updates and chained multi-version patching for aaa.exe (0085, 0087).",
++			"Left/kicked servers are removed from the server list immediately (0086).",
++		],
++	),
++	(
++		"Earlier mods & upstream parity",
++		"2026-12-06 – 2026-12-07 · Patches 0001–0084",
++		&[
++			"Vencord Tweaks (PlatformIndicators, CallTimer, RelationshipNotifier, BetterSessions, SpotifyControls, Decor, VoiceMessages, ShowHiddenChannels).",
++			"Discord look & layout: themes, hover toolbars, message/server/category menus, account card, incoming call popup, floating call PiP & popout.",
++			"Voice & video fixes: screen-share settings memory, AV1, phone video rotation (CVO), Stage channels, mic stays open, PTT Alt+Tab.",
++		],
++	),
++];
++
+ #[cfg(test)]
+ mod tests {
+ 	use crate::{MessagingUi, State};

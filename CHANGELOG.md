@@ -7,7 +7,8 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
-### Pending next release (Patches 0096–0100)
+### Release 8: aaa 1.20261209.4 (Patches 0096–0101)
+- **In-app changelog (Patch 0101):** Added a collapsible **Changelog** section directly on the Updates settings page so past releases, fixes, and patches remain readable even when already up to date.
 - **Keyboard text-field context menu (Patch 0096, #1392):** Pressing the Menu key or Shift+F10 opens the text field context menu, and Escape closes it without dismissing an open forum draft.
 - **FakeIP DNS support for extension downloads (Patch 0097, #1369):** Allows extension downloads when DNS resolves to `198.18.0.0/15` (used by FakeIP DNS proxies like sing-box / Mihomo) while still blocking all private/loopback/link-local addresses.
 - **Edit Tags in forum post menus (Patch 0098, #1411):** Adds an **Edit Tags** submenu to forum post context menus so moderators/authors can toggle forum post tags directly.
