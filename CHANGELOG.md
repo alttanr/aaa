@@ -5,6 +5,23 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ---
 
+## 2026-12-09
+
+### A stalled call-encryption change no longer drops the call (Patch 0090)
+- Your log: at 23:09 the call's end-to-end encryption (DAVE) waited 30 seconds for Discord to
+  finish a member change, gave up, and rejoined; audio was back 68 seconds after that, so about
+  1½–2 minutes of silence.
+- **Fix:** the first time this happens in a call, aaa now recovers inside the call instead of
+  rejoining, the same way it already handles a broken encryption message: it tells Discord
+  (opcode 31), resets its encryption state and offers new keys, then waits another 30 seconds.
+  Only if that also stalls does it rejoin, as before. Each recovery counts toward the existing
+  limit of 3 encryption resets per call.
+- **Unverified:** what Discord's voice server does with that message when no change is in
+  progress (aaa sends transition 0 then). If it refuses it, the call rejoins as it did before.
+- Covers voice calls; Go Live streams keep their old handling.
+- Tests: a new check that the in-call recovery runs once, only while the connection is up, and
+  never past the reset limit. Not built or run yet.
+
 ## 2026-12-08
 
 ### Being dragged into a voice channel you can't see, second fix (Patch 0089)

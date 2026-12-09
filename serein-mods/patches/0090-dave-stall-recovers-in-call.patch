@@ -1,0 +1,96 @@
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index f240e7b..92a4836 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -57,6 +57,28 @@ fn negotiation_timeout(
+ 	}
+ }
+ 
++/// Serein Mods: true when a timed-out negotiation can be recovered inside the call instead of
++/// rejoining: the voice connection, transport and key are up and only the DAVE group change is
++/// outstanding (Discord sent no commit or welcome), this stall has not been retried yet, and the
++/// session still has DAVE resets left. The recovery is the one an invalid commit or welcome
++/// already gets: tell Discord (opcode 31), reset the local group and offer a new key package.
++fn recover_stalled_group(
++	hello: bool,
++	transport: bool,
++	key: bool,
++	dave: &Dave,
++	resuming: bool,
++	tried: bool,
++) -> bool {
++	hello
++		&& transport
++		&& key
++		&& !resuming
++		&& !tried
++		&& dave.resets < 3
++		&& !(dave.session.is_ready() && dave.transitioning())
++}
++
+ /// Serein Mods (upstream issue #1365, fix from PR #1361): Discord now sends voice and stream
+ /// endpoints with a routing path, e.g. `host:443/1491847521411006829`. Keep the path and still
+ /// require a `wss` URL on a `.discord.media` host.
+@@ -649,6 +671,8 @@ async fn run_inner(
+ 	let mut waiting_announced = false;
+ 	let mut resuming = false;
+ 	let mut resume_attempts = 0u8;
++	// Serein Mods: one in-place DAVE recovery per stalled group change; cleared once ready.
++	let mut group_recovery_tried = false;
+ 	let mut heard = false;
+ 	let mut speaking = false;
+ 	let mut silence = 0u8;
+@@ -769,7 +793,24 @@ async fn run_inner(
+ 				   },
+ 				   _=tick.tick()=>{
+ 					   let now=Instant::now();
+-					   if deadline.is_some_and(|d|now>=d) {return Err(negotiation_timeout(heartbeat_ms.is_some(),udp.is_some(),encryption.is_some(),&dave,resuming));}
++					   if dave.ready {group_recovery_tried=false;}
++					   if deadline.is_some_and(|d|now>=d) {
++						   // Serein Mods: a group change Discord never completed is first recovered in
++						   // the call (as for an invalid commit or welcome); a second stall rejoins.
++						   if recover_stalled_group(heartbeat_ms.is_some(),udp.is_some(),encryption.is_some(),&dave,resuming,group_recovery_tried) {
++							   group_recovery_tried=true;
++							   // Unverified: with no transition pending, 0 stands in for the transition ID.
++							   let id=dave.pending.unwrap_or(0);
++							   json_send(&mut ws,json!({"op":31,"d":{"transition_id":id}})).await?;
++							   dave.reset()?;send(&mut ws,Message::Binary(dave.key_package()?.into())).await?;
++							   restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);
++							   ready_announced=false;waiting_announced=false;
++							   capture_reset=true;mixer.clear();
++							   deadline=Some(now+Duration::from_secs(30));
++							   continue;
++						   }
++						   return Err(negotiation_timeout(heartbeat_ms.is_some(),udp.is_some(),encryption.is_some(),&dave,resuming));
++					   }
+ 					   if discovering && now>=discovery_deadline {return Err("Discord voice UDP discovery timed out; check the network firewall");}
+ 					   if discovering && now>=next_discovery_probe && let Some(socket)=&udp {
+ 						   udp_failures.try_send(socket,&discovery_probe(ssrc),"Voice UDP discovery failed")?;
+@@ -2255,6 +2296,27 @@ mod tests {
+ 	use super::*;
+ 	use crate::video_receive::Receivers;
+ 	use opus2::Decoder;
++	/// Serein Mods: a stalled DAVE group change is recovered in the call once, only when the
++	/// connection itself is up, and never past the session's reset limit.
++	#[test]
++	fn stalled_group_change_recovers_in_call_once() {
++		let mut dave = Dave::new(1, Some(2), 3).unwrap();
++		assert!(recover_stalled_group(true, true, true, &dave, false, false));
++		// Already retried this stall: the next timeout rejoins.
++		assert!(!recover_stalled_group(true, true, true, &dave, false, true));
++		// Connection problems and resumes keep their own handling.
++		assert!(!recover_stalled_group(false, true, true, &dave, false, false));
++		assert!(!recover_stalled_group(true, false, true, &dave, false, false));
++		assert!(!recover_stalled_group(true, true, false, &dave, false, false));
++		assert!(!recover_stalled_group(true, true, true, &dave, true, false));
++		// Each recovery is a DAVE reset; with none left the call rejoins as before.
++		dave.resets = 3;
++		assert!(!recover_stalled_group(true, true, true, &dave, false, false));
++		assert_eq!(
++			negotiation_timeout(true, true, true, &dave, false),
++			"Discord DAVE group negotiation timed out; no accepted commit or welcome was received"
++		);
++	}
+ 	#[test]
+ 	fn camera_transition_requests_a_keyframe_despite_the_feedback_throttle() {
+ 		let frame = |sequence, keyframe| crate::camera_video::Frame {
