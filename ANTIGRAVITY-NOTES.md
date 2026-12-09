@@ -76,6 +76,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/ui/src/voice.rs`
 - **Behavior:** Centers the icon, disconnect text, and **Reconnect** button horizontally in the top notice bar, with `×` on the far right.
 
+### `0105-dm-button-pheme-logo.patch` — Use New Pheme Logo on DM Button & Updates Badge
+- **Files:** `serein-src/crates/ui/src/icons.rs`, `serein-src/crates/ui/src/notifications.rs`, `serein-src/crates/ui/src/updates.rs`
+- **Behavior:** Added `paint_pheme_logo` (decoding `packaging/windows/serein.png` into an `egui` temp texture) and used it for the server-rail Direct Messages tile, compact DM button, and Updates page badge when `SEREIN_MODS_AAA` is set.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

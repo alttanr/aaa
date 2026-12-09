@@ -9,6 +9,7 @@ use egui::{Color32, ColorImage, Rect, Response, Sense, TextureHandle, Vec2};
 use std::sync::OnceLock;
 
 const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
+const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
 const INDEX: &str = include_str!("../../../assets/icons/index.tsv");
 const COLUMNS: usize = 8;
 const CELL: f32 = 64.0;
@@ -434,6 +435,35 @@ fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
 		data.insert_temp(id, layers);
 	});
 	texture
+}
+
+pub(crate) fn paint_pheme_logo(ui: &egui::Ui, rect: Rect, corner_radius: u8) {
+	let id = egui::Id::unique("pheme-logo-texture");
+	let texture = if let Some(tex) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
+		tex
+	} else {
+		static DECODED: OnceLock<ColorImage> = OnceLock::new();
+		let image = DECODED.get_or_init(|| {
+			let rgba = image::load_from_memory(PHEME_LOGO)
+				.expect("bundled pheme logo")
+				.into_rgba8();
+			let size = [rgba.width() as usize, rgba.height() as usize];
+			ColorImage::from_rgba_unmultiplied(size, &rgba)
+		});
+		let tex = ui
+			.ctx()
+			.load_texture("pheme-logo", image.clone(), egui::TextureOptions::LINEAR);
+		ui.ctx().data_mut(|data| data.insert_temp(id, tex.clone()));
+		tex
+	};
+	let mut mesh = egui::Mesh::with_texture(texture.id());
+	mesh.add_rect_with_uv(
+		rect,
+		Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+		Color32::WHITE,
+	);
+	let _ = corner_radius;
+	ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// Paint `icon` centred in `rect` with `color`.

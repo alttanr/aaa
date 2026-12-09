@@ -331,12 +331,16 @@ impl MessagingUi {
 					ui.allocate_exact_size(egui::Vec2::splat(44.0), egui::Sense::hover());
 				ui.painter()
 					.rect_filled(badge, 12, colors.accent.gamma_multiply(0.16));
-				crate::icons::paint(
-					ui.painter(),
-					crate::icons::Icon::Serein,
-					badge.shrink(10.0),
-					colors.accent,
-				);
+				if AAA {
+					crate::icons::paint_pheme_logo(ui, badge.shrink(4.0), 10);
+				} else {
+					crate::icons::paint(
+						ui.painter(),
+						crate::icons::Icon::Serein,
+						badge.shrink(10.0),
+						colors.accent,
+					);
+				}
 				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 					if self.updates.ready {
 						ui.add_enabled_ui(!self.updates.busy, |ui| {

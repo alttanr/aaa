@@ -328,17 +328,25 @@ impl MessagingUi {
 			};
 			ui.painter().rect_filled(rect, 6.0, fill);
 		}
-		let color = match (on_banner, lit) {
-			(true, _) => egui::Color32::WHITE,
-			(false, true) => colors.text_strong,
-			(false, false) => colors.muted,
-		};
-		crate::icons::paint(
-			ui.painter(),
-			crate::icons::Icon::Serein,
-			egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)),
-			color,
-		);
+		if option_env!("SEREIN_MODS_AAA").is_some() {
+			crate::icons::paint_pheme_logo(
+				ui,
+				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(22.0)),
+				6,
+			);
+		} else {
+			let color = match (on_banner, lit) {
+				(true, _) => egui::Color32::WHITE,
+				(false, true) => colors.text_strong,
+				(false, false) => colors.muted,
+			};
+			crate::icons::paint(
+				ui.painter(),
+				crate::icons::Icon::Serein,
+				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)),
+				color,
+			);
+		}
 		let label = crate::i18n::translate("direct-messages");
 		response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
 		let response = response.on_hover_text(&label);
@@ -398,12 +406,17 @@ impl MessagingUi {
 					radius,
 					colors.raised.lerp_to_gamma(colors.accent, lit),
 				);
-				crate::icons::paint(
-					ui.painter(),
-					crate::icons::Icon::Serein,
-					rect.shrink(9.0),
-					colors.text.lerp_to_gamma(colors.accent_text, lit),
-				);
+				if option_env!("SEREIN_MODS_AAA").is_some() {
+					let inset = if lit > 0.01 { 2.0 } else { 0.0 };
+					crate::icons::paint_pheme_logo(ui, rect.shrink(inset), radius);
+				} else {
+					crate::icons::paint(
+						ui.painter(),
+						crate::icons::Icon::Serein,
+						rect.shrink(9.0),
+						colors.text.lerp_to_gamma(colors.accent_text, lit),
+					);
+				}
 				rail_indicator(ui, response.id, rect, home, hovered, false);
 				let (friends, messages) = if crate::interface_tweaks::on(
 					ui.ctx(),

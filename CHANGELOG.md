@@ -7,7 +7,8 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
-### Pending next release (Patch 0104)
+### Release 10: Pheme 1.20261209.6 (Patches 0104–0105)
+- **New Pheme DM button icon (Patch 0105):** Replaced the Serein mark on the Direct Messages button (server rail & compact bar) and Updates page badge with the new Pheme logo.
 - **Centered Reconnect to Last VC banner (Patch 0104):** Centered the voice-disconnect icon, message, and **Reconnect** button in the top banner, keeping only the `×` dismiss button on the right.
 
 ### Release 9: Pheme 1.20261209.5 (Patches 0102–0103)

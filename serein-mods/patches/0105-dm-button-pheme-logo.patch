@@ -1,0 +1,140 @@
+diff --git a/crates/ui/src/icons.rs b/crates/ui/src/icons.rs
+index bc6fe69..4a26921 100644
+--- a/crates/ui/src/icons.rs
++++ b/crates/ui/src/icons.rs
+@@ -9,6 +9,7 @@ use egui::{Color32, ColorImage, Rect, Response, Sense, TextureHandle, Vec2};
+ use std::sync::OnceLock;
+ 
+ const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
++const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
+ const INDEX: &str = include_str!("../../../assets/icons/index.tsv");
+ const COLUMNS: usize = 8;
+ const CELL: f32 = 64.0;
+@@ -436,6 +437,35 @@ fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
+ 	texture
+ }
+ 
++pub(crate) fn paint_pheme_logo(ui: &egui::Ui, rect: Rect, corner_radius: u8) {
++	let id = egui::Id::unique("pheme-logo-texture");
++	let texture = if let Some(tex) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
++		tex
++	} else {
++		static DECODED: OnceLock<ColorImage> = OnceLock::new();
++		let image = DECODED.get_or_init(|| {
++			let rgba = image::load_from_memory(PHEME_LOGO)
++				.expect("bundled pheme logo")
++				.into_rgba8();
++			let size = [rgba.width() as usize, rgba.height() as usize];
++			ColorImage::from_rgba_unmultiplied(size, &rgba)
++		});
++		let tex = ui
++			.ctx()
++			.load_texture("pheme-logo", image.clone(), egui::TextureOptions::LINEAR);
++		ui.ctx().data_mut(|data| data.insert_temp(id, tex.clone()));
++		tex
++	};
++	let mut mesh = egui::Mesh::with_texture(texture.id());
++	mesh.add_rect_with_uv(
++		rect,
++		Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
++		Color32::WHITE,
++	);
++	let _ = corner_radius;
++	ui.painter().add(egui::Shape::mesh(mesh));
++}
++
+ /// Paint `icon` centred in `rect` with `color`.
+ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
+ 	let size = rect.width().min(rect.height());
+diff --git a/crates/ui/src/notifications.rs b/crates/ui/src/notifications.rs
+index e6843a8..bb85a1b 100644
+--- a/crates/ui/src/notifications.rs
++++ b/crates/ui/src/notifications.rs
+@@ -328,17 +328,25 @@ impl MessagingUi {
+ 			};
+ 			ui.painter().rect_filled(rect, 6.0, fill);
+ 		}
+-		let color = match (on_banner, lit) {
+-			(true, _) => egui::Color32::WHITE,
+-			(false, true) => colors.text_strong,
+-			(false, false) => colors.muted,
+-		};
+-		crate::icons::paint(
+-			ui.painter(),
+-			crate::icons::Icon::Serein,
+-			egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)),
+-			color,
+-		);
++		if option_env!("SEREIN_MODS_AAA").is_some() {
++			crate::icons::paint_pheme_logo(
++				ui,
++				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(22.0)),
++				6,
++			);
++		} else {
++			let color = match (on_banner, lit) {
++				(true, _) => egui::Color32::WHITE,
++				(false, true) => colors.text_strong,
++				(false, false) => colors.muted,
++			};
++			crate::icons::paint(
++				ui.painter(),
++				crate::icons::Icon::Serein,
++				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)),
++				color,
++			);
++		}
+ 		let label = crate::i18n::translate("direct-messages");
+ 		response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+ 		let response = response.on_hover_text(&label);
+@@ -398,12 +406,17 @@ impl MessagingUi {
+ 					radius,
+ 					colors.raised.lerp_to_gamma(colors.accent, lit),
+ 				);
+-				crate::icons::paint(
+-					ui.painter(),
+-					crate::icons::Icon::Serein,
+-					rect.shrink(9.0),
+-					colors.text.lerp_to_gamma(colors.accent_text, lit),
+-				);
++				if option_env!("SEREIN_MODS_AAA").is_some() {
++					let inset = if lit > 0.01 { 2.0 } else { 0.0 };
++					crate::icons::paint_pheme_logo(ui, rect.shrink(inset), radius);
++				} else {
++					crate::icons::paint(
++						ui.painter(),
++						crate::icons::Icon::Serein,
++						rect.shrink(9.0),
++						colors.text.lerp_to_gamma(colors.accent_text, lit),
++					);
++				}
+ 				rail_indicator(ui, response.id, rect, home, hovered, false);
+ 				let (friends, messages) = if crate::interface_tweaks::on(
+ 					ui.ctx(),
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 8517053..493eb8e 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -331,12 +331,16 @@ impl MessagingUi {
+ 					ui.allocate_exact_size(egui::Vec2::splat(44.0), egui::Sense::hover());
+ 				ui.painter()
+ 					.rect_filled(badge, 12, colors.accent.gamma_multiply(0.16));
+-				crate::icons::paint(
+-					ui.painter(),
+-					crate::icons::Icon::Serein,
+-					badge.shrink(10.0),
+-					colors.accent,
+-				);
++				if AAA {
++					crate::icons::paint_pheme_logo(ui, badge.shrink(4.0), 10);
++				} else {
++					crate::icons::paint(
++						ui.painter(),
++						crate::icons::Icon::Serein,
++						badge.shrink(10.0),
++						colors.accent,
++					);
++				}
+ 				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ 					if self.updates.ready {
+ 						ui.add_enabled_ui(!self.updates.busy, |ui| {
