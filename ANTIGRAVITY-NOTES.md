@@ -53,6 +53,13 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Source:** `ViceVerse-cz/Serein#1411` (`feat(ui): add an Edit Tags submenu to forum post menus`, docs/screenshots stripped)
 - **Files:** `apps/desktop/src/channel_demo.rs`, `crates/client-core/src/channel_actions.rs`, `crates/client-core/src/forum.rs`, `crates/discord-api/src/channel_actions.rs`, `crates/ui/src/post_menu.rs`, `crates/ui/locales/*/main.ftl`
 
+### `0099-ignore-key-repeat-on-toggle.patch` — Ignore Key Repeat on Voice Toggles
+- **Files:** `serein-src/crates/ui/src/keybinds.rs`, `serein-src/crates/ui/src/lib.rs`
+- **Fix:** Added `pressed_no_repeat` and used it for `ToggleMute` and `ToggleDeafen` in `voice_toggle_pressed`, preventing OS key-repeat from toggling mute and unmute back-to-back on a single hold.
+
+### `0100-custom-app-logo.patch` — Custom Glitch Chat-Bubble App Logo
+- **Files:** `serein-src/packaging/windows/serein.png` (256×256), `serein-src/packaging/windows/Serein.ico` (multi-size), `serein-src/assets/brand/serein-1024.png` (1024×1024).
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

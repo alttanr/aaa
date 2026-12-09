@@ -1070,7 +1070,7 @@ impl MessagingUi {
 				.any(|chord| {
 					!registered_globally(model::KeybindAction::ToggleMute, chord)
 						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
-						&& crate::keybinds::pressed(input, chord)
+						&& crate::keybinds::pressed_no_repeat(input, chord)
 				}) {
 				toggles |= 1;
 			}
@@ -1080,7 +1080,7 @@ impl MessagingUi {
 				.any(|chord| {
 					!registered_globally(model::KeybindAction::ToggleDeafen, chord)
 						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
-						&& crate::keybinds::pressed(input, chord)
+						&& crate::keybinds::pressed_no_repeat(input, chord)
 				}) {
 				toggles |= 2;
 			}

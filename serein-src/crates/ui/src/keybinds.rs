@@ -788,6 +788,14 @@ fn egui_modifiers(bits: u8) -> Modifiers {
 /// Alt does not: Windows reports AltGr as Ctrl+Alt, and AltGr+Q must type @ rather than run
 /// a Ctrl+Q shortcut.
 pub(crate) fn pressed(input: &mut InputState, chord: &KeyChord) -> bool {
+	pressed_with_repeat(input, chord, true)
+}
+
+pub(crate) fn pressed_no_repeat(input: &mut InputState, chord: &KeyChord) -> bool {
+	pressed_with_repeat(input, chord, false)
+}
+
+fn pressed_with_repeat(input: &mut InputState, chord: &KeyChord, allow_repeat: bool) -> bool {
 	let wanted = egui_modifiers(chord.modifiers);
 	let modifiers_match = |modifiers: Modifiers| {
 		modifiers.matches_logically(wanted) && (wanted.alt || !modifiers.alt)
@@ -799,8 +807,8 @@ pub(crate) fn pressed(input: &mut InputState, chord: &KeyChord) -> bool {
 		return false;
 	};
 	let matched = input.events.iter().any(|event| {
-		matches!(event, Event::Key { key: event_key, pressed: true, modifiers, .. }
-			if *event_key == key && modifiers_match(*modifiers))
+		matches!(event, Event::Key { key: event_key, pressed: true, repeat, modifiers, .. }
+			if *event_key == key && (allow_repeat || !repeat) && modifiers_match(*modifiers))
 	});
 	matched && input.consume_key(wanted, key)
 }
