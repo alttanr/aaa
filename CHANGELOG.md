@@ -7,6 +7,18 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### Release 7: aaa 1.20261209.3 (Patch 0095)
+- **Cleaner updater cleanup:** `.serein-update.lock` is now removed once the updater finishes cleaning up its staging directory (only when no other updater instance holds the lock).
+
+### Release 6: aaa 1.20261209.2 (Patches 0091–0094)
+- **Reconnect to last voice channel (Patch 0091):** If `aaa` crashes or restarts while you're in a voice call, a **Last voice channel** card appears above your account row once signed in, with **Reconnect** and **Dismiss** buttons. Your last active channel is stored as a `last_voice` line inside your existing per-account `sessions-<id>.txt` file (no new file created) and cleared automatically when you disconnect normally.
+- **Keep visible GIF stills on screen (Patch 0092, #1409):** When the 128 MiB inline animation frame pool fills up, evicted GIFs drop only their animation frames and keep their still image instead of flashing black placeholders.
+- **Live Nitro profile updates (Patch 0093):** `USER_UPDATE` now invalidates `profile_cache` and refreshes any open profile card immediately instead of waiting for the 15-minute cache TTL.
+- **Krisp (DeepFilterNet) label (Patch 0094):** Labeled `DeepFilterNet` as `Krisp (DeepFilterNet)` in Voice & Video settings (Discord's proprietary `discord_krisp.node` is unavailable in third-party clients, and Serein already ships local DeepFilterNet 3 neural noise suppression).
+
+### Release 5: aaa 1.20261209.1 (Patches 0089–0090)
+- Delivered hidden-channel names/hover info, hidden-voice-channel move fixes + join-confirmation logging (`0089`), Voice Connected details (`0089`), Visual Studio `(x86)` build-script support, and in-call DAVE stall recovery (`0090`).
+
 ### A stalled call-encryption change no longer drops the call (Patch 0090)
 - Your log: at 23:09 the call's end-to-end encryption (DAVE) waited 30 seconds for Discord to
   finish a member change, gave up, and rejoined; audio was back 68 seconds after that, so about
