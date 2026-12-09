@@ -6,6 +6,7 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 
 ## 1. Releases Published
 - **`v1.20261209.1`**: Pulled `origin/main` through `78242f9` (`0089` + VS build script fix + `0090`), built and published via `serein-mods/tools/publish-aaa.ps1` (62.9 MB zip, 12.0 MB delta patch from `v1.20261208.4`).
+- **`v1.20261209.2`**: Built and published patches `0091`–`0094` (63.0 MB zip, 16.5 MB delta patch from `v1.20261209.1`), and cleaned up temporary `aaa-release-*` folders.
 
 ---
 
@@ -34,6 +35,11 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/ui/src/voice.rs`
 - **Research (`Vencord/Vesktop`):** Discord's `discord_krisp.node` is proprietary, DRM-protected native code unavailable to third-party/Electron clients like Vesktop. Serein already ships **DeepFilterNet 3** (`crates/deepfilternet`), a local neural-network noise suppressor.
 - **Change:** Labeled `NoiseSuppression::DeepFilterNet` as `"Krisp (DeepFilterNet)"` in Voice & Video settings and updated the `Automatic` hint to note local Krisp-style neural noise suppression.
+
+### `0095-remove-update-lock-on-cleanup.patch` — Remove `.serein-update.lock` After Update
+- **Files:** `serein-src/apps/desktop/src/updater_install.rs`
+- **Cause:** `create_stage()` opened and locked `.serein-update.lock` in the installation folder, then dropped the lock without removing the file.
+- **Fix:** In `cleanup(directory)`, after `fs::remove_dir(directory)` succeeds, acquire `try_lock()` on `.serein-update.lock` (to avoid racing with an active updater) and remove the file. Also deleted the stale `G:\ai\DISCORD\.serein-update.lock`.
 
 ---
 

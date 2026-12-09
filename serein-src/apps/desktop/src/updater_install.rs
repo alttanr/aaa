@@ -483,6 +483,14 @@ pub(super) fn cleanup(directory: &Path) {
 	}
 	if fs::remove_dir(directory).is_err() {
 		let _ = fs::write(owner, b"serein-updater-v1");
+		return;
+	}
+	if let Some(lock_path) = directory.parent().map(|parent| parent.join(".serein-update.lock"))
+		&& let Ok(lock) = fs::OpenOptions::new().read(true).write(true).open(&lock_path)
+		&& lock.try_lock().is_ok()
+	{
+		drop(lock);
+		let _ = fs::remove_file(lock_path);
 	}
 }
 
