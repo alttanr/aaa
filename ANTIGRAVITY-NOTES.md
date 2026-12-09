@@ -64,6 +64,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/ui/src/updates.rs`
 - **Behavior:** `update_log` only shows when `self.updates.log` is non-empty (when an update is pending). Added `aaa_changelog` right below it on `update_settings` so users can expand and read all past `aaa` releases and patches even when up to date.
 
+### `0102-reconnect-last-vc-top-banner.patch` — Top Notice Banner for Reconnect to Last VC
+- **Files:** `serein-src/crates/ui/src/lib.rs`, `serein-src/crates/ui/src/voice.rs`
+- **Behavior:** Moved `reconnect_last_voice_section` from the bottom-left account dock to `reconnect_last_voice_banner` (`egui::Panel::top("serein-mods-reconnect-vc")`, 34 px blurple bar right under the title bar / streamer mode banner).
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

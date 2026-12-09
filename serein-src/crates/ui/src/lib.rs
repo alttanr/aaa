@@ -3286,8 +3286,6 @@ impl MessagingUi {
 					}
 					self.voice_card_section(ui, state, commands);
 					divider(ui);
-				} else if self.reconnect_last_voice_section(ui, state, commands) {
-					divider(ui);
 				}
 				crate::mods::spotify_player(ui);
 				// Reserved before the avatar so the identity hover fill stays behind it.
@@ -6410,6 +6408,7 @@ impl MessagingUi {
 		} else {
 			crate::streamer_mode::banner(ui);
 		}
+		self.reconnect_last_voice_banner(ui, state, &mut commands);
 		// A plugin's declarative interface stands in for the navigation, conversation and member
 		// panes; the dialogs above and the overlays after the panes still run.
 		if let Some(interface) = self.plugin_interface.clone() {

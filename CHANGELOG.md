@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### Pending next release (Patch 0102)
+- **Top Reconnect to Last VC banner (Patch 0102):** Moved the Reconnect to Last Voice Channel notice from the account dock to a full-width top banner right under the title bar, matching Discord.
+
 ### Release 8: aaa 1.20261209.4 (Patches 0096–0101)
 - **In-app changelog (Patch 0101):** Added a collapsible **Changelog** section directly on the Updates settings page so past releases, fixes, and patches remain readable even when already up to date.
 - **Keyboard text-field context menu (Patch 0096, #1392):** Pressing the Menu key or Shift+F10 opens the text field context menu, and Escape closes it without dismissing an open forum draft.

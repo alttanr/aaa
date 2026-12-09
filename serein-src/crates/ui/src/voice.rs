@@ -6031,22 +6031,23 @@ impl MessagingUi {
 		true
 	}
 
-	/// Reconnect banner shown above the account card after a crash or restart while in voice.
-	pub(super) fn reconnect_last_voice_section(
+	/// Top notice banner shown after a crash or restart while in voice, matching Discord's
+	/// full-width reconnect bar.
+	pub(super) fn reconnect_last_voice_banner(
 		&mut self,
 		ui: &mut egui::Ui,
 		state: &mut State,
 		commands: &mut Vec<Command>,
-	) -> bool {
+	) {
 		if state.demo
 			|| state.auth != client_core::auth::AuthState::Authenticated
 			|| !state.gateway_connected
 			|| state.voice.active.is_some()
 		{
-			return false;
+			return;
 		}
 		let Some(entry) = crate::mods::last_voice_candidate(state) else {
-			return false;
+			return;
 		};
 		let colors = design::palette(ui);
 		let detail = match &entry.guild_name {
@@ -6055,60 +6056,66 @@ impl MessagingUi {
 		};
 		let mut reconnect = false;
 		let mut dismiss = false;
-		egui::Frame::new()
-			.inner_margin(egui::Margin::symmetric(8, 8))
+		egui::Panel::top("serein-mods-reconnect-vc")
+			.exact_size(34.0)
+			.show_separator_line(false)
+			.frame(
+				egui::Frame::new()
+					.fill(colors.accent)
+					.inner_margin(egui::Margin::symmetric(12, 0)),
+			)
 			.show(ui, |ui| {
-				ui.set_width(ui.available_width());
-				ui.horizontal(|ui| {
-					ui.spacing_mut().item_spacing.x = 8.0;
-					let (tile, _) = ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
-					ui.painter().rect_filled(tile, 8, colors.base);
-					crate::icons::paint(
-						ui.painter(),
-						crate::icons::Icon::InCall,
-						tile.shrink(9.0),
-						colors.accent,
-					);
-					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-						ui.spacing_mut().item_spacing.x = 4.0;
-						dismiss = crate::icons::button(
-							ui,
-							crate::icons::Icon::Close,
-							24.0,
-							"Dismiss",
-						)
+				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+					ui.spacing_mut().item_spacing.x = 6.0;
+					let close = egui::Button::new(
+						egui::RichText::new("×").size(16.0).color(egui::Color32::WHITE),
+					)
+					.frame(false)
+					.min_size(egui::vec2(24.0, 24.0));
+					dismiss = ui
+						.add(close)
+						.on_hover_cursor(egui::CursorIcon::PointingHand)
+						.on_hover_text("Dismiss")
 						.clicked();
-						let button = egui::Button::new(
-							design::semibold(ui, "Reconnect", 12.0).color(egui::Color32::WHITE),
-						)
-						.fill(colors.accent)
-						.corner_radius(4.0)
-						.min_size(egui::vec2(0.0, 26.0));
-						reconnect = ui
-							.add(button)
-							.on_hover_cursor(egui::CursorIcon::PointingHand)
-							.on_hover_text(format!("Reconnect to {}", detail))
-							.clicked();
-						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-							ui.vertical(|ui| {
-								ui.spacing_mut().item_spacing.y = 0.0;
-								ui.add(
-									egui::Label::new(
-										design::semibold(ui, "Last voice channel", 13.0)
-											.color(colors.text_strong),
-									)
-									.truncate()
-									.selectable(false),
-								);
-								ui.add(
-									egui::Label::new(
-										RichText::new(&detail).size(12.0).color(colors.muted),
-									)
-									.truncate()
-									.selectable(false),
-								);
-							});
-						});
+					let button = egui::Button::new(
+						design::semibold(ui, "Reconnect", 12.0).color(egui::Color32::WHITE),
+					)
+					.fill(egui::Color32::TRANSPARENT)
+					.stroke(egui::Stroke::new(
+						1.0,
+						egui::Color32::WHITE.gamma_multiply(0.55),
+					))
+					.corner_radius(4.0)
+					.min_size(egui::vec2(0.0, 24.0));
+					reconnect = ui
+						.add(button)
+						.on_hover_cursor(egui::CursorIcon::PointingHand)
+						.on_hover_text(format!("Reconnect to {detail}"))
+						.clicked();
+					ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+						ui.spacing_mut().item_spacing.x = 8.0;
+						let (icon, _) = ui.allocate_exact_size(
+							egui::vec2(16.0, 16.0),
+							egui::Sense::hover(),
+						);
+						crate::icons::paint(
+							ui.painter(),
+							crate::icons::Icon::InCall,
+							icon,
+							egui::Color32::WHITE,
+						);
+						ui.add(
+							egui::Label::new(
+								design::semibold(
+									ui,
+									format!("You were disconnected from {detail}"),
+									12.5,
+								)
+								.color(egui::Color32::WHITE),
+							)
+							.truncate()
+							.selectable(false),
+						);
 					});
 				});
 			});
@@ -6123,7 +6130,6 @@ impl MessagingUi {
 				}
 			}
 		}
-		true
 	}
 
 	/// Call details drawn inside the account card while connected: Discord's "Voice
