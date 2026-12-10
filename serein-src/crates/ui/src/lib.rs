@@ -7189,24 +7189,31 @@ impl MessagingUi {
 				self.timeline.alternatives = alternatives;
 				self.timeline.observe_shown = self.extensions.observes_shown_messages();
 				self.timeline.quick_reactions = Some(self.reaction_picker.quick_reactions(state));
-				let mut seen = std::collections::BTreeSet::new();
-				let author_lookup: Vec<_> = state
-					.timeline
-					.iter()
-					.rev()
-					.filter(|message| !message.author.webhook)
-					.map(|message| message.author.id)
-					.filter(|id| seen.insert(*id))
-					.take(client_core::member_search::LIMIT)
-					.collect();
-				if let Some(command) = state.request_author_members(&author_lookup) {
-					commands.push(command);
+				if self.guild.is_some() {
+					let mut author_lookup = Vec::with_capacity(client_core::member_search::LIMIT);
+					for message in state.timeline.iter().rev() {
+						if message.author.webhook {
+							continue;
+						}
+						if !author_lookup.contains(&message.author.id) {
+							author_lookup.push(message.author.id);
+							if author_lookup.len() >= client_core::member_search::LIMIT {
+								break;
+							}
+						}
+					}
+					if let Some(command) = state.request_author_members(&author_lookup) {
+						commands.push(command);
+					}
 				}
 				self.conversation_shown = state.selected;
 				// Serein Mods: at 100% chat text is Discord's 16 px (the app's body text is 15).
-				let normal_style = Some(ui.style().clone());
-				if normal_style.is_some() {
-					let mut body = egui::TextStyle::Body.resolve(ui.style());
+				let prev_body = ui
+					.style()
+					.text_styles
+					.get(&egui::TextStyle::Body)
+					.cloned();
+				if let Some(mut body) = prev_body.clone() {
 					body.size *= f32::from(self.text_sizes.chat) / 100.0 * (16.0 / 15.0);
 					ui.style_mut()
 						.text_styles
@@ -7221,8 +7228,10 @@ impl MessagingUi {
 					self.pending_upload.as_ref(),
 					&mut self.scroll,
 				);
-				if let Some(style) = normal_style {
-					ui.set_style(style);
+				if let Some(body) = prev_body {
+					ui.style_mut()
+						.text_styles
+						.insert(egui::TextStyle::Body, body);
 				}
 				if let Some((id, action)) = self.timeline.poll_action.take()
 					&& let Some(command) = state.prepare_poll(Some(id), action)

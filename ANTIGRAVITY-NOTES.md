@@ -105,6 +105,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/platform/src/tray.rs`, `serein-src/assets/brand/tray-pheme-*.png`, `serein-src/crates/ui/src/updates.rs`
 - **Behavior:** Replaces the dark-squircle tray icons with the isolated Concept-1 glitch speech bubble (`idle`, `speaking` with emerald outer glow, `muted` with crimson mic-slash badge, `deafened` with crimson headphones-slash badge).
 
+### `0116-dm-icon-and-perf-fixes.patch` — Improved DM Icon, DM/Screenshare Speedups & Audit Fixes
+- **Files:** `serein-src/assets/brand/pheme-dm.png`, `serein-src/crates/ui/src/{icons.rs,notifications.rs,categories.rs,friends.rs,lib.rs,updates.rs}`, `serein-src/crates/discord-voice/src/{presentation.rs,video_codec.rs,transport.rs}`, `serein-src/crates/client-core/src/mods_bridge.rs`, `serein-src/apps/desktop/src/{main.rs,mods_net.rs}`
+- **Behavior:** Uses the transparent glitch speech bubble on the DM rail tile and header button (lighting up on hover, click, or active DM), stops `ChannelCache` invalidation on DM switches, caches Friends `Pending` tab, cuts `expect_audio` stall to `50ms`, flushes PLI immediately on `op: 12`, removes per-frame `egui::Style` clones, moves `Recording::finish()` off Tokio worker threads, and coordinates close-deferral flags.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

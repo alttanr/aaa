@@ -17,7 +17,7 @@ pub async fn run(api: Arc<discord_api::DiscordApi>, ctx: eframe::egui::Context) 
 	loop {
 		if api.stopped() {
 			if let Some(recording) = recording.take() {
-				recording.finish();
+				let _ = tokio::task::spawn_blocking(move || recording.finish()).await;
 			}
 			return;
 		}
@@ -25,7 +25,7 @@ pub async fn run(api: Arc<discord_api::DiscordApi>, ctx: eframe::egui::Context) 
 			match request {
 				Request::VoiceStart => {
 					if let Some(old) = recording.take() {
-						old.finish();
+						let _ = tokio::task::spawn_blocking(move || old.finish()).await;
 					}
 					let result = tokio::task::spawn_blocking(Recording::start)
 						.await
@@ -41,7 +41,12 @@ pub async fn run(api: Arc<discord_api::DiscordApi>, ctx: eframe::egui::Context) 
 						}
 						continue;
 					};
-					let (samples, rate) = active.finish();
+					let Ok((samples, rate)) = tokio::task::spawn_blocking(move || active.finish()).await else {
+						if channel.is_some() {
+							reply_now(&ctx, Response::VoiceSent(Err("Finishing recording failed".into())));
+						}
+						continue;
+					};
 					let Some(channel) = channel else {
 						continue;
 					};

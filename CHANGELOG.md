@@ -7,6 +7,12 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.1.4 (Patch 0116)
+- **Improved Direct Message icon (Patch 0116):** Switched both the server-rail DM tile and compact header DM button to the isolated transparent Pheme glitch speech bubble (`pheme-dm.png`) with animated hover, click/press, and active-DM glow.
+- **Faster DMs & Friends list (Patch 0116):** Stopped invalidating `ChannelCache` on DM selection or minute ticks in DMs, skipped `voice_users` scans when viewing servers, eliminated per-frame DM label `String` clones, and cached the Friends `Pending` tab with ASCII case-insensitive matching.
+- **Faster screenshare startup (Patch 0116):** Cut initial audio-wait stall from `200ms` to `50ms`, cached `available_h265()`/`available_av1()` probes with `LazyLock`, and flushed RTCP PLI keyframe requests immediately on `op: 12` `announce_video`.
+- **Codebase & stability polish (Patch 0116):** Replaced per-frame `egui::Style` clones and DM `author_lookup` scans in `MessagingUi::show`, moved `Recording::finish()` into `spawn_blocking`, coordinated window close-deferral flags, and switched `mods_bridge` queues to `VecDeque`.
+
 ### 1.1.3 (Patch 0115)
 - **Custom 4-state glitch tray icons (Patch 0115):** Switched the Windows tray icon to the isolated Concept-1 glitch speech bubble across all 4 states: Idle/Unmuted, Speaking (bright green glow), Muted (crimson slashed-mic badge), and Deafened (crimson slashed-headphones badge).
 

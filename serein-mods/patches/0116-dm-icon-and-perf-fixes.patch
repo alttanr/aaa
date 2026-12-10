@@ -1,0 +1,934 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index fd24ae0..19883eb 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -7460,9 +7460,10 @@ impl eframe::App for Desktop {
+ 			self.extension_close_pending = true;
+ 			ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+ 		}
++		let mut deferred_close_ready = false;
+ 		if self.extension_close_pending && !self.extensions.cleanup_pending() {
+ 			self.extension_close_pending = false;
+-			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
++			deferred_close_ready = true;
+ 		}
+ 		if close_requested {
+ 			self.downloads.cancel();
+@@ -7473,7 +7474,7 @@ impl eframe::App for Desktop {
+ 		}
+ 		if self.download_close_pending && !self.downloads.is_active() {
+ 			self.download_close_pending = false;
+-			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
++			deferred_close_ready = true;
+ 		}
+ 		self.poll_avatars(&ctx);
+ 		if let Some((scope, result)) = self.group_icon.poll(&self.state) {
+@@ -7534,6 +7535,13 @@ impl eframe::App for Desktop {
+ 			self.close_after_cleanup = false;
+ 			self.close_approved = true;
+ 			self.uploads.cancel();
++			deferred_close_ready = true;
++		}
++		if deferred_close_ready
++			&& !self.extension_close_pending
++			&& !self.download_close_pending
++			&& !self.close_after_cleanup
++		{
+ 			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+ 		}
+ 		// The window size the interface layout shown this frame asks for.
+diff --git a/apps/desktop/src/mods_net.rs b/apps/desktop/src/mods_net.rs
+index 36cd16c..6d04d11 100644
+--- a/apps/desktop/src/mods_net.rs
++++ b/apps/desktop/src/mods_net.rs
+@@ -17,7 +17,7 @@ pub async fn run(api: Arc<discord_api::DiscordApi>, ctx: eframe::egui::Context)
+ 	loop {
+ 		if api.stopped() {
+ 			if let Some(recording) = recording.take() {
+-				recording.finish();
++				let _ = tokio::task::spawn_blocking(move || recording.finish()).await;
+ 			}
+ 			return;
+ 		}
+@@ -25,7 +25,7 @@ pub async fn run(api: Arc<discord_api::DiscordApi>, ctx: eframe::egui::Context)
+ 			match request {
+ 				Request::VoiceStart => {
+ 					if let Some(old) = recording.take() {
+-						old.finish();
++						let _ = tokio::task::spawn_blocking(move || old.finish()).await;
+ 					}
+ 					let result = tokio::task::spawn_blocking(Recording::start)
+ 						.await
+@@ -41,7 +41,12 @@ pub async fn run(api: Arc<discord_api::DiscordApi>, ctx: eframe::egui::Context)
+ 						}
+ 						continue;
+ 					};
+-					let (samples, rate) = active.finish();
++					let Ok((samples, rate)) = tokio::task::spawn_blocking(move || active.finish()).await else {
++						if channel.is_some() {
++							reply_now(&ctx, Response::VoiceSent(Err("Finishing recording failed".into())));
++						}
++						continue;
++					};
+ 					let Some(channel) = channel else {
+ 						continue;
+ 					};
+diff --git a/assets/brand/pheme-dm.png b/assets/brand/pheme-dm.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..a04f8ef06ed16567ed1ffbdb71ae8c34eba454dc
+GIT binary patch
+literal 13878
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/crates/client-core/src/mods_bridge.rs b/crates/client-core/src/mods_bridge.rs
+index d2ef0a1..c5c3f1c 100644
+--- a/crates/client-core/src/mods_bridge.rs
++++ b/crates/client-core/src/mods_bridge.rs
+@@ -89,21 +89,24 @@ pub enum Response {
+ 	VoiceSent(Result<(), String>),
+ }
+ 
+-static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+-static RESPONSES: Mutex<Vec<Response>> = Mutex::new(Vec::new());
++use std::collections::VecDeque;
++
++static REQUESTS: Mutex<VecDeque<Request>> = Mutex::new(VecDeque::new());
++static RESPONSES: Mutex<VecDeque<Response>> = Mutex::new(VecDeque::new());
+ /// Bounds both queues; a mod that floods them loses its oldest work, not memory.
+ const MAX_QUEUED: usize = 256;
+ 
+-fn push<T>(queue: &Mutex<Vec<T>>, item: T) {
++fn push<T>(queue: &Mutex<VecDeque<T>>, item: T) {
+ 	let mut queue = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+ 	if queue.len() >= MAX_QUEUED {
+-		queue.remove(0);
++		queue.pop_front();
+ 	}
+-	queue.push(item);
++	queue.push_back(item);
+ }
+ 
+-fn take<T>(queue: &Mutex<Vec<T>>) -> Vec<T> {
+-	std::mem::take(&mut *queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
++fn take<T>(queue: &Mutex<VecDeque<T>>) -> Vec<T> {
++	let mut queue = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++	queue.drain(..).collect()
+ }
+ 
+ /// Interface side: ask for work.
+diff --git a/crates/discord-voice/src/presentation.rs b/crates/discord-voice/src/presentation.rs
+index b433ff3..a56260f 100644
+--- a/crates/discord-voice/src/presentation.rs
++++ b/crates/discord-voice/src/presentation.rs
+@@ -42,7 +42,7 @@ impl Clock {
+ 		self.audio_wait_until.store(0, Ordering::Release);
+ 	}
+ 	pub fn expect_audio(&self, now: Instant) {
+-		let until = (now + Duration::from_millis(200))
++		let until = (now + Duration::from_millis(50))
+ 			.saturating_duration_since(self.epoch)
+ 			.as_micros() as u64;
+ 		let _ =
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index 92a4836..dd71040 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -2269,7 +2269,15 @@ async fn run_stream_inner(
+ 							12=>{
+ 								let user=id(data,"user_id")?;
+ 								if user!=credentials.user.0 && dave.contains(user) {
+-									if let Some(decoder) = decoder.as_ref() {announce_video(&mut receivers,decoder,user,data)?;}
++									if let Some(decoder) = decoder.as_ref() {
++										announce_video(&mut receivers,decoder,user,data)?;
++										let secure=dave.ready&&dave.session.is_ready()&&!dave.transitioning()&&encryption.is_some()&&!discovering;
++										if secure && lost.is_some() && let Some(crypto)=encryption.as_mut() && let Some(socket)=&udp {
++											let requests=receivers.take_keyframe_requests(tokio::time::Instant::now().into_std());
++											metrics.video(Video::PliSent,requests.len() as u64);
++											for media in requests {let (header,body)=pli(audio_ssrc,media);udp_failures.send(socket,&crypto.seal_rtcp(&header,&body)?,"Stream RTCP send failed")?;}
++										}
++									}
+ 									if audio.is_some() && let Some(value)=data["audio_ssrc"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v!=0) {mixer.announce(user,value)?;}
+ 								}
+ 							},
+diff --git a/crates/discord-voice/src/video_codec.rs b/crates/discord-voice/src/video_codec.rs
+index 3adba65..41436c3 100644
+--- a/crates/discord-voice/src/video_codec.rs
++++ b/crates/discord-voice/src/video_codec.rs
+@@ -44,13 +44,23 @@ impl Codec {
+ 	}
+ 	pub fn available_h265() -> bool {
+ 		#[cfg(target_os = "linux")]
+-		return platform::video::live::H264Decoder::new_h265_timed(Box::new(|_, _| {})).is_ok();
++		{
++			static AVAILABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++				platform::video::live::H264Decoder::new_h265_timed(Box::new(|_, _| {})).is_ok()
++			});
++			*AVAILABLE
++		}
+ 		#[cfg(not(target_os = "linux"))]
+ 		false
+ 	}
+ 	pub fn available_av1() -> bool {
+ 		#[cfg(target_os = "linux")]
+-		return platform::video::live::H264Decoder::new_av1_timed(Box::new(|_, _| {})).is_ok();
++		{
++			static AVAILABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++				platform::video::live::H264Decoder::new_av1_timed(Box::new(|_, _| {})).is_ok()
++			});
++			*AVAILABLE
++		}
+ 		#[cfg(not(target_os = "linux"))]
+ 		false
+ 	}
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index 82e3b46..182381a 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -628,7 +628,7 @@ impl MessagingUi {
+ 		// Serein Mods: channels you cannot open are always listed, with a lock (Vencord's
+ 		// ShowHiddenChannels, always on). They still cannot be read.
+ 		let show_hidden = true;
+-		let voice_users = crate::profiles::voice_users(state);
++		let voice_users = (self.guild.is_none()).then(|| crate::profiles::voice_users(state));
+ 		let language = self.language;
+ 		let hide_muted = self
+ 			.guild
+@@ -648,12 +648,20 @@ impl MessagingUi {
+ 			},
+ 			gateway_connected: state.gateway_connected,
+ 			guild: self.guild,
+-			selected: state.selected,
++			selected: if self.guild.is_some() {
++				state.selected
++			} else {
++				None
++			},
+ 			show_hidden,
+ 			hide_muted,
+ 			relationships: state.relationship_view(),
+ 			requests_collapsed: self.message_requests_collapsed,
+-			minute: now / 60_000,
++			minute: if self.guild.is_some() {
++				now / 60_000
++			} else {
++				0
++			},
+ 		};
+ 		if self.channel_cache.key != Some(key) {
+ 			let categories: BTreeSet<_> = state
+@@ -1451,10 +1459,9 @@ impl MessagingUi {
+ 								);
+ 							}
+ 							let mut label =
+-								crate::emoji::presentation(state.conversation_name(channel))
+-									.into_owned();
++								crate::emoji::presentation(state.conversation_name(channel));
+ 							if !enabled && visible {
+-								label.push_str(" · unavailable");
++								label.to_mut().push_str(" · unavailable");
+ 							}
+ 							let subtitle = if dm_list && channel.kind == 1 {
+ 								channel.recipients.first().and_then(|user| {
+@@ -1483,8 +1490,11 @@ impl MessagingUi {
+ 							let direct_user = (dm_list && channel.kind == 1)
+ 								.then(|| channel.recipients.first())
+ 								.flatten();
+-							let in_voice =
+-								direct_user.is_some_and(|user| voice_users.contains(&user.id));
++							let in_voice = direct_user.is_some_and(|user| {
++								voice_users
++									.as_ref()
++									.is_some_and(|set| set.contains(&user.id))
++							});
+ 							let mut show_name = |ui: &mut egui::Ui| {
+ 								ui.allocate_ui_with_layout(
+ 									egui::vec2(ui.available_width(), 18.0_f32.max(name_size + 2.0)),
+@@ -1527,7 +1537,7 @@ impl MessagingUi {
+ 										} else {
+ 											ui.add(
+ 												egui::Label::new(
+-													design::medium(ui, &label, name_size)
++													design::medium(ui, &*label, name_size)
+ 														.color(name_color),
+ 												)
+ 												.truncate()
+diff --git a/crates/ui/src/friends.rs b/crates/ui/src/friends.rs
+index 4e85206..3d99e36 100644
+--- a/crates/ui/src/friends.rs
++++ b/crates/ui/src/friends.rs
+@@ -26,6 +26,7 @@ struct ListKey {
+ 	generation: u64,
+ 	relationships: u64,
+ 	online: Option<(bool, u64)>,
++	pending_outgoing: Option<bool>,
+ 	tab: Tab,
+ }
+ #[derive(Default, PartialEq, Eq, Clone, Copy)]
+@@ -37,8 +38,19 @@ enum Tab {
+ 	Restricted,
+ 	Add,
+ }
++fn contains_ci(haystack: &str, needle: &str, needle_lower: &str) -> bool {
++	if needle.is_empty() {
++		return true;
++	}
++	if haystack.is_ascii() && needle.is_ascii() {
++		let hay = haystack.as_bytes();
++		let ned = needle.as_bytes();
++		return hay.windows(ned.len()).any(|w| w.eq_ignore_ascii_case(ned));
++	}
++	haystack.to_lowercase().contains(needle_lower)
++}
+ impl Friends {
+-	fn matches(&self, state: &State, user: &model::User, query: &str) -> bool {
++	fn matches(&self, state: &State, user: &model::User, query: &str, query_lower: &str) -> bool {
+ 		if self.tab == Tab::Online {
+ 			let (status, _, _, _) = profiles::presence(state, user.id, None);
+ 			if !matches!(status, Some("online" | "idle" | "dnd")) {
+@@ -53,9 +65,9 @@ impl Friends {
+ 			state.friend_username(user.id)
+ 		};
+ 		query.is_empty()
+-			|| user.name.to_lowercase().contains(query)
+-			|| state.user_display_name(user).to_lowercase().contains(query)
+-			|| username.is_some_and(|name| name.to_lowercase().contains(query))
++			|| contains_ci(&user.name, query, query_lower)
++			|| contains_ci(state.user_display_name(user), query, query_lower)
++			|| username.is_some_and(|name| contains_ci(name, query, query_lower))
+ 	}
+ 	fn sync_list(&mut self, state: &State) -> bool {
+ 		let key = ListKey {
+@@ -63,23 +75,39 @@ impl Friends {
+ 			relationships: state.relationship_view(),
+ 			online: (self.tab == Tab::Online)
+ 				.then(|| (state.gateway_connected, state.direct_presence_epoch())),
++			pending_outgoing: (self.tab == Tab::Pending).then_some(self.outgoing),
+ 			tab: self.tab,
+ 		};
+ 		if self.list_key.as_ref() == Some(&key) && self.list_query == self.query {
+ 			return false;
+ 		}
+-		let query = self.query.trim().to_lowercase();
++		let query = self.query.trim();
++		let query_lower = if query.is_ascii() {
++			String::new()
++		} else {
++			query.to_lowercase()
++		};
+ 		// ponytail: cold Online builds scan bounded presences; index only if rebuilds warrant it.
+-		let mut friends: Vec<_> = if self.tab == Tab::Restricted {
++		let mut friends: Vec<_> = if self.tab == Tab::Pending {
++			state
++				.pending_friends()
++				.filter(|(user, name, incoming)| {
++					*incoming != self.outgoing
++						&& (contains_ci(&user.name, query, &query_lower)
++							|| contains_ci(name, query, &query_lower))
++				})
++				.map(|(user, _, _)| user)
++				.collect()
++		} else if self.tab == Tab::Restricted {
+ 			state
+ 				.restricted_users()
+ 				.map(|(user, _, _)| user)
+-				.filter(|user| self.matches(state, user, &query))
++				.filter(|user| self.matches(state, user, query, &query_lower))
+ 				.collect()
+ 		} else {
+ 			state
+ 				.friends()
+-				.filter(|user| self.matches(state, user, &query))
++				.filter(|user| self.matches(state, user, query, &query_lower))
+ 				.collect()
+ 		};
+ 		friends.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+@@ -251,17 +279,9 @@ impl MessagingUi {
+ 					&language.text("friends-search-requests"),
+ 				);
+ 				ui.add_space(16.0);
+-				let query = self.friends.query.trim().to_lowercase();
+-				let mut rows: Vec<_> = state
+-					.pending_friends()
+-					.filter(|(user, name, incoming)| {
+-						*incoming != self.friends.outgoing
+-							&& (user.name.to_lowercase().contains(&query)
+-								|| name.to_lowercase().contains(&query))
+-					})
+-					.collect();
+-				rows.sort_unstable_by(|a, b| a.0.name.cmp(&b.0.name).then(a.0.id.cmp(&b.0.id)));
+-				if rows.is_empty() {
++				self.friends.sync_list(state);
++				let query = self.friends.query.trim();
++				if self.friends.list.is_empty() {
+ 					let title = if !state.friend_requests_known() {
+ 						language.text("friends-requests-unavailable")
+ 					} else if !query.is_empty() {
+@@ -290,7 +310,7 @@ impl MessagingUi {
+ 							} else {
+ 								language.text("friends-incoming")
+ 							},
+-							rows.len()
++							self.friends.list.len()
+ 						),
+ 						colors.muted,
+ 					),
+@@ -306,8 +326,13 @@ impl MessagingUi {
+ 						"friend-requests",
+ 						egui::ScrollArea::vertical().auto_shrink([false, false]),
+ 					)
+-					.show_rows(ui, ROW, rows.len(), |ui, range| {
+-						for (user, name, incoming) in &rows[range] {
++					.show_rows(ui, ROW, self.friends.list.len(), |ui, range| {
++						for &id in &self.friends.list[range] {
++							let Some((user, name, incoming)) =
++								state.pending_friends().find(|(u, _, _)| u.id == id)
++							else {
++								continue;
++							};
+ 							ui.push_id(user.id.0, |ui| {
+ 								// Requests have no conversation to open, so the row opens the
+ 								// profile like member lists; the round buttons stay on top.
+diff --git a/crates/ui/src/icons.rs b/crates/ui/src/icons.rs
+index 4a26921..2d09c10 100644
+--- a/crates/ui/src/icons.rs
++++ b/crates/ui/src/icons.rs
+@@ -10,6 +10,7 @@ use std::sync::OnceLock;
+ 
+ const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
+ const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
++const PHEME_DM_ICON: &[u8] = include_bytes!("../../../assets/brand/pheme-dm.png");
+ const INDEX: &str = include_str!("../../../assets/icons/index.tsv");
+ const COLUMNS: usize = 8;
+ const CELL: f32 = 64.0;
+@@ -437,25 +438,33 @@ fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
+ 	texture
+ }
+ 
++fn cached_brand_texture(
++	ui: &egui::Ui,
++	key: &'static str,
++	bytes: &'static [u8],
++	decoded: &'static OnceLock<ColorImage>,
++) -> TextureHandle {
++	let id = egui::Id::unique(key);
++	if let Some(tex) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
++		return tex;
++	}
++	let image = decoded.get_or_init(|| {
++		let rgba = image::load_from_memory(bytes)
++			.expect("bundled pheme brand asset")
++			.into_rgba8();
++		let size = [rgba.width() as usize, rgba.height() as usize];
++		ColorImage::from_rgba_unmultiplied(size, &rgba)
++	});
++	let tex = ui
++		.ctx()
++		.load_texture(key, image.clone(), egui::TextureOptions::LINEAR);
++	ui.ctx().data_mut(|data| data.insert_temp(id, tex.clone()));
++	tex
++}
++
+ pub(crate) fn paint_pheme_logo(ui: &egui::Ui, rect: Rect, corner_radius: u8) {
+-	let id = egui::Id::unique("pheme-logo-texture");
+-	let texture = if let Some(tex) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
+-		tex
+-	} else {
+-		static DECODED: OnceLock<ColorImage> = OnceLock::new();
+-		let image = DECODED.get_or_init(|| {
+-			let rgba = image::load_from_memory(PHEME_LOGO)
+-				.expect("bundled pheme logo")
+-				.into_rgba8();
+-			let size = [rgba.width() as usize, rgba.height() as usize];
+-			ColorImage::from_rgba_unmultiplied(size, &rgba)
+-		});
+-		let tex = ui
+-			.ctx()
+-			.load_texture("pheme-logo", image.clone(), egui::TextureOptions::LINEAR);
+-		ui.ctx().data_mut(|data| data.insert_temp(id, tex.clone()));
+-		tex
+-	};
++	static DECODED: OnceLock<ColorImage> = OnceLock::new();
++	let texture = cached_brand_texture(ui, "pheme-logo-texture", PHEME_LOGO, &DECODED);
+ 	let mut mesh = egui::Mesh::with_texture(texture.id());
+ 	mesh.add_rect_with_uv(
+ 		rect,
+@@ -466,6 +475,23 @@ pub(crate) fn paint_pheme_logo(ui: &egui::Ui, rect: Rect, corner_radius: u8) {
+ 	ui.painter().add(egui::Shape::mesh(mesh));
+ }
+ 
++/// Paints the transparent Pheme glitch speech-bubble DM icon with optional glow and tint.
++pub(crate) fn paint_pheme_dm_icon(ui: &egui::Ui, rect: Rect, tint: Color32, glow: f32) {
++	static DECODED: OnceLock<ColorImage> = OnceLock::new();
++	let texture = cached_brand_texture(ui, "pheme-dm-texture", PHEME_DM_ICON, &DECODED);
++	let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
++	if glow > 0.01 {
++		let alpha = (glow.clamp(0.0, 1.0) * 115.0).round() as u8;
++		let glow_color = Color32::from_rgba_unmultiplied(244, 114, 182, alpha);
++		let mut halo = egui::Mesh::with_texture(texture.id());
++		halo.add_rect_with_uv(rect.expand(2.5 * glow.clamp(0.0, 1.0)), uv, glow_color);
++		ui.painter().add(egui::Shape::mesh(halo));
++	}
++	let mut mesh = egui::Mesh::with_texture(texture.id());
++	mesh.add_rect_with_uv(rect, uv, tint);
++	ui.painter().add(egui::Shape::mesh(mesh));
++}
++
+ /// Paint `icon` centred in `rect` with `color`.
+ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
+ 	let size = rect.width().min(rect.height());
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 2ecbde5..2225e9c 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -7189,24 +7189,31 @@ impl MessagingUi {
+ 				self.timeline.alternatives = alternatives;
+ 				self.timeline.observe_shown = self.extensions.observes_shown_messages();
+ 				self.timeline.quick_reactions = Some(self.reaction_picker.quick_reactions(state));
+-				let mut seen = std::collections::BTreeSet::new();
+-				let author_lookup: Vec<_> = state
+-					.timeline
+-					.iter()
+-					.rev()
+-					.filter(|message| !message.author.webhook)
+-					.map(|message| message.author.id)
+-					.filter(|id| seen.insert(*id))
+-					.take(client_core::member_search::LIMIT)
+-					.collect();
+-				if let Some(command) = state.request_author_members(&author_lookup) {
+-					commands.push(command);
++				if self.guild.is_some() {
++					let mut author_lookup = Vec::with_capacity(client_core::member_search::LIMIT);
++					for message in state.timeline.iter().rev() {
++						if message.author.webhook {
++							continue;
++						}
++						if !author_lookup.contains(&message.author.id) {
++							author_lookup.push(message.author.id);
++							if author_lookup.len() >= client_core::member_search::LIMIT {
++								break;
++							}
++						}
++					}
++					if let Some(command) = state.request_author_members(&author_lookup) {
++						commands.push(command);
++					}
+ 				}
+ 				self.conversation_shown = state.selected;
+ 				// Serein Mods: at 100% chat text is Discord's 16 px (the app's body text is 15).
+-				let normal_style = Some(ui.style().clone());
+-				if normal_style.is_some() {
+-					let mut body = egui::TextStyle::Body.resolve(ui.style());
++				let prev_body = ui
++					.style()
++					.text_styles
++					.get(&egui::TextStyle::Body)
++					.cloned();
++				if let Some(mut body) = prev_body.clone() {
+ 					body.size *= f32::from(self.text_sizes.chat) / 100.0 * (16.0 / 15.0);
+ 					ui.style_mut()
+ 						.text_styles
+@@ -7221,8 +7228,10 @@ impl MessagingUi {
+ 					self.pending_upload.as_ref(),
+ 					&mut self.scroll,
+ 				);
+-				if let Some(style) = normal_style {
+-					ui.set_style(style);
++				if let Some(body) = prev_body {
++					ui.style_mut()
++						.text_styles
++						.insert(egui::TextStyle::Body, body);
+ 				}
+ 				if let Some((id, action)) = self.timeline.poll_action.take()
+ 					&& let Some(command) = state.prepare_poll(Some(id), action)
+diff --git a/crates/ui/src/notifications.rs b/crates/ui/src/notifications.rs
+index bb85a1b..22bcf1d 100644
+--- a/crates/ui/src/notifications.rs
++++ b/crates/ui/src/notifications.rs
+@@ -319,23 +319,38 @@ impl MessagingUi {
+ 		let colors = design::palette(ui);
+ 		let (rect, response) =
+ 			ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
+-		let lit = response.hovered() || response.has_focus();
+-		if lit {
+-			let fill = if on_banner {
+-				egui::Color32::from_black_alpha(96)
++		let home = self.guild.is_none();
++		let hovered = response.hovered() || response.has_focus();
++		let pressed = response.is_pointer_button_down_on();
++		let lit = ui.ctx().animate_bool_with_time_and_easing(
++			response.id.with("home-btn-lit"),
++			home || hovered || pressed,
++			rail_motion(ui),
++			egui::emath::easing::cubic_out,
++		);
++		if lit > 0.01 {
++			let fill = if home || pressed {
++				colors.accent.gamma_multiply(if pressed { 1.0 } else { 0.85 * lit })
++			} else if on_banner {
++				egui::Color32::from_black_alpha((96.0 * lit).round() as u8)
+ 			} else {
+-				colors.hover
++				colors.hover.gamma_multiply(lit)
+ 			};
+ 			ui.painter().rect_filled(rect, 6.0, fill);
+ 		}
+ 		if option_env!("SEREIN_MODS_AAA").is_some() {
+-			crate::icons::paint_pheme_logo(
++			let idle_tint = egui::Color32::from_rgba_unmultiplied(220, 220, 235, 205);
++			let tint = idle_tint.lerp_to_gamma(egui::Color32::WHITE, lit);
++			let size = egui::lerp(20.0..=22.0, lit) - if pressed { 1.0 } else { 0.0 };
++			let glow = if home || pressed { 0.9 } else { lit * 0.45 };
++			crate::icons::paint_pheme_dm_icon(
+ 				ui,
+-				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(22.0)),
+-				6,
++				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size)),
++				tint,
++				glow,
+ 			);
+ 		} else {
+-			let color = match (on_banner, lit) {
++			let color = match (on_banner, hovered) {
+ 				(true, _) => egui::Color32::WHITE,
+ 				(false, true) => colors.text_strong,
+ 				(false, false) => colors.muted,
+@@ -393,22 +408,40 @@ impl MessagingUi {
+ 				let (rect, response) =
+ 					ui.allocate_exact_size(egui::Vec2::splat(RAIL_TILE), egui::Sense::click());
+ 				let hovered = response.hovered() || response.has_focus();
+-				// Rests rounder and morphs to the squircle when hovered or selected.
++				let pressed = response.is_pointer_button_down_on();
++				// Rests rounder and morphs to the squircle when hovered, pressed, or selected.
+ 				let lit = ui.ctx().animate_bool_with_time_and_easing(
+ 					response.id.with("rail-morph"),
+-					home || hovered,
++					home || hovered || pressed,
+ 					rail_motion(ui),
+ 					egui::emath::easing::cubic_out,
+ 				);
+ 				let radius = egui::lerp(16.0..=11.0, lit).round() as u8;
+-				ui.painter().rect_filled(
+-					rect,
+-					radius,
+-					colors.raised.lerp_to_gamma(colors.accent, lit),
+-				);
++				let base_fill = colors.raised.lerp_to_gamma(colors.accent, lit);
++				let tile_fill = if pressed {
++					base_fill.lerp_to_gamma(egui::Color32::from_rgb(236, 72, 153), 0.28)
++				} else {
++					base_fill
++				};
++				ui.painter().rect_filled(rect, radius, tile_fill);
+ 				if option_env!("SEREIN_MODS_AAA").is_some() {
+-					let inset = if lit > 0.01 { 2.0 } else { 0.0 };
+-					crate::icons::paint_pheme_logo(ui, rect.shrink(inset), radius);
++					if lit > 0.01 {
++						let ring_alpha = if pressed { 210 } else { (lit * 150.0).round() as u8 };
++						ui.painter().rect_stroke(
++							rect,
++							radius,
++							egui::Stroke::new(
++								1.5,
++								egui::Color32::from_rgba_unmultiplied(244, 114, 182, ring_alpha),
++							),
++							egui::StrokeKind::Inside,
++						);
++					}
++					let idle_tint = egui::Color32::from_rgba_unmultiplied(220, 220, 235, 210);
++					let tint = idle_tint.lerp_to_gamma(egui::Color32::WHITE, lit);
++					let inset = egui::lerp(8.5..=6.5, lit) + if pressed { 1.0 } else { 0.0 };
++					let glow = if pressed { 1.0 } else if home { 0.85 } else { lit * 0.55 };
++					crate::icons::paint_pheme_dm_icon(ui, rect.shrink(inset), tint, glow);
+ 				} else {
+ 					crate::icons::paint(
+ 						ui.painter(),
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 90dea6c..6980c5a 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -787,6 +787,16 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.1.4",
++		"2026-12-09 · Patch 0116",
++		&[
++			"Improved Direct Message icon (0116): uses the transparent Pheme glitch speech bubble on the animated rail tile and header button, lighting up when hovered, clicked, or active in DMs.",
++			"Faster DMs & Friends list (0116): stopped rebuilding/sorting the DM sidebar on every DM switch or minute tick, skipped voice-roster scans inside servers, removed per-frame DM label clones, and cached the Pending friends tab.",
++			"Faster screenshare startup (0116): cut initial audio-wait stall from 200ms to 50ms, cached codec probes, and flushed RTCP PLI keyframe requests immediately on op: 12.",
++			"Codebase & stability polish (0116): removed per-frame egui::Style clones and DM author-member scans, moved voice-recording finish off Tokio worker threads, coordinated close-deferral flags, and switched mods_bridge queues to VecDeque.",
++		],
++	),
+ 	(
+ 		"1.1.3",
+ 		"2026-12-09 · Patch 0115",

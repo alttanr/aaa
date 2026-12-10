@@ -26,6 +26,7 @@ struct ListKey {
 	generation: u64,
 	relationships: u64,
 	online: Option<(bool, u64)>,
+	pending_outgoing: Option<bool>,
 	tab: Tab,
 }
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -37,8 +38,19 @@ enum Tab {
 	Restricted,
 	Add,
 }
+fn contains_ci(haystack: &str, needle: &str, needle_lower: &str) -> bool {
+	if needle.is_empty() {
+		return true;
+	}
+	if haystack.is_ascii() && needle.is_ascii() {
+		let hay = haystack.as_bytes();
+		let ned = needle.as_bytes();
+		return hay.windows(ned.len()).any(|w| w.eq_ignore_ascii_case(ned));
+	}
+	haystack.to_lowercase().contains(needle_lower)
+}
 impl Friends {
-	fn matches(&self, state: &State, user: &model::User, query: &str) -> bool {
+	fn matches(&self, state: &State, user: &model::User, query: &str, query_lower: &str) -> bool {
 		if self.tab == Tab::Online {
 			let (status, _, _, _) = profiles::presence(state, user.id, None);
 			if !matches!(status, Some("online" | "idle" | "dnd")) {
@@ -53,9 +65,9 @@ impl Friends {
 			state.friend_username(user.id)
 		};
 		query.is_empty()
-			|| user.name.to_lowercase().contains(query)
-			|| state.user_display_name(user).to_lowercase().contains(query)
-			|| username.is_some_and(|name| name.to_lowercase().contains(query))
+			|| contains_ci(&user.name, query, query_lower)
+			|| contains_ci(state.user_display_name(user), query, query_lower)
+			|| username.is_some_and(|name| contains_ci(name, query, query_lower))
 	}
 	fn sync_list(&mut self, state: &State) -> bool {
 		let key = ListKey {
@@ -63,23 +75,39 @@ impl Friends {
 			relationships: state.relationship_view(),
 			online: (self.tab == Tab::Online)
 				.then(|| (state.gateway_connected, state.direct_presence_epoch())),
+			pending_outgoing: (self.tab == Tab::Pending).then_some(self.outgoing),
 			tab: self.tab,
 		};
 		if self.list_key.as_ref() == Some(&key) && self.list_query == self.query {
 			return false;
 		}
-		let query = self.query.trim().to_lowercase();
+		let query = self.query.trim();
+		let query_lower = if query.is_ascii() {
+			String::new()
+		} else {
+			query.to_lowercase()
+		};
 		// ponytail: cold Online builds scan bounded presences; index only if rebuilds warrant it.
-		let mut friends: Vec<_> = if self.tab == Tab::Restricted {
+		let mut friends: Vec<_> = if self.tab == Tab::Pending {
+			state
+				.pending_friends()
+				.filter(|(user, name, incoming)| {
+					*incoming != self.outgoing
+						&& (contains_ci(&user.name, query, &query_lower)
+							|| contains_ci(name, query, &query_lower))
+				})
+				.map(|(user, _, _)| user)
+				.collect()
+		} else if self.tab == Tab::Restricted {
 			state
 				.restricted_users()
 				.map(|(user, _, _)| user)
-				.filter(|user| self.matches(state, user, &query))
+				.filter(|user| self.matches(state, user, query, &query_lower))
 				.collect()
 		} else {
 			state
 				.friends()
-				.filter(|user| self.matches(state, user, &query))
+				.filter(|user| self.matches(state, user, query, &query_lower))
 				.collect()
 		};
 		friends.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
@@ -251,17 +279,9 @@ impl MessagingUi {
 					&language.text("friends-search-requests"),
 				);
 				ui.add_space(16.0);
-				let query = self.friends.query.trim().to_lowercase();
-				let mut rows: Vec<_> = state
-					.pending_friends()
-					.filter(|(user, name, incoming)| {
-						*incoming != self.friends.outgoing
-							&& (user.name.to_lowercase().contains(&query)
-								|| name.to_lowercase().contains(&query))
-					})
-					.collect();
-				rows.sort_unstable_by(|a, b| a.0.name.cmp(&b.0.name).then(a.0.id.cmp(&b.0.id)));
-				if rows.is_empty() {
+				self.friends.sync_list(state);
+				let query = self.friends.query.trim();
+				if self.friends.list.is_empty() {
 					let title = if !state.friend_requests_known() {
 						language.text("friends-requests-unavailable")
 					} else if !query.is_empty() {
@@ -290,7 +310,7 @@ impl MessagingUi {
 							} else {
 								language.text("friends-incoming")
 							},
-							rows.len()
+							self.friends.list.len()
 						),
 						colors.muted,
 					),
@@ -306,8 +326,13 @@ impl MessagingUi {
 						"friend-requests",
 						egui::ScrollArea::vertical().auto_shrink([false, false]),
 					)
-					.show_rows(ui, ROW, rows.len(), |ui, range| {
-						for (user, name, incoming) in &rows[range] {
+					.show_rows(ui, ROW, self.friends.list.len(), |ui, range| {
+						for &id in &self.friends.list[range] {
+							let Some((user, name, incoming)) =
+								state.pending_friends().find(|(u, _, _)| u.id == id)
+							else {
+								continue;
+							};
 							ui.push_id(user.id.0, |ui| {
 								// Requests have no conversation to open, so the row opens the
 								// profile like member lists; the round buttons stay on top.

@@ -628,7 +628,7 @@ impl MessagingUi {
 		// Serein Mods: channels you cannot open are always listed, with a lock (Vencord's
 		// ShowHiddenChannels, always on). They still cannot be read.
 		let show_hidden = true;
-		let voice_users = crate::profiles::voice_users(state);
+		let voice_users = (self.guild.is_none()).then(|| crate::profiles::voice_users(state));
 		let language = self.language;
 		let hide_muted = self
 			.guild
@@ -648,12 +648,20 @@ impl MessagingUi {
 			},
 			gateway_connected: state.gateway_connected,
 			guild: self.guild,
-			selected: state.selected,
+			selected: if self.guild.is_some() {
+				state.selected
+			} else {
+				None
+			},
 			show_hidden,
 			hide_muted,
 			relationships: state.relationship_view(),
 			requests_collapsed: self.message_requests_collapsed,
-			minute: now / 60_000,
+			minute: if self.guild.is_some() {
+				now / 60_000
+			} else {
+				0
+			},
 		};
 		if self.channel_cache.key != Some(key) {
 			let categories: BTreeSet<_> = state
@@ -1451,10 +1459,9 @@ impl MessagingUi {
 								);
 							}
 							let mut label =
-								crate::emoji::presentation(state.conversation_name(channel))
-									.into_owned();
+								crate::emoji::presentation(state.conversation_name(channel));
 							if !enabled && visible {
-								label.push_str(" · unavailable");
+								label.to_mut().push_str(" · unavailable");
 							}
 							let subtitle = if dm_list && channel.kind == 1 {
 								channel.recipients.first().and_then(|user| {
@@ -1483,8 +1490,11 @@ impl MessagingUi {
 							let direct_user = (dm_list && channel.kind == 1)
 								.then(|| channel.recipients.first())
 								.flatten();
-							let in_voice =
-								direct_user.is_some_and(|user| voice_users.contains(&user.id));
+							let in_voice = direct_user.is_some_and(|user| {
+								voice_users
+									.as_ref()
+									.is_some_and(|set| set.contains(&user.id))
+							});
 							let mut show_name = |ui: &mut egui::Ui| {
 								ui.allocate_ui_with_layout(
 									egui::vec2(ui.available_width(), 18.0_f32.max(name_size + 2.0)),
@@ -1527,7 +1537,7 @@ impl MessagingUi {
 										} else {
 											ui.add(
 												egui::Label::new(
-													design::medium(ui, &label, name_size)
+													design::medium(ui, &*label, name_size)
 														.color(name_color),
 												)
 												.truncate()

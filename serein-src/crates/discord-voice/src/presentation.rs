@@ -42,7 +42,7 @@ impl Clock {
 		self.audio_wait_until.store(0, Ordering::Release);
 	}
 	pub fn expect_audio(&self, now: Instant) {
-		let until = (now + Duration::from_millis(200))
+		let until = (now + Duration::from_millis(50))
 			.saturating_duration_since(self.epoch)
 			.as_micros() as u64;
 		let _ =

@@ -319,23 +319,38 @@ impl MessagingUi {
 		let colors = design::palette(ui);
 		let (rect, response) =
 			ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
-		let lit = response.hovered() || response.has_focus();
-		if lit {
-			let fill = if on_banner {
-				egui::Color32::from_black_alpha(96)
+		let home = self.guild.is_none();
+		let hovered = response.hovered() || response.has_focus();
+		let pressed = response.is_pointer_button_down_on();
+		let lit = ui.ctx().animate_bool_with_time_and_easing(
+			response.id.with("home-btn-lit"),
+			home || hovered || pressed,
+			rail_motion(ui),
+			egui::emath::easing::cubic_out,
+		);
+		if lit > 0.01 {
+			let fill = if home || pressed {
+				colors.accent.gamma_multiply(if pressed { 1.0 } else { 0.85 * lit })
+			} else if on_banner {
+				egui::Color32::from_black_alpha((96.0 * lit).round() as u8)
 			} else {
-				colors.hover
+				colors.hover.gamma_multiply(lit)
 			};
 			ui.painter().rect_filled(rect, 6.0, fill);
 		}
 		if option_env!("SEREIN_MODS_AAA").is_some() {
-			crate::icons::paint_pheme_logo(
+			let idle_tint = egui::Color32::from_rgba_unmultiplied(220, 220, 235, 205);
+			let tint = idle_tint.lerp_to_gamma(egui::Color32::WHITE, lit);
+			let size = egui::lerp(20.0..=22.0, lit) - if pressed { 1.0 } else { 0.0 };
+			let glow = if home || pressed { 0.9 } else { lit * 0.45 };
+			crate::icons::paint_pheme_dm_icon(
 				ui,
-				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(22.0)),
-				6,
+				egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size)),
+				tint,
+				glow,
 			);
 		} else {
-			let color = match (on_banner, lit) {
+			let color = match (on_banner, hovered) {
 				(true, _) => egui::Color32::WHITE,
 				(false, true) => colors.text_strong,
 				(false, false) => colors.muted,
@@ -393,22 +408,40 @@ impl MessagingUi {
 				let (rect, response) =
 					ui.allocate_exact_size(egui::Vec2::splat(RAIL_TILE), egui::Sense::click());
 				let hovered = response.hovered() || response.has_focus();
-				// Rests rounder and morphs to the squircle when hovered or selected.
+				let pressed = response.is_pointer_button_down_on();
+				// Rests rounder and morphs to the squircle when hovered, pressed, or selected.
 				let lit = ui.ctx().animate_bool_with_time_and_easing(
 					response.id.with("rail-morph"),
-					home || hovered,
+					home || hovered || pressed,
 					rail_motion(ui),
 					egui::emath::easing::cubic_out,
 				);
 				let radius = egui::lerp(16.0..=11.0, lit).round() as u8;
-				ui.painter().rect_filled(
-					rect,
-					radius,
-					colors.raised.lerp_to_gamma(colors.accent, lit),
-				);
+				let base_fill = colors.raised.lerp_to_gamma(colors.accent, lit);
+				let tile_fill = if pressed {
+					base_fill.lerp_to_gamma(egui::Color32::from_rgb(236, 72, 153), 0.28)
+				} else {
+					base_fill
+				};
+				ui.painter().rect_filled(rect, radius, tile_fill);
 				if option_env!("SEREIN_MODS_AAA").is_some() {
-					let inset = if lit > 0.01 { 2.0 } else { 0.0 };
-					crate::icons::paint_pheme_logo(ui, rect.shrink(inset), radius);
+					if lit > 0.01 {
+						let ring_alpha = if pressed { 210 } else { (lit * 150.0).round() as u8 };
+						ui.painter().rect_stroke(
+							rect,
+							radius,
+							egui::Stroke::new(
+								1.5,
+								egui::Color32::from_rgba_unmultiplied(244, 114, 182, ring_alpha),
+							),
+							egui::StrokeKind::Inside,
+						);
+					}
+					let idle_tint = egui::Color32::from_rgba_unmultiplied(220, 220, 235, 210);
+					let tint = idle_tint.lerp_to_gamma(egui::Color32::WHITE, lit);
+					let inset = egui::lerp(8.5..=6.5, lit) + if pressed { 1.0 } else { 0.0 };
+					let glow = if pressed { 1.0 } else if home { 0.85 } else { lit * 0.55 };
+					crate::icons::paint_pheme_dm_icon(ui, rect.shrink(inset), tint, glow);
 				} else {
 					crate::icons::paint(
 						ui.painter(),

@@ -44,13 +44,23 @@ impl Codec {
 	}
 	pub fn available_h265() -> bool {
 		#[cfg(target_os = "linux")]
-		return platform::video::live::H264Decoder::new_h265_timed(Box::new(|_, _| {})).is_ok();
+		{
+			static AVAILABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+				platform::video::live::H264Decoder::new_h265_timed(Box::new(|_, _| {})).is_ok()
+			});
+			*AVAILABLE
+		}
 		#[cfg(not(target_os = "linux"))]
 		false
 	}
 	pub fn available_av1() -> bool {
 		#[cfg(target_os = "linux")]
-		return platform::video::live::H264Decoder::new_av1_timed(Box::new(|_, _| {})).is_ok();
+		{
+			static AVAILABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+				platform::video::live::H264Decoder::new_av1_timed(Box::new(|_, _| {})).is_ok()
+			});
+			*AVAILABLE
+		}
 		#[cfg(not(target_os = "linux"))]
 		false
 	}

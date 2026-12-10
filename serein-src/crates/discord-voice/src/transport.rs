@@ -2269,7 +2269,15 @@ async fn run_stream_inner(
 							12=>{
 								let user=id(data,"user_id")?;
 								if user!=credentials.user.0 && dave.contains(user) {
-									if let Some(decoder) = decoder.as_ref() {announce_video(&mut receivers,decoder,user,data)?;}
+									if let Some(decoder) = decoder.as_ref() {
+										announce_video(&mut receivers,decoder,user,data)?;
+										let secure=dave.ready&&dave.session.is_ready()&&!dave.transitioning()&&encryption.is_some()&&!discovering;
+										if secure && lost.is_some() && let Some(crypto)=encryption.as_mut() && let Some(socket)=&udp {
+											let requests=receivers.take_keyframe_requests(tokio::time::Instant::now().into_std());
+											metrics.video(Video::PliSent,requests.len() as u64);
+											for media in requests {let (header,body)=pli(audio_ssrc,media);udp_failures.send(socket,&crypto.seal_rtcp(&header,&body)?,"Stream RTCP send failed")?;}
+										}
+									}
 									if audio.is_some() && let Some(value)=data["audio_ssrc"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v!=0) {mixer.announce(user,value)?;}
 								}
 							},

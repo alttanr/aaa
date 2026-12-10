@@ -788,6 +788,16 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.1.4",
+		"2026-12-09 · Patch 0116",
+		&[
+			"Improved Direct Message icon (0116): uses the transparent Pheme glitch speech bubble on the animated rail tile and header button, lighting up when hovered, clicked, or active in DMs.",
+			"Faster DMs & Friends list (0116): stopped rebuilding/sorting the DM sidebar on every DM switch or minute tick, skipped voice-roster scans inside servers, removed per-frame DM label clones, and cached the Pending friends tab.",
+			"Faster screenshare startup (0116): cut initial audio-wait stall from 200ms to 50ms, cached codec probes, and flushed RTCP PLI keyframe requests immediately on op: 12.",
+			"Codebase & stability polish (0116): removed per-frame egui::Style clones and DM author-member scans, moved voice-recording finish off Tokio worker threads, coordinated close-deferral flags, and switched mods_bridge queues to VecDeque.",
+		],
+	),
+	(
 		"1.1.3",
 		"2026-12-09 · Patch 0115",
 		&[

@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
 const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
+const PHEME_DM_ICON: &[u8] = include_bytes!("../../../assets/brand/pheme-dm.png");
 const INDEX: &str = include_str!("../../../assets/icons/index.tsv");
 const COLUMNS: usize = 8;
 const CELL: f32 = 64.0;
@@ -437,25 +438,33 @@ fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
 	texture
 }
 
+fn cached_brand_texture(
+	ui: &egui::Ui,
+	key: &'static str,
+	bytes: &'static [u8],
+	decoded: &'static OnceLock<ColorImage>,
+) -> TextureHandle {
+	let id = egui::Id::unique(key);
+	if let Some(tex) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
+		return tex;
+	}
+	let image = decoded.get_or_init(|| {
+		let rgba = image::load_from_memory(bytes)
+			.expect("bundled pheme brand asset")
+			.into_rgba8();
+		let size = [rgba.width() as usize, rgba.height() as usize];
+		ColorImage::from_rgba_unmultiplied(size, &rgba)
+	});
+	let tex = ui
+		.ctx()
+		.load_texture(key, image.clone(), egui::TextureOptions::LINEAR);
+	ui.ctx().data_mut(|data| data.insert_temp(id, tex.clone()));
+	tex
+}
+
 pub(crate) fn paint_pheme_logo(ui: &egui::Ui, rect: Rect, corner_radius: u8) {
-	let id = egui::Id::unique("pheme-logo-texture");
-	let texture = if let Some(tex) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
-		tex
-	} else {
-		static DECODED: OnceLock<ColorImage> = OnceLock::new();
-		let image = DECODED.get_or_init(|| {
-			let rgba = image::load_from_memory(PHEME_LOGO)
-				.expect("bundled pheme logo")
-				.into_rgba8();
-			let size = [rgba.width() as usize, rgba.height() as usize];
-			ColorImage::from_rgba_unmultiplied(size, &rgba)
-		});
-		let tex = ui
-			.ctx()
-			.load_texture("pheme-logo", image.clone(), egui::TextureOptions::LINEAR);
-		ui.ctx().data_mut(|data| data.insert_temp(id, tex.clone()));
-		tex
-	};
+	static DECODED: OnceLock<ColorImage> = OnceLock::new();
+	let texture = cached_brand_texture(ui, "pheme-logo-texture", PHEME_LOGO, &DECODED);
 	let mut mesh = egui::Mesh::with_texture(texture.id());
 	mesh.add_rect_with_uv(
 		rect,
@@ -463,6 +472,23 @@ pub(crate) fn paint_pheme_logo(ui: &egui::Ui, rect: Rect, corner_radius: u8) {
 		Color32::WHITE,
 	);
 	let _ = corner_radius;
+	ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Paints the transparent Pheme glitch speech-bubble DM icon with optional glow and tint.
+pub(crate) fn paint_pheme_dm_icon(ui: &egui::Ui, rect: Rect, tint: Color32, glow: f32) {
+	static DECODED: OnceLock<ColorImage> = OnceLock::new();
+	let texture = cached_brand_texture(ui, "pheme-dm-texture", PHEME_DM_ICON, &DECODED);
+	let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+	if glow > 0.01 {
+		let alpha = (glow.clamp(0.0, 1.0) * 115.0).round() as u8;
+		let glow_color = Color32::from_rgba_unmultiplied(244, 114, 182, alpha);
+		let mut halo = egui::Mesh::with_texture(texture.id());
+		halo.add_rect_with_uv(rect.expand(2.5 * glow.clamp(0.0, 1.0)), uv, glow_color);
+		ui.painter().add(egui::Shape::mesh(halo));
+	}
+	let mut mesh = egui::Mesh::with_texture(texture.id());
+	mesh.add_rect_with_uv(rect, uv, tint);
 	ui.painter().add(egui::Shape::mesh(mesh));
 }
 

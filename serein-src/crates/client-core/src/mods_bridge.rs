@@ -89,21 +89,24 @@ pub enum Response {
 	VoiceSent(Result<(), String>),
 }
 
-static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
-static RESPONSES: Mutex<Vec<Response>> = Mutex::new(Vec::new());
+use std::collections::VecDeque;
+
+static REQUESTS: Mutex<VecDeque<Request>> = Mutex::new(VecDeque::new());
+static RESPONSES: Mutex<VecDeque<Response>> = Mutex::new(VecDeque::new());
 /// Bounds both queues; a mod that floods them loses its oldest work, not memory.
 const MAX_QUEUED: usize = 256;
 
-fn push<T>(queue: &Mutex<Vec<T>>, item: T) {
+fn push<T>(queue: &Mutex<VecDeque<T>>, item: T) {
 	let mut queue = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 	if queue.len() >= MAX_QUEUED {
-		queue.remove(0);
+		queue.pop_front();
 	}
-	queue.push(item);
+	queue.push_back(item);
 }
 
-fn take<T>(queue: &Mutex<Vec<T>>) -> Vec<T> {
-	std::mem::take(&mut *queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+fn take<T>(queue: &Mutex<VecDeque<T>>) -> Vec<T> {
+	let mut queue = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	queue.drain(..).collect()
 }
 
 /// Interface side: ask for work.

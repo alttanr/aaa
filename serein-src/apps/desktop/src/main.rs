@@ -7460,9 +7460,10 @@ impl eframe::App for Desktop {
 			self.extension_close_pending = true;
 			ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
 		}
+		let mut deferred_close_ready = false;
 		if self.extension_close_pending && !self.extensions.cleanup_pending() {
 			self.extension_close_pending = false;
-			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+			deferred_close_ready = true;
 		}
 		if close_requested {
 			self.downloads.cancel();
@@ -7473,7 +7474,7 @@ impl eframe::App for Desktop {
 		}
 		if self.download_close_pending && !self.downloads.is_active() {
 			self.download_close_pending = false;
-			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+			deferred_close_ready = true;
 		}
 		self.poll_avatars(&ctx);
 		if let Some((scope, result)) = self.group_icon.poll(&self.state) {
@@ -7534,6 +7535,13 @@ impl eframe::App for Desktop {
 			self.close_after_cleanup = false;
 			self.close_approved = true;
 			self.uploads.cancel();
+			deferred_close_ready = true;
+		}
+		if deferred_close_ready
+			&& !self.extension_close_pending
+			&& !self.download_close_pending
+			&& !self.close_after_cleanup
+		{
 			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 		}
 		// The window size the interface layout shown this frame asks for.
