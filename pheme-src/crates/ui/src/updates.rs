@@ -810,6 +810,15 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.6",
+		"2026-12-10 · Patch 0132",
+		&[
+			"Windows mimalloc & runtime tuning (0132): enabled `mimalloc` on Windows to eliminate `HeapAlloc` multi-threaded lock contention, scaled Tokio worker threads (2–4) with capped blocking pool, and suppressed hidden-to-tray background repaints.",
+			"UI hot-loop & memory optimizations (0132): cached `design::palette` and 0-arg Fluent i18n lookups per thread, cached OS `UtcOffset` by hour bucket and compact clock column widths, avoided per-frame allocations in `show_frame`/`extension_bridge`, freed `icons.rs`'s permanent 1.7 MB `ColorImage`, replaced cliff `fits.clear()` with oldest-pass eviction, and cleared idle spoiler blur textures.",
+			"Audio, video & store optimizations (0132): eliminated per-sample `f64` timestamp math and 3.8 KB zero-fills in the realtime CPAL callback, switched `StreamAudio` to `VecDeque`, fast-pathed 1:1 stream audio resampling, removed redundant `SoftClip`/clamp passes, skipped 20% of `DeepFilterNet` dead spectral writes, preserved `Jitter` capacity, avoided `Picture::to_rgba` clone at `0°` rotation, moved `Picture::scaled` to `rayon::scope`, gated `LocalStore` legacy `pragma_table_info` checks behind `version < NATIVE_SCHEMA`, and pre-sized Gateway decompression + O(1) `READY` friend lookup.",
+		],
+	),
+	(
 		"1.2.5",
 		"2026-12-10 · Patch 0131",
 		&[

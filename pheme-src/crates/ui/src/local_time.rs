@@ -154,7 +154,22 @@ pub fn local(instant: time::OffsetDateTime) -> time::OffsetDateTime {
 	let offset = if cfg!(test) {
 		time::UtcOffset::UTC
 	} else {
-		time::UtcOffset::local_offset_at(instant).unwrap_or(time::UtcOffset::UTC)
+		let hour_bucket = instant.unix_timestamp().div_euclid(3600);
+		thread_local! {
+			static OFFSET_CACHE: std::cell::Cell<(i64, time::UtcOffset)> =
+				const { std::cell::Cell::new((i64::MIN, time::UtcOffset::UTC)) };
+		}
+		OFFSET_CACHE.with(|cell| {
+			let (cached_bucket, cached_offset) = cell.get();
+			if cached_bucket == hour_bucket {
+				cached_offset
+			} else {
+				let resolved =
+					time::UtcOffset::local_offset_at(instant).unwrap_or(time::UtcOffset::UTC);
+				cell.set((hour_bucket, resolved));
+				resolved
+			}
+		})
 	};
 	instant.to_offset(offset)
 }

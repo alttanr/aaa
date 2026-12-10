@@ -6154,11 +6154,6 @@ fn is_function_key_name(key: &str) -> bool {
 			self.timeline.download.gif_favorites_revision = state.gifs.favorites_revision;
 		}
 		crate::scroll::apply_preferences(ui.ctx(), self.reading_preferences);
-		let diagnostics_chords: Vec<model::KeyChord> = self
-			.keybinds
-			.chords(model::KeybindAction::CopyIssueDiagnostics)
-			.cloned()
-			.collect();
 		// Text entry only suppresses plain chords; an F-key or modified chord keeps working.
 		let diagnostics_typing = ui.ctx().egui_wants_keyboard_input()
 			|| ui.input(|input| {
@@ -6181,11 +6176,14 @@ fn is_function_key_name(key: &str) -> bool {
 		};
 		if self.keybind_capture.is_none()
 			&& !self.ime_active
-			&& diagnostics_chords.iter().any(&diagnostics_allowed)
+			&& self
+				.keybinds
+				.chords(model::KeybindAction::CopyIssueDiagnostics)
+				.any(&diagnostics_allowed)
 			&& ui.input(|input| input.focused && !input.events.iter().any(ime_updates_text))
 			&& ui.input_mut(|input| {
-				diagnostics_chords
-					.iter()
+				self.keybinds
+					.chords(model::KeybindAction::CopyIssueDiagnostics)
 					.filter(|chord| diagnostics_allowed(chord))
 					.any(|chord| crate::keybinds::pressed_exact(input, chord))
 			}) {

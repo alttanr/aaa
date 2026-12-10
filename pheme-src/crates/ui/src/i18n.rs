@@ -241,6 +241,45 @@ impl Language {
 
 	fn lookup(self, key: &str, args: Option<&FluentArgs<'_>>) -> Option<String> {
 		let language = self.resolved();
+		if args.is_none() {
+			thread_local! {
+				static ZERO_ARG_CACHE: RefCell<Option<(Language, std::collections::HashMap<Box<str>, Option<String>>)>> =
+					const { RefCell::new(None) };
+			}
+			let hit = ZERO_ARG_CACHE.with_borrow(|cache| {
+				cache
+					.as_ref()
+					.filter(|(lang, _)| *lang == language)
+					.and_then(|(_, map)| map.get(key).cloned())
+			});
+			if let Some(cached) = hit {
+				return cached;
+			}
+			let resolved = self.lookup_uncached(language, key, None);
+			ZERO_ARG_CACHE.with_borrow_mut(|cache| {
+				let (_, map) = match cache {
+					Some((lang, map)) if *lang == language => (lang, map),
+					slot => {
+						let (lang, map) =
+							slot.insert((language, std::collections::HashMap::new()));
+						(lang, map)
+					}
+				};
+				if map.len() < 2048 {
+					map.insert(key.into(), resolved.clone());
+				}
+			});
+			return resolved;
+		}
+		self.lookup_uncached(language, key, args)
+	}
+
+	fn lookup_uncached(
+		self,
+		language: Self,
+		key: &str,
+		args: Option<&FluentArgs<'_>>,
+	) -> Option<String> {
 		let result = ACTIVE_BUNDLE.with_borrow_mut(|active| {
 			if active
 				.as_ref()

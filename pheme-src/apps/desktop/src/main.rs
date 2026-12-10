@@ -1,4 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(target_os = "windows")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(feature = "demo")]
 mod access_marks_demo;
 mod mods_net;
@@ -1848,7 +1851,9 @@ impl Desktop {
 			},
 		);
 		let runtime = tokio::runtime::Builder::new_multi_thread()
-			.worker_threads(2)
+			.worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4)))
+			.max_blocking_threads(24)
+			.thread_keep_alive(Duration::from_secs(15))
 			.enable_all()
 			.build()?;
 		// Configured before the worker's first read, so a plaintext login restores on launch.
@@ -6937,9 +6942,11 @@ impl eframe::App for Desktop {
 			// Installing needs a real exit, so this close must not stop at the tray.
 			self.tray_window.quit(ctx);
 		}
-		let visible = ctx.input(|input| {
-			input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
-		});
+		let visible = !self.tray_window.hidden
+			&& self.window.is_visible() != Some(false)
+			&& ctx.input(|input| {
+				input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
+			});
 		self.state.expire_interaction(std::time::Instant::now());
 		if visible && self.state.interactions.busy() {
 			ctx.request_repaint_after(Duration::from_millis(250));
@@ -7261,10 +7268,7 @@ impl eframe::App for Desktop {
 			self.voice.stop();
 		}
 		self.sync_tray(ctx);
-		if self.state.voice.active.is_some()
-			&& ctx.input(|input| {
-				input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
-			}) {
+		if self.state.voice.active.is_some() && visible {
 			// Speaking, notices, remote video, devices, hotkeys and deadlines each wake the UI
 			// themselves; this heartbeat only bounds a missed wake, so a call does not repaint at 20 Hz.
 			ctx.request_repaint_after(std::time::Duration::from_secs(1));

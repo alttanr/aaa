@@ -151,14 +151,19 @@ fn ramp<const N: usize>(first: f32, last: f32) -> [f32; N] {
 	std::array::from_fn(|i| first + i as f32 * step)
 }
 
-/// Scales every bin by the gain of its ERB band.
+/// Scales every bin at or above `FILTERED` by the gain of its ERB band; bins below
+/// `FILTERED` are overwritten immediately afterwards by the multi-tap filter.
 pub fn apply_band_gains(spectrum: &mut Spectrum, gains: &[f32; BANDS]) {
 	let mut start = 0;
 	for (gain, width) in gains.iter().zip(BAND_WIDTHS) {
-		for bin in &mut spectrum[start..start + width] {
-			*bin *= gain;
+		let end = start + width;
+		if end > crate::FILTERED {
+			let slice_start = start.max(crate::FILTERED);
+			for bin in &mut spectrum[slice_start..end] {
+				*bin *= gain;
+			}
 		}
-		start += width;
+		start = end;
 	}
 }
 

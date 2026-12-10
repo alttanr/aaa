@@ -72,6 +72,8 @@ cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Already built for eframe; maximizes the hidden startup window without flashing it.
 egui-winit.workspace = true
+# Multi-threaded slab allocator to avoid Windows HeapAlloc lock contention across audio/video/JSON/UI threads.
+mimalloc = { version = "0.1", default-features = false }
 
 [build-dependencies]
 find-msvc-tools = "=0.1.12"

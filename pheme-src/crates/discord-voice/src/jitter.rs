@@ -9,7 +9,10 @@ pub(crate) struct Jitter {
 }
 impl Jitter {
 	pub fn clear(&mut self) {
-		*self = Self::default();
+		self.packets.clear();
+		self.next = None;
+		self.wait = 0;
+		self.missing = 0;
 	}
 	pub fn push(&mut self, sequence: u16, opus: Vec<u8>) {
 		if opus.len() > 1275 {

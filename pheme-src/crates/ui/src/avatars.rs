@@ -879,9 +879,29 @@ impl Avatars {
 		image: ColorImage,
 	) -> TextureHandle {
 		let pass = ctx.cumulative_pass_nr();
-		if self.fit_bytes > FIT_BYTES {
-			self.fits.clear();
-			self.fit_bytes = 0;
+		while self.fit_bytes > FIT_BYTES {
+			let Some((evict_key, evict_index)) = self
+				.fits
+				.iter()
+				.flat_map(|(k, entries)| {
+					entries
+						.iter()
+						.enumerate()
+						.map(move |(i, fit)| (k, i, fit.painted_pass))
+				})
+				.min_by_key(|(_, _, painted)| *painted)
+				.map(|(k, i, _)| (k.clone(), i))
+			else {
+				self.fit_bytes = 0;
+				break;
+			};
+			if let Some(entries) = self.fits.get_mut(&evict_key) {
+				let removed = entries.swap_remove(evict_index);
+				self.fit_bytes = self.fit_bytes.saturating_sub(removed.texture.byte_size());
+				if entries.is_empty() {
+					self.fits.remove(&evict_key);
+				}
+			}
 		}
 		let has_slot = self.fits.get(key).is_some_and(|fits| {
 			fits.iter()

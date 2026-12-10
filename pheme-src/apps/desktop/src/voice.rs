@@ -1782,11 +1782,11 @@ impl Voice {
 			}
 		}
 		let preview = self.mic_preview.as_mut().expect("preview started");
-		let devices = Devices {
-			input: ui.voice_input.clone(),
-			output: ui.voice_output.clone(),
-		};
-		if devices != preview.devices {
+		if ui.voice_input != preview.devices.input || ui.voice_output != preview.devices.output {
+			let devices = Devices {
+				input: ui.voice_input.clone(),
+				output: ui.voice_output.clone(),
+			};
 			preview.audio.set_devices(devices.clone());
 			preview.devices = devices;
 			preview.started = Instant::now();

@@ -223,12 +223,16 @@ impl Source {
 			return None;
 		}
 		self.cursor = Some(timestamp.wrapping_add(wanted as u32));
-		let output = std::array::from_fn(|i| {
-			let position = i as f32 * wanted as f32 / 960.0;
-			let left = position as usize;
-			let right = (left + 1).min(wanted - 1);
-			frame[left] + (frame[right] - frame[left]) * position.fract()
-		});
+		let output = if wanted == 960 {
+			std::array::from_fn(|i| frame[i])
+		} else {
+			std::array::from_fn(|i| {
+				let position = i as f32 * wanted as f32 / 960.0;
+				let left = position as usize;
+				let right = (left + 1).min(wanted - 1);
+				frame[left] + (frame[right] - frame[left]) * position.fract()
+			})
+		};
 		self.presentation = clock.audio_frame(self.user, self.ssrc, timestamp, now);
 		Some(output)
 	}

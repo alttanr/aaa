@@ -33,7 +33,7 @@ impl Decoder {
 		if !self.pending.ends_with(&[0, 0, 255, 255]) {
 			return Ok(None);
 		}
-		let mut output = Vec::new();
+		let mut output = Vec::with_capacity((self.pending.len().saturating_mul(2)).min(MAX_GATEWAY_WIRE));
 		let mut consumed = 0;
 		loop {
 			let mut chunk = [0; 16 * 1024];

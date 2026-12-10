@@ -228,7 +228,14 @@ impl Audio {
 				let mut rebuild_devices_for_input = false;
 				'audio: while !worker_gate.stopped.load(Ordering::Acquire) {
 					let revision = worker_gate.revision.load(Ordering::Acquire);
-					let current = selected.borrow_and_update().clone();
+					if last_selection.as_ref() != Some(&*selected.borrow_and_update()) {
+						last_selection = Some(selected.borrow().clone());
+						recovery_attempts = 0;
+						rebuild_devices_for_input = false;
+					}
+					let current = last_selection
+						.as_ref()
+						.expect("selected voice devices");
 					// Drain before any path can continue, so a failing device keeps its
 					// backend kinds even while the worker only retries.
 					if worker_gate.diagnostics {
@@ -238,11 +245,6 @@ impl Audio {
 								.each_ref()
 								.map(|value| value.swap(0, Ordering::Relaxed)),
 						);
-					}
-					if last_selection.as_ref() != Some(&current) {
-						last_selection = Some(current.clone());
-						recovery_attempts = 0;
-						rebuild_devices_for_input = false;
 					}
 					if streams.is_some()
 						&& opened_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5))
@@ -601,7 +603,8 @@ impl Audio {
 	}
 	pub fn set_ready(&self, ready: bool) {
 		let established = self.gate.is_ready();
-		if self.gate.ready.swap(ready, Ordering::AcqRel) && !ready {
+		let was_ready = self.gate.ready.swap(ready, Ordering::AcqRel);
+		if was_ready && !ready {
 			self.gate.capture_generation.fetch_add(1, Ordering::AcqRel);
 			self.gate.playback_generation.fetch_add(1, Ordering::AcqRel);
 			self.gate.echo_reset.store(true, Ordering::Release);
@@ -610,7 +613,9 @@ impl Audio {
 				self.gate.revision.fetch_add(1, Ordering::AcqRel);
 			}
 		}
-		self.thread.unpark();
+		if was_ready != ready {
+			self.thread.unpark();
+		}
 	}
 	/// Permission-driven microphone availability, independent of mute and push-to-talk.
 	pub fn set_input_enabled(&self, enabled: bool) {
@@ -1313,8 +1318,7 @@ impl Playback {
 		} else {
 			// Speaker volume and limiting happen before frames reach this callback.
 			for (n, frame) in data.chunks_mut(channels).enumerate() {
-				let at = at + Duration::from_secs_f64(n as f64 / f64::from(self.rate));
-				let sample = self.sample_at(Some(at));
+				let sample = self.sample_at(Some((at, n)));
 				frame.fill(T::from_sample(sample));
 				// Reference actual output, including gain, underrun silence and resampling.
 				self.reference.sample(sample);
@@ -1363,9 +1367,9 @@ impl Playback {
 		self.next = 0.0;
 		self.phase = 1.0;
 	}
-	fn pull(&mut self, at: Option<Instant>) -> f32 {
+	fn pull(&mut self, at: Option<(Instant, usize)>) -> f32 {
 		if self.index == 960 {
-			self.frame = [0.0; 960];
+			let mut filled = false;
 			for _ in 0..8 {
 				let Ok(frame) = self.input.pop() else {
 					self.gaps[0] += 1;
@@ -1386,12 +1390,16 @@ impl Playback {
 					self.gaps[1] += 1;
 					continue;
 				}
-				if let Some(at) = at {
+				if let Some((base, sample_index)) = at
+					&& (frame.presentation.is_some() || frame.second_presentation.is_some())
+				{
+					let played_at =
+						base + Duration::from_secs_f64(sample_index as f64 / f64::from(self.rate));
 					for tag in [frame.presentation, frame.second_presentation]
 						.into_iter()
 						.flatten()
 					{
-						tag.played(at);
+						tag.played(played_at);
 					}
 				}
 				self.frame = frame.samples;
@@ -1401,7 +1409,11 @@ impl Playback {
 				} else if lead_stale {
 					self.frame[..block].fill(0.0);
 				}
+				filled = true;
 				break;
+			}
+			if !filled {
+				self.frame = [0.0; 960];
 			}
 			self.index = 0;
 		}
@@ -1417,7 +1429,7 @@ impl Playback {
 	fn sample(&mut self) -> f32 {
 		self.sample_at(None)
 	}
-	fn sample_at(&mut self, at: Option<Instant>) -> f32 {
+	fn sample_at(&mut self, at: Option<(Instant, usize)>) -> f32 {
 		while self.phase >= 1.0 {
 			self.previous = self.next;
 			self.next = self.pull(at);

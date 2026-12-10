@@ -10,7 +10,7 @@ use crate::{
 };
 use client_core::voice::VoiceConnection;
 use futures_util::{SinkExt, StreamExt};
-use opus2::{Application, Bitrate, Channels, Encoder, SoftClip};
+use opus2::{Application, Bitrate, Channels, Encoder};
 use serde_json::{Value, json};
 use std::{
 	net::{IpAddr, SocketAddr},
@@ -710,7 +710,6 @@ async fn run_inner(
 	let mut packet = [0u8; MAX_PACKET + 1];
 	let mut encoded = [0u8; 1275];
 	let mut stereo = [0.0f32; 1_920];
-	let mut soft_clip = SoftClip::new(Channels::Stereo);
 	let mut tick = tokio::time::interval(Duration::from_millis(20));
 	tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 	let mut signal_window = Instant::now();
@@ -943,11 +942,9 @@ async fn run_inner(
 						   let data=if active {
 							   let frame=latest.unwrap();
 							   for (sample, pair) in frame.iter().zip(stereo.as_chunks_mut::<2>().0) {
-								   let sample = if sample.is_finite() {sample.clamp(-1.0,1.0)} else {0.0};
-								   pair[0] = sample;
-								   pair[1] = sample;
+								   pair[0] = *sample;
+								   pair[1] = *sample;
 							   }
-							   soft_clip.apply(&mut stereo);
 							   let length=encoder.encode_float(&stereo,&mut encoded).map_err(|_|"Opus encoding failed")?;
 							   dave.session.encrypt_opus(&encoded[..length]).map_err(|_|"DAVE audio encryption failed")?.into_owned()
 						   } else {silence-=1;davey::OPUS_SILENCE_PACKET.to_vec()};
@@ -1262,7 +1259,7 @@ const STREAM_AUDIO_PENDING: usize = STREAM_AUDIO_FRAME * 5;
 
 struct StreamAudio {
 	encoder: Encoder,
-	pending: Vec<f32>,
+	pending: std::collections::VecDeque<f32>,
 	epoch: u64,
 	speaking: bool,
 	last_tick: Instant,
@@ -1728,7 +1725,7 @@ async fn run_stream_inner(
 				.map_err(|_| "Stream audio signal configuration failed")?;
 			Some(StreamAudio {
 				encoder,
-				pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
+				pending: std::collections::VecDeque::with_capacity(STREAM_AUDIO_PENDING),
 				epoch: 0,
 				speaking: false,
 				last_tick: Instant::now(),
@@ -3170,7 +3167,7 @@ mod tests {
 		let start = Instant::now();
 		let mut shared = StreamAudio {
 			encoder: Encoder::new(48_000, Channels::Stereo, Application::Audio).unwrap(),
-			pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
+			pending: std::collections::VecDeque::with_capacity(STREAM_AUDIO_PENDING),
 			epoch: 0,
 			speaking: true,
 			last_tick: start,
@@ -3338,7 +3335,7 @@ mod tests {
 		{
 			let mut audio = Some(StreamAudio {
 				encoder: Encoder::new(48_000, Channels::Stereo, Application::Audio).unwrap(),
-				pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
+				pending: std::collections::VecDeque::with_capacity(STREAM_AUDIO_PENDING),
 				epoch: 0,
 				speaking: false,
 				last_tick: Instant::now(),

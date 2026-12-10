@@ -222,6 +222,9 @@ impl<D: AsRef<[u8]>> Picture<D> {
 				rgba
 			}
 		};
+		if self.rotation == 0 {
+			return Some((self.width, self.height, rgba));
+		}
 		Some(super::rotate_rgba(
 			&rgba,
 			self.width,

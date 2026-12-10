@@ -4362,20 +4362,39 @@ impl TimelineView {
 									ui.spacing_mut().item_spacing.x = 8.0;
 									// The time column is as wide as the widest clock, so authors
 									// line up whatever the minutes are.
-									let column = crate::local_time::widest_clocks()
-										.into_iter()
-										.map(|clock| {
-											ui.painter()
-												.layout_no_wrap(
-													clock.to_owned(),
-													egui::FontId::proportional(12.0),
-													colors.muted,
-												)
-												.size()
-												.x
+									let clocks = crate::local_time::widest_clocks();
+									let scale_bits = ui.ctx().pixels_per_point().to_bits();
+									let cache_id = egui::Id::unique("compact-clock-column");
+									let column = ui
+										.ctx()
+										.data(|d| {
+											d.get_temp::<([&'static str; 2], u32, f32)>(cache_id)
 										})
-										.fold(0.0, f32::max)
-										.ceil();
+										.filter(|(c, s, _)| *c == clocks && *s == scale_bits)
+										.map(|(_, _, width)| width)
+										.unwrap_or_else(|| {
+											let width = clocks
+												.into_iter()
+												.map(|clock| {
+													ui.painter()
+														.layout_no_wrap(
+															clock.to_owned(),
+															egui::FontId::proportional(12.0),
+															colors.muted,
+														)
+														.size()
+														.x
+												})
+												.fold(0.0, f32::max)
+												.ceil();
+											ui.ctx().data_mut(|d| {
+												d.insert_temp(
+													cache_id,
+													(clocks, scale_bits, width),
+												);
+											});
+											width
+										});
 									compact_header(
 										ui,
 										ui.available_width(),
@@ -4529,20 +4548,20 @@ impl TimelineView {
 												ui.spacing_mut().item_spacing.x = 8.0;
 												// The name truncates first; the tag goes when even a short
 												// name, the tag and the time cannot share the row.
-												let time_width = ui
-													.painter()
-													.layout_no_wrap(
-														crate::local_time::header(time),
-														egui::FontId::proportional(12.0),
-														colors.muted,
-													)
-													.size()
-													.x;
 												let tag_width = |tag: &model::ClanTag| {
 													crate::profiles::server_tag_width(ui, Some(tag))
 														+ 8.0
 												};
 												let server_tag = server_tag.filter(|tag| {
+													let time_width = ui
+														.painter()
+														.layout_no_wrap(
+															crate::local_time::header(time),
+															egui::FontId::proportional(12.0),
+															colors.muted,
+														)
+														.size()
+														.x;
 													ui.available_width()
 														- tag_width(tag)
 														- time_width

@@ -400,10 +400,14 @@ fn decoded() -> egui::ColorImage {
 	egui::ColorImage::from_rgba_unmultiplied(size, &image)
 }
 
+static ATLAS_ROWS: OnceLock<f32> = OnceLock::new();
+
 /// Upload the atlas for `ctx` during application creation, outside the render callback.
 pub fn install(ctx: &egui::Context) {
-	let _ = layer(ctx, 64);
-	let _ = layer(ctx, 32);
+	let source = decoded();
+	let _ = ATLAS_ROWS.get_or_init(|| source.resolution()[1] as f32 / CELL);
+	let _ = layer_with_source(ctx, 64, Some(&source));
+	let _ = layer_with_source(ctx, 32, Some(&source));
 }
 
 #[derive(Clone, Default)]
@@ -411,19 +415,29 @@ struct AtlasLayers {
 	cells: Vec<(u32, TextureHandle)>,
 }
 
-fn source_image() -> &'static ColorImage {
-	static SOURCE: OnceLock<ColorImage> = OnceLock::new();
-	SOURCE.get_or_init(decoded)
+fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
+	layer_with_source(ctx, cell, None)
 }
 
-fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
+fn layer_with_source(
+	ctx: &egui::Context,
+	cell: u32,
+	predecoded: Option<&ColorImage>,
+) -> TextureHandle {
 	let id = egui::Id::unique(TEXTURE_KEY);
 	if let Some(layers) = ctx.data(|data| data.get_temp::<AtlasLayers>(id))
 		&& let Some((_, texture)) = layers.cells.iter().find(|(stored, _)| *stored == cell)
 	{
 		return texture.clone();
 	}
-	let source = source_image();
+	let owned;
+	let source = match predecoded {
+		Some(source) => source,
+		None => {
+			owned = decoded();
+			&owned
+		}
+	};
 	let longest = source.resolution()[0].max(source.resolution()[1]) as u32;
 	let edge = (longest / CELL as u32) * cell;
 	let image = crate::resample::downscale(source, edge.max(1));
@@ -503,7 +517,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
 	let index = icon.cell();
 	let col = (index % COLUMNS) as f32;
 	let row = (index / COLUMNS) as f32;
-	let rows = source_image().resolution()[1] as f32 / CELL;
+	let rows = *ATLAS_ROWS.get_or_init(|| decoded().resolution()[1] as f32 / CELL);
 	let mut uv = Rect::from_min_max(
 		egui::pos2(col / COLUMNS as f32, row / rows),
 		egui::pos2((col + 1.0) / COLUMNS as f32, (row + 1.0) / rows),

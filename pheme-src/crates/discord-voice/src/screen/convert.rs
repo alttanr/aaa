@@ -242,7 +242,7 @@ impl Picture<'_> {
 			.min(height as usize / 64)
 			.max(1);
 		let band_rows = (height as usize).div_ceil(bands);
-		std::thread::scope(|scope| {
+		rayon::scope(|scope| {
 			let mut rest = picture.as_mut_slice();
 			let mut first = 0;
 			while first < height as usize {
@@ -260,7 +260,7 @@ impl Picture<'_> {
 				if first + count >= height as usize {
 					job.run();
 				} else {
-					scope.spawn(move || job.run());
+					scope.spawn(move |_| job.run());
 				}
 				first += count;
 			}

@@ -7,6 +7,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### 1.2.6 (Patch 0132)
+- **Windows `mimalloc` & runtime tuning (Patch 0132):** Enabled `mimalloc` global allocator on Windows to eliminate `HeapAlloc` lock contention across audio, video, JSON, and UI threads; scaled Tokio worker threads (`2..=4`) and capped `max_blocking_threads(24)`; suppressed hidden-to-tray background `request_repaint_after` wakes.
+- **UI hot-loop & memory optimizations (Patch 0132):** Added `thread_local!` caches for `design::palette`, 0-arg Fluent i18n lookups, and hour-bucketed `UtcOffset`; cached compact clock column width and gated `time_width` layout on `server_tag.is_some()`; eliminated per-frame `Vec`/`InterfaceNode` clones in `show_frame` and `extension_bridge`; removed `icons.rs`'s permanent 1.7 MB `ColorImage` `OnceLock`; replaced `avatars.rs` `fits.clear()` cliff with oldest-pass eviction; cleared idle `slot.blurred` textures.
+- **Audio, video, Gateway & store optimizations (Patch 0132):** Deferred `Playback::render_at` `Instant` math to `pull()` and moved 3.8 KB zero-fill to underrun only; skipped 200 Hz `Devices` cloning and redundant `unpark()` calls; switched `StreamAudio` to `VecDeque`, fast-pathed `wanted == 960` stream audio, removed redundant `SoftClip`, preserved `Jitter` capacity, and skipped `DeepFilterNet` dead writes on the lowest `FILTERED` bins; short-circuited `Picture::to_rgba` at `0°` rotation and moved `Picture::scaled` to `rayon::scope`; gated `LocalStore` legacy `pragma_table_info` checks behind `version < NATIVE_SCHEMA`; pre-sized Gateway zlib output and replaced `READY` O(R×F) friend scan with a `HashSet`.
+
 ### 1.2.5 (Patch 0131)
 - **Window drag on launch/update restart fix (Patch 0131):** Allowed `ViewportCommand::StartDrag` on Windows without requiring `window.has_focus()` (which is only needed on X11), so dragging the title bar works immediately after launch or update restart without clicking another window first.
 

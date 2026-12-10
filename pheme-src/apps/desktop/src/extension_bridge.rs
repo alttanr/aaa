@@ -265,9 +265,7 @@ impl Bridge {
 			.collect()
 	}
 
-	/// The interface the enabled granted plugin with the lowest id last returned, with its
-	/// owning plugin id. Disabled, failed and ungranted plugins never publish.
-	pub fn plugin_interface(&self) -> Option<ui::PluginInterface> {
+	fn active_interface(&self) -> Option<(&str, &extensions::InterfaceUi)> {
 		self.installed
 			.iter()
 			.filter(|entry| entry.error.is_none() && !self.disabled.contains(&entry.manifest.id))
@@ -277,12 +275,22 @@ impl Bridge {
 					.capabilities
 					.contains(&Capability::InterfaceUi)
 			})
-			.filter_map(|entry| entry.interface_ui.as_ref().map(|tree| (entry, tree)))
-			.min_by_key(|(entry, _)| &entry.manifest.id)
-			.map(|(entry, tree)| ui::PluginInterface {
-				plugin: entry.manifest.id.clone(),
-				tree: tree.clone(),
+			.filter_map(|entry| {
+				entry
+					.interface_ui
+					.as_ref()
+					.map(|tree| (entry.manifest.id.as_str(), tree))
 			})
+			.min_by_key(|(id, _)| *id)
+	}
+
+	/// The interface the enabled granted plugin with the lowest id last returned, with its
+	/// owning plugin id. Disabled, failed and ungranted plugins never publish.
+	pub fn plugin_interface(&self) -> Option<ui::PluginInterface> {
+		self.active_interface().map(|(id, tree)| ui::PluginInterface {
+			plugin: id.to_owned(),
+			tree: tree.clone(),
+		})
 	}
 
 	/// The start screen the enabled granted plugin with the lowest id last set, kept on this
@@ -1464,8 +1472,13 @@ impl Bridge {
 				}),
 		);
 		messaging.set_interface_tweaks(self.interface_tweaks());
-		let interface = self.plugin_interface();
-		if interface != self.published_interface {
+		let interface_changed = match (self.active_interface(), self.published_interface.as_ref()) {
+			(Some((id, tree)), Some(published)) => published.plugin != id || published.tree != *tree,
+			(None, None) => false,
+			_ => true,
+		};
+		if interface_changed {
+			let interface = self.plugin_interface();
 			self.published_interface = interface.clone();
 			messaging.set_plugin_interface(interface);
 		}

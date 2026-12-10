@@ -1,0 +1,924 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 5139234..d50d927 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream
+ 
+ ## 2026-12-10
+ 
++### 1.2.6 (Patch 0132)
++- **Windows `mimalloc` & runtime tuning (Patch 0132):** Enabled `mimalloc` global allocator on Windows to eliminate `HeapAlloc` lock contention across audio, video, JSON, and UI threads; scaled Tokio worker threads (`2..=4`) and capped `max_blocking_threads(24)`; suppressed hidden-to-tray background `request_repaint_after` wakes.
++- **UI hot-loop & memory optimizations (Patch 0132):** Added `thread_local!` caches for `design::palette`, 0-arg Fluent i18n lookups, and hour-bucketed `UtcOffset`; cached compact clock column width and gated `time_width` layout on `server_tag.is_some()`; eliminated per-frame `Vec`/`InterfaceNode` clones in `show_frame` and `extension_bridge`; removed `icons.rs`'s permanent 1.7 MB `ColorImage` `OnceLock`; replaced `avatars.rs` `fits.clear()` cliff with oldest-pass eviction; cleared idle `slot.blurred` textures.
++- **Audio, video, Gateway & store optimizations (Patch 0132):** Deferred `Playback::render_at` `Instant` math to `pull()` and moved 3.8 KB zero-fill to underrun only; skipped 200 Hz `Devices` cloning and redundant `unpark()` calls; switched `StreamAudio` to `VecDeque`, fast-pathed `wanted == 960` stream audio, removed redundant `SoftClip`, preserved `Jitter` capacity, and skipped `DeepFilterNet` dead writes on the lowest `FILTERED` bins; short-circuited `Picture::to_rgba` at `0°` rotation and moved `Picture::scaled` to `rayon::scope`; gated `LocalStore` legacy `pragma_table_info` checks behind `version < NATIVE_SCHEMA`; pre-sized Gateway zlib output and replaced `READY` O(R×F) friend scan with a `HashSet`.
++
+ ### 1.2.5 (Patch 0131)
+ - **Window drag on launch/update restart fix (Patch 0131):** Allowed `ViewportCommand::StartDrag` on Windows without requiring `window.has_focus()` (which is only needed on X11), so dragging the title bar works immediately after launch or update restart without clicking another window first.
+ 
+diff --git a/pheme-src/Cargo.lock b/pheme-src/Cargo.lock
+index 1ce0450..8e950df 100644
+--- a/pheme-src/Cargo.lock
++++ b/pheme-src/Cargo.lock
+@@ -1367,7 +1367,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
+ dependencies = [
+  "quote",
+- "syn 2.0.119",
++ "syn 3.0.10",
+ ]
+ 
+ [[package]]
+@@ -3887,6 +3887,15 @@ version = "0.2.16"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+ 
++[[package]]
++name = "libmimalloc-sys"
++version = "0.1.49"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
++dependencies = [
++ "cc",
++]
++
+ [[package]]
+ name = "libopus_sys"
+ version = "0.3.3"
+@@ -4082,6 +4091,15 @@ dependencies = [
+  "autocfg",
+ ]
+ 
++[[package]]
++name = "mimalloc"
++version = "0.1.52"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
++dependencies = [
++ "libmimalloc-sys",
++]
++
+ [[package]]
+ name = "minimal-lexical"
+ version = "0.2.1"
+@@ -6375,6 +6393,7 @@ dependencies = [
+  "local-store",
+  "log",
+  "md4",
++ "mimalloc",
+  "model",
+  "opus2",
+  "platform",
+diff --git a/pheme-src/apps/desktop/Cargo.toml b/pheme-src/apps/desktop/Cargo.toml
+index df40960..9b469a4 100644
+--- a/pheme-src/apps/desktop/Cargo.toml
++++ b/pheme-src/apps/desktop/Cargo.toml
+@@ -72,6 +72,8 @@ cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"
+ [target.'cfg(target_os = "windows")'.dependencies]
+ # Already built for eframe; maximizes the hidden startup window without flashing it.
+ egui-winit.workspace = true
++# Multi-threaded slab allocator to avoid Windows HeapAlloc lock contention across audio/video/JSON/UI threads.
++mimalloc = { version = "0.1", default-features = false }
+ 
+ [build-dependencies]
+ find-msvc-tools = "=0.1.12"
+diff --git a/pheme-src/apps/desktop/src/extension_bridge.rs b/pheme-src/apps/desktop/src/extension_bridge.rs
+index f66daa7..fddeab9 100644
+--- a/pheme-src/apps/desktop/src/extension_bridge.rs
++++ b/pheme-src/apps/desktop/src/extension_bridge.rs
+@@ -265,9 +265,7 @@ impl Bridge {
+ 			.collect()
+ 	}
+ 
+-	/// The interface the enabled granted plugin with the lowest id last returned, with its
+-	/// owning plugin id. Disabled, failed and ungranted plugins never publish.
+-	pub fn plugin_interface(&self) -> Option<ui::PluginInterface> {
++	fn active_interface(&self) -> Option<(&str, &extensions::InterfaceUi)> {
+ 		self.installed
+ 			.iter()
+ 			.filter(|entry| entry.error.is_none() && !self.disabled.contains(&entry.manifest.id))
+@@ -277,12 +275,22 @@ impl Bridge {
+ 					.capabilities
+ 					.contains(&Capability::InterfaceUi)
+ 			})
+-			.filter_map(|entry| entry.interface_ui.as_ref().map(|tree| (entry, tree)))
+-			.min_by_key(|(entry, _)| &entry.manifest.id)
+-			.map(|(entry, tree)| ui::PluginInterface {
+-				plugin: entry.manifest.id.clone(),
+-				tree: tree.clone(),
++			.filter_map(|entry| {
++				entry
++					.interface_ui
++					.as_ref()
++					.map(|tree| (entry.manifest.id.as_str(), tree))
+ 			})
++			.min_by_key(|(id, _)| *id)
++	}
++
++	/// The interface the enabled granted plugin with the lowest id last returned, with its
++	/// owning plugin id. Disabled, failed and ungranted plugins never publish.
++	pub fn plugin_interface(&self) -> Option<ui::PluginInterface> {
++		self.active_interface().map(|(id, tree)| ui::PluginInterface {
++			plugin: id.to_owned(),
++			tree: tree.clone(),
++		})
+ 	}
+ 
+ 	/// The start screen the enabled granted plugin with the lowest id last set, kept on this
+@@ -1464,8 +1472,13 @@ impl Bridge {
+ 				}),
+ 		);
+ 		messaging.set_interface_tweaks(self.interface_tweaks());
+-		let interface = self.plugin_interface();
+-		if interface != self.published_interface {
++		let interface_changed = match (self.active_interface(), self.published_interface.as_ref()) {
++			(Some((id, tree)), Some(published)) => published.plugin != id || published.tree != *tree,
++			(None, None) => false,
++			_ => true,
++		};
++		if interface_changed {
++			let interface = self.plugin_interface();
+ 			self.published_interface = interface.clone();
+ 			messaging.set_plugin_interface(interface);
+ 		}
+diff --git a/pheme-src/apps/desktop/src/main.rs b/pheme-src/apps/desktop/src/main.rs
+index 088306a..a61e786 100644
+--- a/pheme-src/apps/desktop/src/main.rs
++++ b/pheme-src/apps/desktop/src/main.rs
+@@ -1,4 +1,7 @@
+ #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
++#[cfg(target_os = "windows")]
++#[global_allocator]
++static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+ #[cfg(feature = "demo")]
+ mod access_marks_demo;
+ mod mods_net;
+@@ -1848,7 +1851,9 @@ impl Desktop {
+ 			},
+ 		);
+ 		let runtime = tokio::runtime::Builder::new_multi_thread()
+-			.worker_threads(2)
++			.worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4)))
++			.max_blocking_threads(24)
++			.thread_keep_alive(Duration::from_secs(15))
+ 			.enable_all()
+ 			.build()?;
+ 		// Configured before the worker's first read, so a plaintext login restores on launch.
+@@ -6937,9 +6942,11 @@ impl eframe::App for Desktop {
+ 			// Installing needs a real exit, so this close must not stop at the tray.
+ 			self.tray_window.quit(ctx);
+ 		}
+-		let visible = ctx.input(|input| {
+-			input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
+-		});
++		let visible = !self.tray_window.hidden
++			&& self.window.is_visible() != Some(false)
++			&& ctx.input(|input| {
++				input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
++			});
+ 		self.state.expire_interaction(std::time::Instant::now());
+ 		if visible && self.state.interactions.busy() {
+ 			ctx.request_repaint_after(Duration::from_millis(250));
+@@ -7261,10 +7268,7 @@ impl eframe::App for Desktop {
+ 			self.voice.stop();
+ 		}
+ 		self.sync_tray(ctx);
+-		if self.state.voice.active.is_some()
+-			&& ctx.input(|input| {
+-				input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
+-			}) {
++		if self.state.voice.active.is_some() && visible {
+ 			// Speaking, notices, remote video, devices, hotkeys and deadlines each wake the UI
+ 			// themselves; this heartbeat only bounds a missed wake, so a call does not repaint at 20 Hz.
+ 			ctx.request_repaint_after(std::time::Duration::from_secs(1));
+diff --git a/pheme-src/apps/desktop/src/voice.rs b/pheme-src/apps/desktop/src/voice.rs
+index fd378a0..25eac14 100644
+--- a/pheme-src/apps/desktop/src/voice.rs
++++ b/pheme-src/apps/desktop/src/voice.rs
+@@ -1782,11 +1782,11 @@ impl Voice {
+ 			}
+ 		}
+ 		let preview = self.mic_preview.as_mut().expect("preview started");
+-		let devices = Devices {
+-			input: ui.voice_input.clone(),
+-			output: ui.voice_output.clone(),
+-		};
+-		if devices != preview.devices {
++		if ui.voice_input != preview.devices.input || ui.voice_output != preview.devices.output {
++			let devices = Devices {
++				input: ui.voice_input.clone(),
++				output: ui.voice_output.clone(),
++			};
+ 			preview.audio.set_devices(devices.clone());
+ 			preview.devices = devices;
+ 			preview.started = Instant::now();
+diff --git a/pheme-src/crates/deepfilternet/src/dsp.rs b/pheme-src/crates/deepfilternet/src/dsp.rs
+index 431f8e0..54b362d 100644
+--- a/pheme-src/crates/deepfilternet/src/dsp.rs
++++ b/pheme-src/crates/deepfilternet/src/dsp.rs
+@@ -151,14 +151,19 @@ fn ramp<const N: usize>(first: f32, last: f32) -> [f32; N] {
+ 	std::array::from_fn(|i| first + i as f32 * step)
+ }
+ 
+-/// Scales every bin by the gain of its ERB band.
++/// Scales every bin at or above `FILTERED` by the gain of its ERB band; bins below
++/// `FILTERED` are overwritten immediately afterwards by the multi-tap filter.
+ pub fn apply_band_gains(spectrum: &mut Spectrum, gains: &[f32; BANDS]) {
+ 	let mut start = 0;
+ 	for (gain, width) in gains.iter().zip(BAND_WIDTHS) {
+-		for bin in &mut spectrum[start..start + width] {
+-			*bin *= gain;
++		let end = start + width;
++		if end > crate::FILTERED {
++			let slice_start = start.max(crate::FILTERED);
++			for bin in &mut spectrum[slice_start..end] {
++				*bin *= gain;
++			}
+ 		}
+-		start += width;
++		start = end;
+ 	}
+ }
+ 
+diff --git a/pheme-src/crates/discord-gateway/src/compression.rs b/pheme-src/crates/discord-gateway/src/compression.rs
+index 1b44662..122e8b9 100644
+--- a/pheme-src/crates/discord-gateway/src/compression.rs
++++ b/pheme-src/crates/discord-gateway/src/compression.rs
+@@ -33,7 +33,7 @@ impl Decoder {
+ 		if !self.pending.ends_with(&[0, 0, 255, 255]) {
+ 			return Ok(None);
+ 		}
+-		let mut output = Vec::new();
++		let mut output = Vec::with_capacity((self.pending.len().saturating_mul(2)).min(MAX_GATEWAY_WIRE));
+ 		let mut consumed = 0;
+ 		loop {
+ 			let mut chunk = [0; 16 * 1024];
+diff --git a/pheme-src/crates/discord-gateway/src/lib.rs b/pheme-src/crates/discord-gateway/src/lib.rs
+index cf4bdfb..7dae8b0 100644
+--- a/pheme-src/crates/discord-gateway/src/lib.rs
++++ b/pheme-src/crates/discord-gateway/src/lib.rs
+@@ -2300,9 +2300,10 @@ async fn run_session(
+ 										warnings.entries |= ready.skipped;
+ 										let (read_entries,read_version,partial)=ready.read_state.take().map_or((None,None,false),|snapshot|(Some(snapshot.entries.into_iter().filter(|e|e.kind==0).map(|e|(e.id,e.last_message_id,e.mention_count)).collect()),snapshot.version,snapshot.partial));
+ 										if guilds.len() + channels.len() > MAX_NAV { return Err(Failure::CapacityAt("Account navigation exceeds 131,072 entries; connection stopped")); }
+-										direct_presence.bootstrap_users=friends.as_ref().into_iter().flatten().map(|(u,_)|u.id).chain(channels.iter().filter(|c|c.guild.is_none() && matches!(c.kind,1|3)).flat_map(|c|c.recipients.iter().map(|u|u.id))).take(client_core::presence::MAX_DIRECT_PRESENCES).collect();
++										let friend_ids: std::collections::HashSet<model::Id> = friends.as_ref().into_iter().flatten().map(|(u,_)|u.id).collect();
++										direct_presence.bootstrap_users=friend_ids.iter().copied().chain(channels.iter().filter(|c|c.guild.is_none() && matches!(c.kind,1|3)).flat_map(|c|c.recipients.iter().map(|u|u.id))).take(client_core::presence::MAX_DIRECT_PRESENCES).collect();
+ 										// DM recipients who are not friends are reported only through shared guilds.
+-										shared_presence.bootstrap_users=channels.iter().filter(|c|c.guild.is_none() && matches!(c.kind,1|3)).flat_map(|c|c.recipients.iter().map(|u|u.id)).filter(|id|!friends.as_ref().into_iter().flatten().any(|(u,_)|u.id==*id)).take(client_core::presence::MAX_DIRECT_PRESENCES).collect();
++										shared_presence.bootstrap_users=channels.iter().filter(|c|c.guild.is_none() && matches!(c.kind,1|3)).flat_map(|c|c.recipients.iter().map(|u|u.id)).filter(|id|!friend_ids.contains(id)).take(client_core::presence::MAX_DIRECT_PRESENCES).collect();
+ 										for (user,_) in friends.iter().flatten() { shared_presence.set_friend(user.id,true); }
+ 										for user in channels.iter().filter(|c|c.guild.is_none() && matches!(c.kind,1|3)).flat_map(|c|&c.recipients) { shared_presence.add_recipient(user.id); }
+ 										calls.allowed=channels.iter().filter(|c|(c.guild.is_none() && channel_events::private_call(c.kind,c.recipients.len())) || (c.guild.is_some() && c.is_guild_voice())).map(|c|(c.id,c.guild)).collect();
+diff --git a/pheme-src/crates/discord-voice/src/audio.rs b/pheme-src/crates/discord-voice/src/audio.rs
+index 45b96a1..4959712 100644
+--- a/pheme-src/crates/discord-voice/src/audio.rs
++++ b/pheme-src/crates/discord-voice/src/audio.rs
+@@ -228,7 +228,14 @@ impl Audio {
+ 				let mut rebuild_devices_for_input = false;
+ 				'audio: while !worker_gate.stopped.load(Ordering::Acquire) {
+ 					let revision = worker_gate.revision.load(Ordering::Acquire);
+-					let current = selected.borrow_and_update().clone();
++					if last_selection.as_ref() != Some(&*selected.borrow_and_update()) {
++						last_selection = Some(selected.borrow().clone());
++						recovery_attempts = 0;
++						rebuild_devices_for_input = false;
++					}
++					let current = last_selection
++						.as_ref()
++						.expect("selected voice devices");
+ 					// Drain before any path can continue, so a failing device keeps its
+ 					// backend kinds even while the worker only retries.
+ 					if worker_gate.diagnostics {
+@@ -239,11 +246,6 @@ impl Audio {
+ 								.map(|value| value.swap(0, Ordering::Relaxed)),
+ 						);
+ 					}
+-					if last_selection.as_ref() != Some(&current) {
+-						last_selection = Some(current.clone());
+-						recovery_attempts = 0;
+-						rebuild_devices_for_input = false;
+-					}
+ 					if streams.is_some()
+ 						&& opened_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5))
+ 					{
+@@ -601,7 +603,8 @@ impl Audio {
+ 	}
+ 	pub fn set_ready(&self, ready: bool) {
+ 		let established = self.gate.is_ready();
+-		if self.gate.ready.swap(ready, Ordering::AcqRel) && !ready {
++		let was_ready = self.gate.ready.swap(ready, Ordering::AcqRel);
++		if was_ready && !ready {
+ 			self.gate.capture_generation.fetch_add(1, Ordering::AcqRel);
+ 			self.gate.playback_generation.fetch_add(1, Ordering::AcqRel);
+ 			self.gate.echo_reset.store(true, Ordering::Release);
+@@ -610,7 +613,9 @@ impl Audio {
+ 				self.gate.revision.fetch_add(1, Ordering::AcqRel);
+ 			}
+ 		}
+-		self.thread.unpark();
++		if was_ready != ready {
++			self.thread.unpark();
++		}
+ 	}
+ 	/// Permission-driven microphone availability, independent of mute and push-to-talk.
+ 	pub fn set_input_enabled(&self, enabled: bool) {
+@@ -1313,8 +1318,7 @@ impl Playback {
+ 		} else {
+ 			// Speaker volume and limiting happen before frames reach this callback.
+ 			for (n, frame) in data.chunks_mut(channels).enumerate() {
+-				let at = at + Duration::from_secs_f64(n as f64 / f64::from(self.rate));
+-				let sample = self.sample_at(Some(at));
++				let sample = self.sample_at(Some((at, n)));
+ 				frame.fill(T::from_sample(sample));
+ 				// Reference actual output, including gain, underrun silence and resampling.
+ 				self.reference.sample(sample);
+@@ -1363,9 +1367,9 @@ impl Playback {
+ 		self.next = 0.0;
+ 		self.phase = 1.0;
+ 	}
+-	fn pull(&mut self, at: Option<Instant>) -> f32 {
++	fn pull(&mut self, at: Option<(Instant, usize)>) -> f32 {
+ 		if self.index == 960 {
+-			self.frame = [0.0; 960];
++			let mut filled = false;
+ 			for _ in 0..8 {
+ 				let Ok(frame) = self.input.pop() else {
+ 					self.gaps[0] += 1;
+@@ -1386,12 +1390,16 @@ impl Playback {
+ 					self.gaps[1] += 1;
+ 					continue;
+ 				}
+-				if let Some(at) = at {
++				if let Some((base, sample_index)) = at
++					&& (frame.presentation.is_some() || frame.second_presentation.is_some())
++				{
++					let played_at =
++						base + Duration::from_secs_f64(sample_index as f64 / f64::from(self.rate));
+ 					for tag in [frame.presentation, frame.second_presentation]
+ 						.into_iter()
+ 						.flatten()
+ 					{
+-						tag.played(at);
++						tag.played(played_at);
+ 					}
+ 				}
+ 				self.frame = frame.samples;
+@@ -1401,8 +1409,12 @@ impl Playback {
+ 				} else if lead_stale {
+ 					self.frame[..block].fill(0.0);
+ 				}
++				filled = true;
+ 				break;
+ 			}
++			if !filled {
++				self.frame = [0.0; 960];
++			}
+ 			self.index = 0;
+ 		}
+ 		let value = self.frame[self.index];
+@@ -1417,7 +1429,7 @@ impl Playback {
+ 	fn sample(&mut self) -> f32 {
+ 		self.sample_at(None)
+ 	}
+-	fn sample_at(&mut self, at: Option<Instant>) -> f32 {
++	fn sample_at(&mut self, at: Option<(Instant, usize)>) -> f32 {
+ 		while self.phase >= 1.0 {
+ 			self.previous = self.next;
+ 			self.next = self.pull(at);
+diff --git a/pheme-src/crates/discord-voice/src/jitter.rs b/pheme-src/crates/discord-voice/src/jitter.rs
+index 31ed5ca..aaf49b0 100644
+--- a/pheme-src/crates/discord-voice/src/jitter.rs
++++ b/pheme-src/crates/discord-voice/src/jitter.rs
+@@ -9,7 +9,10 @@ pub(crate) struct Jitter {
+ }
+ impl Jitter {
+ 	pub fn clear(&mut self) {
+-		*self = Self::default();
++		self.packets.clear();
++		self.next = None;
++		self.wait = 0;
++		self.missing = 0;
+ 	}
+ 	pub fn push(&mut self, sequence: u16, opus: Vec<u8>) {
+ 		if opus.len() > 1275 {
+diff --git a/pheme-src/crates/discord-voice/src/screen/convert.rs b/pheme-src/crates/discord-voice/src/screen/convert.rs
+index 4c73fda..b1f6b43 100644
+--- a/pheme-src/crates/discord-voice/src/screen/convert.rs
++++ b/pheme-src/crates/discord-voice/src/screen/convert.rs
+@@ -242,7 +242,7 @@ impl Picture<'_> {
+ 			.min(height as usize / 64)
+ 			.max(1);
+ 		let band_rows = (height as usize).div_ceil(bands);
+-		std::thread::scope(|scope| {
++		rayon::scope(|scope| {
+ 			let mut rest = picture.as_mut_slice();
+ 			let mut first = 0;
+ 			while first < height as usize {
+@@ -260,7 +260,7 @@ impl Picture<'_> {
+ 				if first + count >= height as usize {
+ 					job.run();
+ 				} else {
+-					scope.spawn(move || job.run());
++					scope.spawn(move |_| job.run());
+ 				}
+ 				first += count;
+ 			}
+diff --git a/pheme-src/crates/discord-voice/src/stream_audio_receive.rs b/pheme-src/crates/discord-voice/src/stream_audio_receive.rs
+index ef7d75c..efc141e 100644
+--- a/pheme-src/crates/discord-voice/src/stream_audio_receive.rs
++++ b/pheme-src/crates/discord-voice/src/stream_audio_receive.rs
+@@ -223,12 +223,16 @@ impl Source {
+ 			return None;
+ 		}
+ 		self.cursor = Some(timestamp.wrapping_add(wanted as u32));
+-		let output = std::array::from_fn(|i| {
+-			let position = i as f32 * wanted as f32 / 960.0;
+-			let left = position as usize;
+-			let right = (left + 1).min(wanted - 1);
+-			frame[left] + (frame[right] - frame[left]) * position.fract()
+-		});
++		let output = if wanted == 960 {
++			std::array::from_fn(|i| frame[i])
++		} else {
++			std::array::from_fn(|i| {
++				let position = i as f32 * wanted as f32 / 960.0;
++				let left = position as usize;
++				let right = (left + 1).min(wanted - 1);
++				frame[left] + (frame[right] - frame[left]) * position.fract()
++			})
++		};
+ 		self.presentation = clock.audio_frame(self.user, self.ssrc, timestamp, now);
+ 		Some(output)
+ 	}
+diff --git a/pheme-src/crates/discord-voice/src/transport.rs b/pheme-src/crates/discord-voice/src/transport.rs
+index 8257367..6c30008 100644
+--- a/pheme-src/crates/discord-voice/src/transport.rs
++++ b/pheme-src/crates/discord-voice/src/transport.rs
+@@ -10,7 +10,7 @@ use crate::{
+ };
+ use client_core::voice::VoiceConnection;
+ use futures_util::{SinkExt, StreamExt};
+-use opus2::{Application, Bitrate, Channels, Encoder, SoftClip};
++use opus2::{Application, Bitrate, Channels, Encoder};
+ use serde_json::{Value, json};
+ use std::{
+ 	net::{IpAddr, SocketAddr},
+@@ -710,7 +710,6 @@ async fn run_inner(
+ 	let mut packet = [0u8; MAX_PACKET + 1];
+ 	let mut encoded = [0u8; 1275];
+ 	let mut stereo = [0.0f32; 1_920];
+-	let mut soft_clip = SoftClip::new(Channels::Stereo);
+ 	let mut tick = tokio::time::interval(Duration::from_millis(20));
+ 	tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+ 	let mut signal_window = Instant::now();
+@@ -943,11 +942,9 @@ async fn run_inner(
+ 						   let data=if active {
+ 							   let frame=latest.unwrap();
+ 							   for (sample, pair) in frame.iter().zip(stereo.as_chunks_mut::<2>().0) {
+-								   let sample = if sample.is_finite() {sample.clamp(-1.0,1.0)} else {0.0};
+-								   pair[0] = sample;
+-								   pair[1] = sample;
++								   pair[0] = *sample;
++								   pair[1] = *sample;
+ 							   }
+-							   soft_clip.apply(&mut stereo);
+ 							   let length=encoder.encode_float(&stereo,&mut encoded).map_err(|_|"Opus encoding failed")?;
+ 							   dave.session.encrypt_opus(&encoded[..length]).map_err(|_|"DAVE audio encryption failed")?.into_owned()
+ 						   } else {silence-=1;davey::OPUS_SILENCE_PACKET.to_vec()};
+@@ -1262,7 +1259,7 @@ const STREAM_AUDIO_PENDING: usize = STREAM_AUDIO_FRAME * 5;
+ 
+ struct StreamAudio {
+ 	encoder: Encoder,
+-	pending: Vec<f32>,
++	pending: std::collections::VecDeque<f32>,
+ 	epoch: u64,
+ 	speaking: bool,
+ 	last_tick: Instant,
+@@ -1728,7 +1725,7 @@ async fn run_stream_inner(
+ 				.map_err(|_| "Stream audio signal configuration failed")?;
+ 			Some(StreamAudio {
+ 				encoder,
+-				pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
++				pending: std::collections::VecDeque::with_capacity(STREAM_AUDIO_PENDING),
+ 				epoch: 0,
+ 				speaking: false,
+ 				last_tick: Instant::now(),
+@@ -3170,7 +3167,7 @@ mod tests {
+ 		let start = Instant::now();
+ 		let mut shared = StreamAudio {
+ 			encoder: Encoder::new(48_000, Channels::Stereo, Application::Audio).unwrap(),
+-			pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
++			pending: std::collections::VecDeque::with_capacity(STREAM_AUDIO_PENDING),
+ 			epoch: 0,
+ 			speaking: true,
+ 			last_tick: start,
+@@ -3338,7 +3335,7 @@ mod tests {
+ 		{
+ 			let mut audio = Some(StreamAudio {
+ 				encoder: Encoder::new(48_000, Channels::Stereo, Application::Audio).unwrap(),
+-				pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
++				pending: std::collections::VecDeque::with_capacity(STREAM_AUDIO_PENDING),
+ 				epoch: 0,
+ 				speaking: false,
+ 				last_tick: Instant::now(),
+diff --git a/pheme-src/crates/local-store/src/lib.rs b/pheme-src/crates/local-store/src/lib.rs
+index 0a7a857..dcd2882 100644
+--- a/pheme-src/crates/local-store/src/lib.rs
++++ b/pheme-src/crates/local-store/src/lib.rs
+@@ -442,6 +442,7 @@ impl LocalStore {
+             CREATE TABLE IF NOT EXISTS theme_variant(singleton INTEGER PRIMARY KEY CHECK(singleton=1),variant TEXT NOT NULL CHECK(length(variant) BETWEEN 1 AND 32));
+             CREATE TABLE IF NOT EXISTS gif_favorites(account TEXT NOT NULL,position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position BETWEEN 0 AND 2047),id TEXT NOT NULL CHECK(length(id) BETWEEN 1 AND 64),title TEXT NOT NULL CHECK(length(title) <= 256),url TEXT NOT NULL CHECK(length(url) BETWEEN 1 AND 512),preview TEXT NOT NULL CHECK(length(preview) BETWEEN 1 AND 512),width INTEGER NOT NULL CHECK(typeof(width)='integer' AND width BETWEEN 1 AND 4096),height INTEGER NOT NULL CHECK(typeof(height)='integer' AND height BETWEEN 1 AND 4096),PRIMARY KEY(account,position));
+             ")?;
++		if version < NATIVE_SCHEMA {
+ 		let has_avatar: bool = connection.query_row(
+ 			"SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='avatar')",
+ 			[],
+@@ -786,6 +787,7 @@ impl LocalStore {
+ 			transaction.execute_batch("ALTER TABLE messages ADD COLUMN author_nick TEXT;")?;
+ 		}
+ 		transaction.commit()?;
++		}
+ 		Ok(Self(connection))
+ 	}
+ 	pub fn app_preferences(&self) -> Result<AppPreferences> {
+diff --git a/pheme-src/crates/platform/src/video/picture.rs b/pheme-src/crates/platform/src/video/picture.rs
+index 4c2e5d4..4962f17 100644
+--- a/pheme-src/crates/platform/src/video/picture.rs
++++ b/pheme-src/crates/platform/src/video/picture.rs
+@@ -222,6 +222,9 @@ impl<D: AsRef<[u8]>> Picture<D> {
+ 				rgba
+ 			}
+ 		};
++		if self.rotation == 0 {
++			return Some((self.width, self.height, rgba));
++		}
+ 		Some(super::rotate_rgba(
+ 			&rgba,
+ 			self.width,
+diff --git a/pheme-src/crates/ui/src/avatars.rs b/pheme-src/crates/ui/src/avatars.rs
+index 9c5d3df..6f23ca7 100644
+--- a/pheme-src/crates/ui/src/avatars.rs
++++ b/pheme-src/crates/ui/src/avatars.rs
+@@ -879,9 +879,29 @@ impl Avatars {
+ 		image: ColorImage,
+ 	) -> TextureHandle {
+ 		let pass = ctx.cumulative_pass_nr();
+-		if self.fit_bytes > FIT_BYTES {
+-			self.fits.clear();
+-			self.fit_bytes = 0;
++		while self.fit_bytes > FIT_BYTES {
++			let Some((evict_key, evict_index)) = self
++				.fits
++				.iter()
++				.flat_map(|(k, entries)| {
++					entries
++						.iter()
++						.enumerate()
++						.map(move |(i, fit)| (k, i, fit.painted_pass))
++				})
++				.min_by_key(|(_, _, painted)| *painted)
++				.map(|(k, i, _)| (k.clone(), i))
++			else {
++				self.fit_bytes = 0;
++				break;
++			};
++			if let Some(entries) = self.fits.get_mut(&evict_key) {
++				let removed = entries.swap_remove(evict_index);
++				self.fit_bytes = self.fit_bytes.saturating_sub(removed.texture.byte_size());
++				if entries.is_empty() {
++					self.fits.remove(&evict_key);
++				}
++			}
+ 		}
+ 		let has_slot = self.fits.get(key).is_some_and(|fits| {
+ 			fits.iter()
+diff --git a/pheme-src/crates/ui/src/avatars/media.rs b/pheme-src/crates/ui/src/avatars/media.rs
+index e63b511..aa99dca 100644
+--- a/pheme-src/crates/ui/src/avatars/media.rs
++++ b/pheme-src/crates/ui/src/avatars/media.rs
+@@ -1036,6 +1036,9 @@ impl MediaLibrary {
+ 				}
+ 				true
+ 			});
++			if slot.held.is_empty() {
++				slot.blurred = None;
++			}
+ 		}
+ 		freed
+ 	}
+diff --git a/pheme-src/crates/ui/src/design.rs b/pheme-src/crates/ui/src/design.rs
+index 7580092..c1af37f 100644
+--- a/pheme-src/crates/ui/src/design.rs
++++ b/pheme-src/crates/ui/src/design.rs
+@@ -1088,7 +1088,27 @@ pub fn palette_for(ctx: &egui::Context) -> Palette {
+ /// Resolve them before desktop transparency: fully transparent premultiplied colors
+ /// have already lost their RGB, so restoring their alpha would create black controls.
+ pub(crate) fn control_colors(dark: bool, variant: Variant) -> Palette {
+-	opaque_surfaces(resolved_colors(dark, variant))
++	let primary = primary_color();
++	let effects = window_effects();
++	let has_ext = EXTENSION_THEME.get().is_some();
++	thread_local! {
++		static CACHE: std::cell::RefCell<Option<(bool, Variant, Option<[u8; 3]>, (bool, u8, u8), bool, Palette)>> =
++			const { std::cell::RefCell::new(None) };
++	}
++	CACHE.with(|cell| {
++		if let Some((c_dark, c_variant, c_primary, c_effects, c_ext, c_palette)) = *cell.borrow()
++			&& c_dark == dark
++			&& c_variant == variant
++			&& c_primary == primary
++			&& c_effects == effects
++			&& c_ext == has_ext
++		{
++			return c_palette;
++		}
++		let palette = opaque_surfaces(resolved_colors(dark, variant));
++		*cell.borrow_mut() = Some((dark, variant, primary, effects, has_ext, palette));
++		palette
++	})
+ }
+ /// Main surfaces preserve gradient presets; widgets and popouts use opaque surfaces.
+ pub fn window_palette(ui: &egui::Ui) -> Palette {
+diff --git a/pheme-src/crates/ui/src/i18n.rs b/pheme-src/crates/ui/src/i18n.rs
+index ac62dcb..2c4db11 100644
+--- a/pheme-src/crates/ui/src/i18n.rs
++++ b/pheme-src/crates/ui/src/i18n.rs
+@@ -241,6 +241,45 @@ impl Language {
+ 
+ 	fn lookup(self, key: &str, args: Option<&FluentArgs<'_>>) -> Option<String> {
+ 		let language = self.resolved();
++		if args.is_none() {
++			thread_local! {
++				static ZERO_ARG_CACHE: RefCell<Option<(Language, std::collections::HashMap<Box<str>, Option<String>>)>> =
++					const { RefCell::new(None) };
++			}
++			let hit = ZERO_ARG_CACHE.with_borrow(|cache| {
++				cache
++					.as_ref()
++					.filter(|(lang, _)| *lang == language)
++					.and_then(|(_, map)| map.get(key).cloned())
++			});
++			if let Some(cached) = hit {
++				return cached;
++			}
++			let resolved = self.lookup_uncached(language, key, None);
++			ZERO_ARG_CACHE.with_borrow_mut(|cache| {
++				let (_, map) = match cache {
++					Some((lang, map)) if *lang == language => (lang, map),
++					slot => {
++						let (lang, map) =
++							slot.insert((language, std::collections::HashMap::new()));
++						(lang, map)
++					}
++				};
++				if map.len() < 2048 {
++					map.insert(key.into(), resolved.clone());
++				}
++			});
++			return resolved;
++		}
++		self.lookup_uncached(language, key, args)
++	}
++
++	fn lookup_uncached(
++		self,
++		language: Self,
++		key: &str,
++		args: Option<&FluentArgs<'_>>,
++	) -> Option<String> {
+ 		let result = ACTIVE_BUNDLE.with_borrow_mut(|active| {
+ 			if active
+ 				.as_ref()
+diff --git a/pheme-src/crates/ui/src/icons.rs b/pheme-src/crates/ui/src/icons.rs
+index 1bea187..ca5cb68 100644
+--- a/pheme-src/crates/ui/src/icons.rs
++++ b/pheme-src/crates/ui/src/icons.rs
+@@ -400,10 +400,14 @@ fn decoded() -> egui::ColorImage {
+ 	egui::ColorImage::from_rgba_unmultiplied(size, &image)
+ }
+ 
++static ATLAS_ROWS: OnceLock<f32> = OnceLock::new();
++
+ /// Upload the atlas for `ctx` during application creation, outside the render callback.
+ pub fn install(ctx: &egui::Context) {
+-	let _ = layer(ctx, 64);
+-	let _ = layer(ctx, 32);
++	let source = decoded();
++	let _ = ATLAS_ROWS.get_or_init(|| source.resolution()[1] as f32 / CELL);
++	let _ = layer_with_source(ctx, 64, Some(&source));
++	let _ = layer_with_source(ctx, 32, Some(&source));
+ }
+ 
+ #[derive(Clone, Default)]
+@@ -411,19 +415,29 @@ struct AtlasLayers {
+ 	cells: Vec<(u32, TextureHandle)>,
+ }
+ 
+-fn source_image() -> &'static ColorImage {
+-	static SOURCE: OnceLock<ColorImage> = OnceLock::new();
+-	SOURCE.get_or_init(decoded)
++fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
++	layer_with_source(ctx, cell, None)
+ }
+ 
+-fn layer(ctx: &egui::Context, cell: u32) -> TextureHandle {
++fn layer_with_source(
++	ctx: &egui::Context,
++	cell: u32,
++	predecoded: Option<&ColorImage>,
++) -> TextureHandle {
+ 	let id = egui::Id::unique(TEXTURE_KEY);
+ 	if let Some(layers) = ctx.data(|data| data.get_temp::<AtlasLayers>(id))
+ 		&& let Some((_, texture)) = layers.cells.iter().find(|(stored, _)| *stored == cell)
+ 	{
+ 		return texture.clone();
+ 	}
+-	let source = source_image();
++	let owned;
++	let source = match predecoded {
++		Some(source) => source,
++		None => {
++			owned = decoded();
++			&owned
++		}
++	};
+ 	let longest = source.resolution()[0].max(source.resolution()[1]) as u32;
+ 	let edge = (longest / CELL as u32) * cell;
+ 	let image = crate::resample::downscale(source, edge.max(1));
+@@ -503,7 +517,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
+ 	let index = icon.cell();
+ 	let col = (index % COLUMNS) as f32;
+ 	let row = (index / COLUMNS) as f32;
+-	let rows = source_image().resolution()[1] as f32 / CELL;
++	let rows = *ATLAS_ROWS.get_or_init(|| decoded().resolution()[1] as f32 / CELL);
+ 	let mut uv = Rect::from_min_max(
+ 		egui::pos2(col / COLUMNS as f32, row / rows),
+ 		egui::pos2((col + 1.0) / COLUMNS as f32, (row + 1.0) / rows),
+diff --git a/pheme-src/crates/ui/src/lib.rs b/pheme-src/crates/ui/src/lib.rs
+index 24f0efc..056658d 100644
+--- a/pheme-src/crates/ui/src/lib.rs
++++ b/pheme-src/crates/ui/src/lib.rs
+@@ -6154,11 +6154,6 @@ fn is_function_key_name(key: &str) -> bool {
+ 			self.timeline.download.gif_favorites_revision = state.gifs.favorites_revision;
+ 		}
+ 		crate::scroll::apply_preferences(ui.ctx(), self.reading_preferences);
+-		let diagnostics_chords: Vec<model::KeyChord> = self
+-			.keybinds
+-			.chords(model::KeybindAction::CopyIssueDiagnostics)
+-			.cloned()
+-			.collect();
+ 		// Text entry only suppresses plain chords; an F-key or modified chord keeps working.
+ 		let diagnostics_typing = ui.ctx().egui_wants_keyboard_input()
+ 			|| ui.input(|input| {
+@@ -6181,11 +6176,14 @@ fn is_function_key_name(key: &str) -> bool {
+ 		};
+ 		if self.keybind_capture.is_none()
+ 			&& !self.ime_active
+-			&& diagnostics_chords.iter().any(&diagnostics_allowed)
++			&& self
++				.keybinds
++				.chords(model::KeybindAction::CopyIssueDiagnostics)
++				.any(&diagnostics_allowed)
+ 			&& ui.input(|input| input.focused && !input.events.iter().any(ime_updates_text))
+ 			&& ui.input_mut(|input| {
+-				diagnostics_chords
+-					.iter()
++				self.keybinds
++					.chords(model::KeybindAction::CopyIssueDiagnostics)
+ 					.filter(|chord| diagnostics_allowed(chord))
+ 					.any(|chord| crate::keybinds::pressed_exact(input, chord))
+ 			}) {
+diff --git a/pheme-src/crates/ui/src/local_time.rs b/pheme-src/crates/ui/src/local_time.rs
+index f768457..fb76448 100644
+--- a/pheme-src/crates/ui/src/local_time.rs
++++ b/pheme-src/crates/ui/src/local_time.rs
+@@ -154,7 +154,22 @@ pub fn local(instant: time::OffsetDateTime) -> time::OffsetDateTime {
+ 	let offset = if cfg!(test) {
+ 		time::UtcOffset::UTC
+ 	} else {
+-		time::UtcOffset::local_offset_at(instant).unwrap_or(time::UtcOffset::UTC)
++		let hour_bucket = instant.unix_timestamp().div_euclid(3600);
++		thread_local! {
++			static OFFSET_CACHE: std::cell::Cell<(i64, time::UtcOffset)> =
++				const { std::cell::Cell::new((i64::MIN, time::UtcOffset::UTC)) };
++		}
++		OFFSET_CACHE.with(|cell| {
++			let (cached_bucket, cached_offset) = cell.get();
++			if cached_bucket == hour_bucket {
++				cached_offset
++			} else {
++				let resolved =
++					time::UtcOffset::local_offset_at(instant).unwrap_or(time::UtcOffset::UTC);
++				cell.set((hour_bucket, resolved));
++				resolved
++			}
++		})
+ 	};
+ 	instant.to_offset(offset)
+ }
+diff --git a/pheme-src/crates/ui/src/timeline.rs b/pheme-src/crates/ui/src/timeline.rs
+index c326921..67b8b21 100644
+--- a/pheme-src/crates/ui/src/timeline.rs
++++ b/pheme-src/crates/ui/src/timeline.rs
+@@ -4362,20 +4362,39 @@ impl TimelineView {
+ 									ui.spacing_mut().item_spacing.x = 8.0;
+ 									// The time column is as wide as the widest clock, so authors
+ 									// line up whatever the minutes are.
+-									let column = crate::local_time::widest_clocks()
+-										.into_iter()
+-										.map(|clock| {
+-											ui.painter()
+-												.layout_no_wrap(
+-													clock.to_owned(),
+-													egui::FontId::proportional(12.0),
+-													colors.muted,
+-												)
+-												.size()
+-												.x
++									let clocks = crate::local_time::widest_clocks();
++									let scale_bits = ui.ctx().pixels_per_point().to_bits();
++									let cache_id = egui::Id::unique("compact-clock-column");
++									let column = ui
++										.ctx()
++										.data(|d| {
++											d.get_temp::<([&'static str; 2], u32, f32)>(cache_id)
+ 										})
+-										.fold(0.0, f32::max)
+-										.ceil();
++										.filter(|(c, s, _)| *c == clocks && *s == scale_bits)
++										.map(|(_, _, width)| width)
++										.unwrap_or_else(|| {
++											let width = clocks
++												.into_iter()
++												.map(|clock| {
++													ui.painter()
++														.layout_no_wrap(
++															clock.to_owned(),
++															egui::FontId::proportional(12.0),
++															colors.muted,
++														)
++														.size()
++														.x
++												})
++												.fold(0.0, f32::max)
++												.ceil();
++											ui.ctx().data_mut(|d| {
++												d.insert_temp(
++													cache_id,
++													(clocks, scale_bits, width),
++												);
++											});
++											width
++										});
+ 									compact_header(
+ 										ui,
+ 										ui.available_width(),
+@@ -4529,20 +4548,20 @@ impl TimelineView {
+ 												ui.spacing_mut().item_spacing.x = 8.0;
+ 												// The name truncates first; the tag goes when even a short
+ 												// name, the tag and the time cannot share the row.
+-												let time_width = ui
+-													.painter()
+-													.layout_no_wrap(
+-														crate::local_time::header(time),
+-														egui::FontId::proportional(12.0),
+-														colors.muted,
+-													)
+-													.size()
+-													.x;
+ 												let tag_width = |tag: &model::ClanTag| {
+ 													crate::profiles::server_tag_width(ui, Some(tag))
+ 														+ 8.0
+ 												};
+ 												let server_tag = server_tag.filter(|tag| {
++													let time_width = ui
++														.painter()
++														.layout_no_wrap(
++															crate::local_time::header(time),
++															egui::FontId::proportional(12.0),
++															colors.muted,
++														)
++														.size()
++														.x;
+ 													ui.available_width()
+ 														- tag_width(tag)
+ 														- time_width
+diff --git a/pheme-src/crates/ui/src/updates.rs b/pheme-src/crates/ui/src/updates.rs
+index 7377b35..4cc08c2 100644
+--- a/pheme-src/crates/ui/src/updates.rs
++++ b/pheme-src/crates/ui/src/updates.rs
+@@ -809,6 +809,15 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.6",
++		"2026-12-10 · Patch 0132",
++		&[
++			"Windows mimalloc & runtime tuning (0132): enabled `mimalloc` on Windows to eliminate `HeapAlloc` multi-threaded lock contention, scaled Tokio worker threads (2–4) with capped blocking pool, and suppressed hidden-to-tray background repaints.",
++			"UI hot-loop & memory optimizations (0132): cached `design::palette` and 0-arg Fluent i18n lookups per thread, cached OS `UtcOffset` by hour bucket and compact clock column widths, avoided per-frame allocations in `show_frame`/`extension_bridge`, freed `icons.rs`'s permanent 1.7 MB `ColorImage`, replaced cliff `fits.clear()` with oldest-pass eviction, and cleared idle spoiler blur textures.",
++			"Audio, video & store optimizations (0132): eliminated per-sample `f64` timestamp math and 3.8 KB zero-fills in the realtime CPAL callback, switched `StreamAudio` to `VecDeque`, fast-pathed 1:1 stream audio resampling, removed redundant `SoftClip`/clamp passes, skipped 20% of `DeepFilterNet` dead spectral writes, preserved `Jitter` capacity, avoided `Picture::to_rgba` clone at `0°` rotation, moved `Picture::scaled` to `rayon::scope`, gated `LocalStore` legacy `pragma_table_info` checks behind `version < NATIVE_SCHEMA`, and pre-sized Gateway decompression + O(1) `READY` friend lookup.",
++		],
++	),
+ 	(
+ 		"1.2.5",
+ 		"2026-12-10 · Patch 0131",

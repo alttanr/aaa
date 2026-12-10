@@ -1036,6 +1036,9 @@ impl MediaLibrary {
 				}
 				true
 			});
+			if slot.held.is_empty() {
+				slot.blurred = None;
+			}
 		}
 		freed
 	}

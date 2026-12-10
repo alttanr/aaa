@@ -1088,7 +1088,27 @@ pub fn palette_for(ctx: &egui::Context) -> Palette {
 /// Resolve them before desktop transparency: fully transparent premultiplied colors
 /// have already lost their RGB, so restoring their alpha would create black controls.
 pub(crate) fn control_colors(dark: bool, variant: Variant) -> Palette {
-	opaque_surfaces(resolved_colors(dark, variant))
+	let primary = primary_color();
+	let effects = window_effects();
+	let has_ext = EXTENSION_THEME.get().is_some();
+	thread_local! {
+		static CACHE: std::cell::RefCell<Option<(bool, Variant, Option<[u8; 3]>, (bool, u8, u8), bool, Palette)>> =
+			const { std::cell::RefCell::new(None) };
+	}
+	CACHE.with(|cell| {
+		if let Some((c_dark, c_variant, c_primary, c_effects, c_ext, c_palette)) = *cell.borrow()
+			&& c_dark == dark
+			&& c_variant == variant
+			&& c_primary == primary
+			&& c_effects == effects
+			&& c_ext == has_ext
+		{
+			return c_palette;
+		}
+		let palette = opaque_surfaces(resolved_colors(dark, variant));
+		*cell.borrow_mut() = Some((dark, variant, primary, effects, has_ext, palette));
+		palette
+	})
 }
 /// Main surfaces preserve gradient presets; widgets and popouts use opaque surfaces.
 pub fn window_palette(ui: &egui::Ui) -> Palette {
