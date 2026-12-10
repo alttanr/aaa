@@ -7,6 +7,10 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### Next release (Patch 0140, not built yet)
+- **Smoother screen sharing of fullscreen games (Patch 0140):** Frame timing and encoder polling are back to upstream Serein's settings. Patches 0124/0125 made Windows hold back frames that arrived slightly early and made Pheme check the encoder less often, which made fullscreen games choppy.
+- **Screen sharing while gaming (Patch 0140):** While sharing, Pheme's frame copies run at high priority on the graphics card, reuse one buffer instead of making a new one every frame, and skip a frame instead of freezing when a copy runs late.
+
 ### 1.2.9 (Patches 0138–0139)
 - **Large GIFs play (Patch 0138):** GIFs over 16 MB, longer than 600 frames, or slow to download or decode used to stay still pictures. The limits are now 64 MB, 6,000 frames, 90 seconds to download and 20 seconds to decode. One GIF may use 112 MB of memory (was 40 MB) and all playing chat GIFs 256 MB (was 64 MB), so large ones are also sharper and smoother. The memory is freed about 5 seconds after they stop playing.
 - **`discord://` links are a setting (Patch 0139):** Settings > General > "Open Discord links in Pheme", off by default. Since 0126 Pheme took these links over at every launch without asking; this version undoes that. Turning the setting off gives links back to the app that had them. Links now also work while Pheme is already open.

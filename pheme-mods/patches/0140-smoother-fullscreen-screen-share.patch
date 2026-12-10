@@ -1,0 +1,411 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 8e950df..fcc7ce5 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1664,6 +1664,7 @@ dependencies = [
+  "windows 0.61.3",
+  "windows-capture",
+  "windows-core 0.61.2",
++ "windows-core 0.62.2",
+  "windows-future 0.2.1",
+  "wreq",
+  "x11-dl",
+diff --git a/crates/discord-voice/Cargo.toml b/crates/discord-voice/Cargo.toml
+index ebe0277..fbe909a 100644
+--- a/crates/discord-voice/Cargo.toml
++++ b/crates/discord-voice/Cargo.toml
+@@ -54,7 +54,9 @@ unsafe_code = "deny"
+ [target.'cfg(target_os = "windows")'.dependencies]
+ rayon = "=1.12.0"
+ windows-capture = "=2.0.1"
+-windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_DirectShow", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT"] }
++# The `windows-core` that windows-capture is built with, to borrow its frame's COM pointers.
++capture-windows-core = { package = "windows-core", version = "=0.62.2" }
++windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_DirectShow", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Wdk_Graphics_Direct3D"] }
+ windows-core = "=0.61.2"
+ windows-future = "=0.2.1"
+ 
+diff --git a/crates/discord-voice/src/screen/capture_windows.rs b/crates/discord-voice/src/screen/capture_windows.rs
+index 96b1880..dc52abf 100644
+--- a/crates/discord-voice/src/screen/capture_windows.rs
++++ b/crates/discord-voice/src/screen/capture_windows.rs
+@@ -101,19 +101,196 @@ struct Flags {
+ 	pending: Arc<AtomicBool>,
+ 	next_frame: Instant,
+ 	interval: Duration,
+-	minimum_update_supported: bool,
+ 	/// The selected quality: a source over the sharing budget is fitted into it.
+ 	quality: tokio::sync::watch::Receiver<CaptureSettings>,
+ }
+ 
+-struct Handler(Flags);
++struct Handler(Flags, Readback);
++
++/// Serein Mods: copies captured pictures out of the graphics card.
++///
++/// One staging texture is reused instead of a new one per picture, and the wait for the copy is
++/// bounded. Capture work runs at high GPU priority: a game rendering at an uncapped frame rate
++/// (typical in exclusive fullscreen) keeps the card fully busy, and the copy would otherwise wait
++/// behind the game's frames, freezing or stuttering the share.
++#[allow(unsafe_code)]
++mod readback {
++	use std::time::{Duration, Instant};
++	use windows::Win32::Graphics::{
++		Direct3D11::{
++			D3D11_CPU_ACCESS_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
++			D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device,
++			ID3D11DeviceContext, ID3D11Texture2D,
++		},
++		Dxgi::{Common::DXGI_SAMPLE_DESC, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
++	};
++	use capture_windows_core::Interface as Capture;
++	use windows::core::Interface;
++
++	/// Highest priority `IDXGIDevice::SetGPUThreadPriority` accepts.
++	const GPU_PRIORITY: i32 = 7;
++
++	#[derive(Default)]
++	pub(super) struct Readback {
++		staging: Option<(ID3D11Texture2D, u32, u32)>,
++		prioritized: bool,
++	}
++	// SAFETY: the capture library serializes frame callbacks behind one lock, so the texture is
++	// only used by one thread at a time, always with the device that created it.
++	unsafe impl Send for Readback {}
++
++	/// Borrows a COM pointer from the capture library's `windows` version as this crate's.
++	fn borrow<T: Interface>(raw: *mut core::ffi::c_void) -> Option<T> {
++		// SAFETY: `raw` is a live COM pointer of interface `T` owned by the current frame;
++		// `from_raw_borrowed` takes no reference and `cloned` adds one.
++		unsafe { T::from_raw_borrowed(&raw) }.cloned()
++	}
++
++	pub(super) enum Read {
++		Rows { data: Vec<u8> },
++		/// The copy did not finish in time; the next picture replaces it.
++		Late,
++	}
++
++	impl Readback {
++		pub(super) fn read(
++			&mut self,
++			frame: &windows_capture::frame::Frame<'_>,
++			row_bytes: usize,
++			budget: Duration,
++			mut consume: impl FnMut(&[u8], usize) -> Result<Vec<u8>, &'static str>,
++		) -> Result<Read, &'static str> {
++			const UNREADABLE: &str = "Captured frame could not be read";
++			let device: ID3D11Device =
++				borrow(Capture::as_raw(frame.device())).ok_or(UNREADABLE)?;
++			let context: ID3D11DeviceContext =
++				borrow(Capture::as_raw(frame.device_context())).ok_or(UNREADABLE)?;
++			let texture: ID3D11Texture2D =
++				borrow(Capture::as_raw(frame.as_raw_texture())).ok_or(UNREADABLE)?;
++			if !self.prioritized {
++				self.prioritized = true;
++				if let Ok(dxgi) = device.cast::<IDXGIDevice>() {
++					// SAFETY: a plain setter on a live device; failure keeps normal priority.
++					let _ = unsafe { dxgi.SetGPUThreadPriority(GPU_PRIORITY) };
++				}
++			}
++			let (width, height) = (frame.width(), frame.height());
++			let mut source = D3D11_TEXTURE2D_DESC::default();
++			// SAFETY: fills a plain struct from a live texture.
++			unsafe { texture.GetDesc(&mut source) };
++			if self
++				.staging
++				.as_ref()
++				.is_none_or(|(_, w, h)| (*w, *h) != (width, height))
++			{
++				let desc = D3D11_TEXTURE2D_DESC {
++					Width: width,
++					Height: height,
++					MipLevels: 1,
++					ArraySize: 1,
++					Format: source.Format,
++					SampleDesc: DXGI_SAMPLE_DESC {
++						Count: 1,
++						Quality: 0,
++					},
++					Usage: D3D11_USAGE_STAGING,
++					BindFlags: 0,
++					CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
++					MiscFlags: 0,
++				};
++				let mut staging = None;
++				// SAFETY: a valid description and an out-pointer that lives for the call.
++				unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)) }
++					.map_err(|_| UNREADABLE)?;
++				self.staging = Some((staging.ok_or(UNREADABLE)?, width, height));
++			}
++			let staging = &self.staging.as_ref().expect("staging texture").0;
++			// SAFETY: both textures belong to this device and have the same size and format.
++			unsafe {
++				context.CopyResource(staging, &texture);
++				context.Flush();
++			}
++			let deadline = Instant::now() + budget;
++			let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++			loop {
++				// SAFETY: maps the staging texture for reading; it is unmapped below.
++				match unsafe {
++					context.Map(
++						staging,
++						0,
++						D3D11_MAP_READ,
++						D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
++						Some(&mut mapped),
++					)
++				} {
++					Ok(()) => break,
++					Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
++						if Instant::now() >= deadline {
++							return Ok(Read::Late);
++						}
++						std::thread::sleep(Duration::from_micros(500));
++					}
++					Err(_) => return Err(UNREADABLE),
++				}
++			}
++			let stride = mapped.RowPitch as usize;
++			let result = stride
++				.checked_mul(height as usize)
++				.filter(|_| stride >= row_bytes && !mapped.pData.is_null())
++				.ok_or("Captured frame stride is invalid")
++				.and_then(|len| {
++					// SAFETY: the mapped subresource spans `RowPitch * height` bytes until Unmap.
++					let rows = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len) };
++					consume(rows, stride)
++				});
++			// SAFETY: unmaps the subresource mapped above.
++			unsafe { context.Unmap(staging, 0) };
++			result.map(|data| Read::Rows { data })
++		}
++	}
++
++	/// Raises this process's GPU scheduling class while a share runs, so the desktop
++	/// compositor's capture work is not starved by a full-screen game either.
++	pub(super) struct ProcessPriority;
++	/// Captures alive now; a source change briefly runs two.
++	static RAISED: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
++	impl ProcessPriority {
++		pub(super) fn raise() -> Self {
++			let mut raised = RAISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++			if *raised == 0 {
++				set(windows::Wdk::Graphics::Direct3D::D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH);
++			}
++			*raised += 1;
++			Self
++		}
++	}
++	impl Drop for ProcessPriority {
++		fn drop(&mut self) {
++			let mut raised = RAISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++			*raised = raised.saturating_sub(1);
++			if *raised == 0 {
++				set(windows::Wdk::Graphics::Direct3D::D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL);
++			}
++		}
++	}
++	fn set(class: windows::Wdk::Graphics::Direct3D::D3DKMT_SCHEDULINGPRIORITYCLASS) {
++		// SAFETY: the pseudo handle of this process; failure leaves the class unchanged.
++		let _ = unsafe {
++			windows::Wdk::Graphics::Direct3D::D3DKMTSetProcessSchedulingPriorityClass(
++				windows::Win32::System::Threading::GetCurrentProcess(),
++				class,
++			)
++		};
++	}
++}
++use readback::{ProcessPriority, Read, Readback};
+ 
+ impl GraphicsCaptureApiHandler for Handler {
+ 	type Flags = Flags;
+ 	type Error = &'static str;
+ 
+ 	fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
+-		Ok(Self(context.flags))
++		Ok(Self(context.flags, Readback::default()))
+ 	}
+ 
+ 	fn on_frame_arrived(
+@@ -132,12 +309,7 @@ impl GraphicsCaptureApiHandler for Handler {
+ 			self.0.interval = interval;
+ 			self.0.next_frame = now;
+ 		}
+-		let early_tolerance = if self.0.minimum_update_supported {
+-			self.0.interval / 4
+-		} else {
+-			Duration::from_millis(2)
+-		};
+-		if now + early_tolerance < self.0.next_frame
++		if now + Duration::from_millis(2) < self.0.next_frame
+ 			|| self.0.pending.swap(true, Ordering::AcqRel)
+ 		{
+ 			return Ok(());
+@@ -154,54 +326,46 @@ impl GraphicsCaptureApiHandler for Handler {
+ 			control.stop();
+ 			return Err("Captured frame dimensions are invalid");
+ 		};
+-		let mut buffer = frame.buffer().map_err(|_| {
+-			self.0.stop.store(true, Ordering::Release);
+-			"Captured frame could not be read"
+-		})?;
+-		let stride = buffer.row_pitch() as usize;
+-		let Some(source_len) = stride.checked_mul(height as usize) else {
+-			self.0.stop.store(true, Ordering::Release);
+-			return Err("Captured frame stride is invalid");
+-		};
+-		if stride < row_bytes || source_len > MAX_SOURCE_BYTES {
+-			self.0.stop.store(true, Ordering::Release);
+-			return Err("Captured frame stride exceeds the capture limit");
+-		}
+-		let source = buffer.as_raw_buffer();
+-		if source.len() < source_len {
+-			self.0.stop.store(true, Ordering::Release);
+-			return Err("Captured frame buffer is incomplete");
+-		}
+-		let source = &source[..source_len];
+ 		// A picture over the sharing budget — a display above 4K, a window spanning two
+ 		// displays, or a 4K window whose border and title bar push its rectangle past the
+ 		// budget — is fitted into the selected quality as it is copied out, so the queue, the
+ 		// local preview and the encoder keep that bound instead of the share failing.
+ 		let (picture_width, picture_height) = shared_picture(settings, width, height);
+-		let data = if (picture_width, picture_height) == (width, height) {
+-			let Some(data_len) = row_bytes.checked_mul(height as usize) else {
+-				self.0.stop.store(true, Ordering::Release);
+-				return Err("Captured frame dimensions are invalid");
+-			};
+-			let mut data = Vec::with_capacity(data_len);
+-			for row in source.chunks_exact(stride) {
+-				data.extend_from_slice(&row[..row_bytes]);
++		let copy = |source: &[u8], stride: usize| {
++			if source.len() > MAX_SOURCE_BYTES {
++				return Err("Captured frame stride exceeds the capture limit");
+ 			}
+-			data
+-		} else {
+-			let picture = Picture {
+-				data: source,
+-				width,
+-				height,
+-				stride,
+-			};
+-			match picture.scaled(picture_width, picture_height) {
+-				Ok(data) => data,
+-				Err(reason) => {
+-					self.0.stop.store(true, Ordering::Release);
+-					control.stop();
+-					return Err(reason);
++			if (picture_width, picture_height) == (width, height) {
++				let data_len = row_bytes
++					.checked_mul(height as usize)
++					.ok_or("Captured frame dimensions are invalid")?;
++				let mut data = Vec::with_capacity(data_len);
++				for row in source.chunks_exact(stride) {
++					data.extend_from_slice(&row[..row_bytes]);
+ 				}
++				Ok(data)
++			} else {
++				Picture {
++					data: source,
++					width,
++					height,
++					stride,
++				}
++				.scaled(picture_width, picture_height)
++			}
++		};
++		// A copy that misses one picture's time is dropped; the next picture replaces it.
++		let budget = self.0.interval.clamp(Duration::from_millis(8), Duration::from_millis(50));
++		let data = match self.1.read(frame, row_bytes, budget, copy) {
++			Ok(Read::Rows { data }) => data,
++			Ok(Read::Late) => {
++				self.0.pending.store(false, Ordering::Release);
++				return Ok(());
++			}
++			Err(reason) => {
++				self.0.stop.store(true, Ordering::Release);
++				control.stop();
++				return Err(reason);
+ 			}
+ 		};
+ 		if self
+@@ -229,6 +393,7 @@ impl GraphicsCaptureApiHandler for Handler {
+ pub(crate) struct Capture {
+ 	control: Option<CaptureControl<Handler, &'static str>>,
+ 	audio: Option<audio::Audio>,
++	_priority: ProcessPriority,
+ }
+ 
+ impl Capture {
+@@ -484,15 +649,12 @@ where
+ 	request_access(&cancel)?;
+ 	// The item conversion can still refuse the source (a protected window, for example).
+ 	item.probe()?;
+-	let minimum_update_supported =
+-		GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false);
+ 	let flags = Flags {
+ 		frames,
+ 		stop,
+ 		pending,
+ 		next_frame: Instant::now(),
+ 		interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
+-		minimum_update_supported,
+ 		quality,
+ 	};
+ 	let cursor =
+@@ -503,11 +665,12 @@ where
+ 		} else {
+ 			CursorCaptureSettings::WithoutCursor
+ 		};
+-	// Pace WGC callbacks to at most ~2 fps above the target share FPS so DWM does not
+-	// compose and deliver capture frames at full monitor refresh rate.
+-	let min_interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps.saturating_add(2).max(1)));
+-	let minimum_update = if minimum_update_supported {
+-		MinimumUpdateIntervalSettings::Custom(min_interval)
++	// An unset interval lets Windows batch pointer-only updates away from the frame rate.
++	// Serein Mods: back to upstream's 1 ms. A longer minimum (0124/0125) skipped game frames
++	// that arrived just early, which made fullscreen games choppy; pacing happens per picture.
++	let minimum_update = if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false)
++	{
++		MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1))
+ 	} else {
+ 		MinimumUpdateIntervalSettings::Default
+ 	};
+@@ -530,6 +693,7 @@ where
+ 	Ok(Capture {
+ 		control: Some(control),
+ 		audio: None,
++		_priority: ProcessPriority::raise(),
+ 	})
+ }
+ 
+diff --git a/crates/discord-voice/src/video_encode_windows.rs b/crates/discord-voice/src/video_encode_windows.rs
+index f71fd11..e0d2e15 100644
+--- a/crates/discord-voice/src/video_encode_windows.rs
++++ b/crates/discord-voice/src/video_encode_windows.rs
+@@ -323,13 +323,11 @@ impl Encoder {
+ 
+ 	fn wait_until(&mut self, ready: impl Fn(&Self) -> bool) -> Result<(), &'static str> {
+ 		let deadline = Instant::now() + Duration::from_millis(250);
+-		let mut backoff_ms = 1_u64;
+ 		while !ready(self) {
+ 			// SAFETY: Event polling stays on the worker that owns this MFT.
+ 			let event = unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) };
+ 			match event {
+ 				Ok(event) => unsafe {
+-					backoff_ms = 1;
+ 					if event.GetStatus().map_err(|_| FAILED)?.is_err() {
+ 						return Err(FAILED);
+ 					}
+@@ -344,8 +342,7 @@ impl Encoder {
+ 					if Instant::now() >= deadline {
+ 						return Err(FAILED);
+ 					}
+-					std::thread::sleep(Duration::from_millis(backoff_ms));
+-					backoff_ms = (backoff_ms * 2).min(4);
++					std::thread::sleep(Duration::from_millis(1));
+ 				}
+ 				Err(_) => return Err(FAILED),
+ 			}
