@@ -7,6 +7,10 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.1.9 (Patch 0125)
+- **Voice channel drag/move confirmation fix (Patch 0125):** Updated `connection.rs` to track `voice::Event::Moved` and update `voice_request` to the destination channel, fixing `"Call confirmation expired; no action was sent"` (`queue_confirmation` / `ring_action`) when dragged into any voice channel.
+- **Screenshare capture rate cap (Patch 0125):** Tightened Windows Graphics Capture's `MinimumUpdateIntervalSettings` to `1 / (fps + 2)` seconds so capture only requests at most ~2 fps above the selected share FPS.
+
 ### 1.1.8 (Patches 0123–0124)
 - **Moved hidden/no-permission voice channel fix (Patch 0123):** `remove_channels` in `client-core` now preserves the active voice call when `self.placed_in(id)` is true, preventing `Event::Unavailable` for a moved-into hidden/locked channel from wiping `voice.active` and disconnecting the call.
 - **Screenshare DWM & encoder CPU fix (Patch 0124):** Scaled Windows Graphics Capture's `MinimumUpdateIntervalSettings` to `~90%` of the target share FPS instead of `1 ms` (preventing DWM from delivering capture frames at full monitor refresh rate), and added adaptive `1→2→4 ms` backoff to Media Foundation `GetEvent` polling.

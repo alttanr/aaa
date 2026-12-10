@@ -412,6 +412,8 @@ impl Connection {
                 let (voice_online,mut voice_availability)=watch::channel(false);
                 let (takeover_send,mut takeover_receive)=watch::channel(None);
                 let gateway_takeover=takeover_send.clone();
+                let (moved_send,mut moved_receive)=watch::channel(None);
+                let gateway_moved=moved_send.clone();
                 let gateway_api=api.clone();let gateway_emit=emit.clone();let terminal_send=finished.clone();
                 let gateway_wake=wake.clone();
                 let activity_wake=wake.clone();
@@ -459,6 +461,7 @@ impl Connection {
                         if event.ready_navigation().is_some() || matches!(&event,Event::Resumed) {let _=voice_online.send(true);}
                         if matches!(&event,Event::Disconnected|Event::Resync) {let _=voice_online.send(false);}
                         if let Event::Voice(client_core::voice::Event::TakenOver{channel,request})=&event {let _=gateway_takeover.send_replace(Some((*channel,*request)));}
+                        if let Event::Voice(client_core::voice::Event::Moved{channel,request,..})=&event {let _=gateway_moved.send_replace(Some((*channel,*request)));}
                         gateway_emit(event)
                     }).await.err().unwrap_or(Failure::Network).protocol_at("Gateway connection: unsupported handshake or event");
                     // Gateway Expired is only close 4004; an earlier REST cause is kept.
@@ -529,6 +532,10 @@ impl Connection {
                             if changed.is_err() {break;}
                             if release_taken_over(&mut voice_request,*takeover_receive.borrow_and_update()) {drop(ringing.take());drop(recipient_ringing.take());recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;}
                         }
+                        changed=moved_receive.changed()=> {
+                            if changed.is_err() {break;}
+                            apply_moved_voice(&mut voice_request,*moved_receive.borrow_and_update());
+                        }
                         changed=voice_availability.changed()=> {
 							if changed.is_err() {break;}
 							if !*voice_availability.borrow_and_update() {drop(ringing.take());drop(recipient_ringing.take());drop(profile.take());drop(stream_preview.take());drop(search.take());voice_request=None;recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;if let Some(cancel)=&upload_cancel {let _=cancel.send(true);}}
@@ -577,6 +584,7 @@ impl Connection {
                         command=receive.recv()=>{
                             // Select can admit a queued command before the changed-watch branch.
                             if release_taken_over(&mut voice_request,*takeover_receive.borrow()) {drop(ringing.take());drop(recipient_ringing.take());recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;}
+                            apply_moved_voice(&mut voice_request,*moved_receive.borrow_and_update());
                             let Some(command)=command else {break;};
                             // A solved attachment challenge belongs to the upload holding the staged
                             // files; the text writer would post the caption without them.
@@ -1894,6 +1902,18 @@ fn report_confirmation_failure(
 		true
 	}) {
 		wake.request_repaint();
+	}
+}
+
+fn apply_moved_voice(
+	active: &mut Option<(model::Id, u64, bool)>,
+	moved: Option<(model::Id, u64)>,
+) {
+	if let Some((channel, request)) = moved
+		&& let Some((active_channel, active_request, _)) = active.as_mut()
+		&& *active_request == request
+	{
+		*active_channel = channel;
 	}
 }
 

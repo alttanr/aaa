@@ -494,12 +494,12 @@ where
 		} else {
 			CursorCaptureSettings::WithoutCursor
 		};
-	// Pace WGC callbacks to ~90% of the target frame interval so DWM does not compose and
-	// deliver capture frames at 144–360 Hz when sharing at 15–60 fps.
-	let min_interval_ms = (900 / u64::from(settings.fps.max(1))).max(1);
+	// Pace WGC callbacks to at most ~2 fps above the target share FPS so DWM does not
+	// compose and deliver capture frames at full monitor refresh rate.
+	let min_interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps.saturating_add(2).max(1)));
 	let minimum_update =
 		if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
-			MinimumUpdateIntervalSettings::Custom(Duration::from_millis(min_interval_ms))
+			MinimumUpdateIntervalSettings::Custom(min_interval)
 		} else {
 			MinimumUpdateIntervalSettings::Default
 		};

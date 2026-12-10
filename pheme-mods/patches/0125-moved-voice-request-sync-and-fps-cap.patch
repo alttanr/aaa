@@ -1,0 +1,99 @@
+diff --git a/apps/desktop/src/connection.rs b/apps/desktop/src/connection.rs
+index 5ca1679..4e332c1 100644
+--- a/apps/desktop/src/connection.rs
++++ b/apps/desktop/src/connection.rs
+@@ -412,6 +412,8 @@ impl Connection {
+                 let (voice_online,mut voice_availability)=watch::channel(false);
+                 let (takeover_send,mut takeover_receive)=watch::channel(None);
+                 let gateway_takeover=takeover_send.clone();
++                let (moved_send,mut moved_receive)=watch::channel(None);
++                let gateway_moved=moved_send.clone();
+                 let gateway_api=api.clone();let gateway_emit=emit.clone();let terminal_send=finished.clone();
+                 let gateway_wake=wake.clone();
+                 let activity_wake=wake.clone();
+@@ -459,6 +461,7 @@ impl Connection {
+                         if event.ready_navigation().is_some() || matches!(&event,Event::Resumed) {let _=voice_online.send(true);}
+                         if matches!(&event,Event::Disconnected|Event::Resync) {let _=voice_online.send(false);}
+                         if let Event::Voice(client_core::voice::Event::TakenOver{channel,request})=&event {let _=gateway_takeover.send_replace(Some((*channel,*request)));}
++                        if let Event::Voice(client_core::voice::Event::Moved{channel,request,..})=&event {let _=gateway_moved.send_replace(Some((*channel,*request)));}
+                         gateway_emit(event)
+                     }).await.err().unwrap_or(Failure::Network).protocol_at("Gateway connection: unsupported handshake or event");
+                     // Gateway Expired is only close 4004; an earlier REST cause is kept.
+@@ -529,6 +532,10 @@ impl Connection {
+                             if changed.is_err() {break;}
+                             if release_taken_over(&mut voice_request,*takeover_receive.borrow_and_update()) {drop(ringing.take());drop(recipient_ringing.take());recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;}
+                         }
++                        changed=moved_receive.changed()=> {
++                            if changed.is_err() {break;}
++                            apply_moved_voice(&mut voice_request,*moved_receive.borrow_and_update());
++                        }
+                         changed=voice_availability.changed()=> {
+ 							if changed.is_err() {break;}
+ 							if !*voice_availability.borrow_and_update() {drop(ringing.take());drop(recipient_ringing.take());drop(profile.take());drop(stream_preview.take());drop(search.take());voice_request=None;recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;if let Some(cancel)=&upload_cancel {let _=cancel.send(true);}}
+@@ -577,6 +584,7 @@ impl Connection {
+                         command=receive.recv()=>{
+                             // Select can admit a queued command before the changed-watch branch.
+                             if release_taken_over(&mut voice_request,*takeover_receive.borrow()) {drop(ringing.take());drop(recipient_ringing.take());recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;}
++                            apply_moved_voice(&mut voice_request,*moved_receive.borrow_and_update());
+                             let Some(command)=command else {break;};
+                             // A solved attachment challenge belongs to the upload holding the staged
+                             // files; the text writer would post the caption without them.
+@@ -1897,6 +1905,18 @@ fn report_confirmation_failure(
+ 	}
+ }
+ 
++fn apply_moved_voice(
++	active: &mut Option<(model::Id, u64, bool)>,
++	moved: Option<(model::Id, u64)>,
++) {
++	if let Some((channel, request)) = moved
++		&& let Some((active_channel, active_request, _)) = active.as_mut()
++		&& *active_request == request
++	{
++		*active_channel = channel;
++	}
++}
++
+ fn queue_confirmation(
+ 	sender: &mpsc::Sender<client_core::voice::Command>,
+ 	control: client_core::voice::Command,
+diff --git a/crates/discord-voice/src/screen/capture_windows.rs b/crates/discord-voice/src/screen/capture_windows.rs
+index 4d71c17..ae871b2 100644
+--- a/crates/discord-voice/src/screen/capture_windows.rs
++++ b/crates/discord-voice/src/screen/capture_windows.rs
+@@ -494,12 +494,12 @@ where
+ 		} else {
+ 			CursorCaptureSettings::WithoutCursor
+ 		};
+-	// Pace WGC callbacks to ~90% of the target frame interval so DWM does not compose and
+-	// deliver capture frames at 144–360 Hz when sharing at 15–60 fps.
+-	let min_interval_ms = (900 / u64::from(settings.fps.max(1))).max(1);
++	// Pace WGC callbacks to at most ~2 fps above the target share FPS so DWM does not
++	// compose and deliver capture frames at full monitor refresh rate.
++	let min_interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps.saturating_add(2).max(1)));
+ 	let minimum_update =
+ 		if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
+-			MinimumUpdateIntervalSettings::Custom(Duration::from_millis(min_interval_ms))
++			MinimumUpdateIntervalSettings::Custom(min_interval)
+ 		} else {
+ 			MinimumUpdateIntervalSettings::Default
+ 		};
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index ed7bf32..f78a85a 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -789,6 +789,14 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.1.9",
++		"2026-12-09 · Patch 0125",
++		&[
++			"Voice channel drag/move confirmation fix (0125): updated connection.rs voice_request channel tracking on voice::Event::Moved so ConfirmSession, Leave, and AbandonSession are no longer rejected as expired after being dragged into any channel.",
++			"Screenshare capture rate cap (0125): tightened Windows Graphics Capture's minimum update interval to target FPS + 2 so capture never runs more than ~2 fps above the selected stream rate.",
++		],
++	),
+ 	(
+ 		"1.1.8",
+ 		"2026-12-09 · Patches 0123–0124",

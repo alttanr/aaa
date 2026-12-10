@@ -790,6 +790,14 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.1.9",
+		"2026-12-09 · Patch 0125",
+		&[
+			"Voice channel drag/move confirmation fix (0125): updated connection.rs voice_request channel tracking on voice::Event::Moved so ConfirmSession, Leave, and AbandonSession are no longer rejected as expired after being dragged into any channel.",
+			"Screenshare capture rate cap (0125): tightened Windows Graphics Capture's minimum update interval to target FPS + 2 so capture never runs more than ~2 fps above the selected stream rate.",
+		],
+	),
+	(
 		"1.1.8",
 		"2026-12-09 · Patches 0123–0124",
 		&[
