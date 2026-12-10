@@ -810,6 +810,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.7",
+		"2026-12-10 · Patch 0133",
+		&[
+			"Sticker display fix (0133): raised the still-sticker download/cache limit to `MAX_ANIMATED_ENCODED` so APNG/GIF stickers >2 MB display their frame when animations are off, and added midpoint fallback rendering in `render_lottie` when a Lottie sticker starts transparent on frame 0.",
+		],
+	),
+	(
 		"1.2.6",
 		"2026-12-10 · Patch 0132",
 		&[

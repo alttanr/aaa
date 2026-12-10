@@ -41,8 +41,8 @@ fn encoded_limit(key: &str) -> usize {
 		media_encoded(&rendition)
 	} else if is_animated_key(key) {
 		MAX_ANIMATED_ENCODED
-	} else if key.starts_with("gif:") {
-		// Provider previews are full clips even when only their first frame is shown.
+	} else if key.starts_with("gif:") || key.starts_with("embed:sticker-") {
+		// Provider previews and still sticker renditions can be full APNG/GIF files.
 		MAX_ANIMATED_ENCODED
 	} else {
 		MAX_ENCODED
@@ -1988,13 +1988,22 @@ fn render_lottie(bytes: &[u8]) -> Option<Vec<u8>> {
 		return None;
 	}
 	let scale = 160.0 / animation.width.max(animation.height) as f32;
-	let frame = Renderer::default()
-		.render_frame(
-			&animation,
-			animation.in_point,
-			RenderConfig::new(Rgba8::TRANSPARENT, scale),
-		)
+	let renderer = Renderer::default();
+	let config = RenderConfig::new(Rgba8::TRANSPARENT, scale);
+	let mut frame = renderer
+		.render_frame(&animation, animation.in_point, config)
 		.ok()?;
+	// Many Lottie stickers fade in from 0% opacity at `in_point`; fall back to midpoint if blank.
+	if frame.pixels.chunks_exact(4).all(|px| px[3] == 0)
+		&& animation.out_point > animation.in_point
+		&& let Ok(mid) = renderer.render_frame(
+			&animation,
+			(animation.in_point + animation.out_point) * 0.5,
+			config,
+		)
+	{
+		frame = mid;
+	}
 	let mut pixels = frame.pixels;
 	for pixel in pixels.as_chunks_mut::<4>().0 {
 		let alpha = u16::from(pixel[3]);

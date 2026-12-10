@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### 1.2.7 (Patch 0133)
+- **Sticker display fix (Patch 0133):** Raised `encoded_limit` for `embed:sticker-` to `MAX_ANIMATED_ENCODED` so APNG/GIF stickers larger than 2 MB still show their frame when animations are disabled, and added a midpoint frame fallback in `render_lottie` when `in_point` (frame 0) is completely transparent.
+
 ### 1.2.6 (Patch 0132)
 - **Windows `mimalloc` & runtime tuning (Patch 0132):** Enabled `mimalloc` global allocator on Windows to eliminate `HeapAlloc` lock contention across audio, video, JSON, and UI threads; scaled Tokio worker threads (`2..=4`) and capped `max_blocking_threads(24)`; suppressed hidden-to-tray background `request_repaint_after` wakes.
 - **UI hot-loop & memory optimizations (Patch 0132):** Added `thread_local!` caches for `design::palette`, 0-arg Fluent i18n lookups, and hour-bucketed `UtcOffset`; cached compact clock column width and gated `time_width` layout on `server_tag.is_some()`; eliminated per-frame `Vec`/`InterfaceNode` clones in `show_frame` and `extension_bridge`; removed `icons.rs`'s permanent 1.7 MB `ColorImage` `OnceLock`; replaced `avatars.rs` `fits.clear()` cliff with oldest-pass eviction; cleared idle `slot.blurred` textures.
