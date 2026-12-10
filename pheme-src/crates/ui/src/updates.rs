@@ -788,6 +788,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.1.6",
+		"2026-12-09 · Patch 0120",
+		&[
+			"BetterDiscord / ClearVision CSS theme import fix (0120): fixed :is(.theme-dark, ...) selector classification, added ClearVision/BetterDiscord variable mappings with RGBA surface compositing, and automatically fetches @import CSS sheets and --background-image wallpapers on import.",
+		],
+	),
+	(
 		"1.1.5",
 		"2026-12-09 · Patch 0119",
 		&[

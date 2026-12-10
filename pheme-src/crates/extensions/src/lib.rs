@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod runtime;
 pub use runtime::invoke;
-mod css_theme;
+pub mod css_theme;
 mod rich_presence;
 pub use rich_presence::*;
 mod discovery;

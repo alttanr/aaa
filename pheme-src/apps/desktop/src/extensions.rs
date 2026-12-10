@@ -1116,9 +1116,31 @@ fn enable(
 	if !digest(&bytes).eq_ignore_ascii_case(&sha256) {
 		return Err("Extension package checksum changed; inspect the release again".into());
 	}
-	let package = extensions::parse_package(&bytes).map_err(|e| e.to_string())?;
+	let mut package = if path_is_css_or_non_json(&bytes) {
+		let mut extra_css = Vec::new();
+		for url in extensions::css_theme::extract_import_urls(&bytes) {
+			if let Ok(css_bytes) = download(&url, 512 * 1024, gate, Duration::from_secs(10)) {
+				extra_css.push(css_bytes);
+			}
+		}
+		extensions::css_theme::parse_css_package_with_extras(&bytes, &extra_css)
+			.map_err(|e| e.to_string())?
+	} else {
+		extensions::parse_package(&bytes).map_err(|e| e.to_string())?
+	};
 	if package.manifest != manifest {
 		return Err("Package does not match the reviewed manifest".into());
+	}
+	if package.manifest.kind == ExtensionKind::Theme
+		&& package.background_image.is_empty()
+		&& let Some(bg_url) = extensions::css_theme::extract_background_image_url(&bytes)
+		&& let Ok(img_bytes) = download(
+			&bg_url,
+			extensions::MAX_BACKGROUND_BYTES,
+			gate,
+			Duration::from_secs(15),
+		) {
+		package.background_image = img_bytes;
 	}
 	if reviewed {
 		let path = manifest_scope(root, &package.manifest, account)?
@@ -1140,6 +1162,10 @@ fn enable(
 		download_bytes: bytes.len() as u64,
 	};
 	install_stored(root, stored, account, gate)
+}
+
+fn path_is_css_or_non_json(bytes: &[u8]) -> bool {
+	!bytes.trim_ascii_start().starts_with(b"{")
 }
 
 fn encode_theme(package: &Package) -> Result<Vec<u8>, String> {
