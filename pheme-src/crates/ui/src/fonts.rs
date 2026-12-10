@@ -964,22 +964,12 @@ fn add_on_accent(definitions: &mut FontDefinitions, ramp: egui::epaint::FontColo
 }
 
 /// The twin of the face installed as `name`; `None` when no face has that name.
-/// Fallback faces (Noto CJK/Arabic/Math/Symbols and egui defaults) are referenced
-/// directly instead of duplicating their font data and glyph caches.
+/// Both share one copy of the font file.
 fn on_accent_face(
 	definitions: &mut FontDefinitions,
 	name: &str,
 	ramp: egui::epaint::FontColorTransferFunction,
 ) -> Option<String> {
-	if !definitions.font_data.contains_key(name) {
-		return None;
-	}
-	if name.starts_with("Noto")
-		|| name.starts_with("Serein CJK")
-		|| matches!(name, "Ubuntu-Light" | "Hack" | "emoji-icon-font")
-	{
-		return Some(name.to_owned());
-	}
 	let mut data = definitions.font_data.get(name)?.as_ref().clone();
 	data.tweak.color_transfer_function = Some(ramp);
 	let twin = format!("{name} (on accent)");

@@ -151,7 +151,7 @@ impl Page {
 			Self::Account => "my account profile logout",
 			Self::Profile => "profile edit display name about me bio pronouns color colour",
 			Self::General => {
-				"general windows macos linux login menu bar startup autostart automatically open minimized minimize close tray background title bar caption window buttons decorations borderless tiling graphics gpu adapter render discrete integrated hardware acceleration performance battery vrr variable refresh rate steady refresh rate g-sync gsync freesync adaptive sync flicker flickering steady frame rate fps vsync"
+				"general discord links protocol windows macos linux login menu bar startup autostart automatically open minimized minimize close tray background title bar caption window buttons decorations borderless tiling graphics gpu adapter render discrete integrated hardware acceleration performance battery vrr variable refresh rate steady refresh rate g-sync gsync freesync adaptive sync flicker flickering steady frame rate fps vsync"
 			}
 			Self::Network => {
 				"network bypass proxy socks socks5 socks5h http https authentication password goodbyedpi dpi sni fragmentation cloudflare warp doh dns environment system"
@@ -1088,7 +1088,21 @@ impl MessagingUi {
 	fn general_settings(&mut self, ui: &mut egui::Ui, _demo: bool, signed_out: bool) {
 		let language = self.language;
 		let title = language.text("general-startup");
-		design::group(ui, &title, |ui| self.startup_switches(ui));
+		design::group(ui, &title, |ui| {
+			self.startup_switches(ui);
+			if let Some(links) = &mut self.discord_links {
+				design::card_divider(ui);
+				design::switch(
+					ui,
+					"Open Discord links in Pheme",
+					Some("Links that start with discord:// open here instead of in the Discord app. Turn this off to give them back."),
+					links,
+				);
+				if !self.discord_links_status.is_empty() {
+					design::hint(ui, self.discord_links_status);
+				}
+			}
+		});
 		let title = language.text("general-window");
 		design::group(ui, &title, |ui| self.window_switches(ui));
 		let title = language.text("general-graphics");

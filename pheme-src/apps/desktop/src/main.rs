@@ -413,10 +413,13 @@ fn main() -> eframe::Result {
 	let mut instance = if demo {
 		platform::single_instance::Instance::default()
 	} else {
-		#[cfg(target_os = "windows")]
-		let _ = platform::url_protocol::register_discord_protocol();
+		platform::url_protocol::hand_off(std::env::args());
 		match platform::single_instance::claim() {
-			platform::single_instance::Launch::Primary(instance) => instance,
+			platform::single_instance::Launch::Primary(instance) => {
+				// This launch opens its own link; nothing is left for another to read.
+				let _ = platform::url_protocol::take_handed_off();
+				instance
+			}
 			platform::single_instance::Launch::Forwarded => return Ok(()),
 		}
 	};
@@ -1250,6 +1253,8 @@ struct Desktop {
 	/// Show requests from later launches and macOS Dock reopens.
 	instance: platform::single_instance::Instance,
 	pending_discord_link: Option<platform::url_protocol::DiscordLink>,
+	/// The saved `discord://` setting; the interface's copy differs once its switch is used.
+	discord_links: Option<bool>,
 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
 	#[cfg(feature = "demo")]
 	demo_typing: bool,
@@ -2219,6 +2224,8 @@ impl Desktop {
 			gpu_video::install(render_state);
 		}
 		let startup = startup::Startup::new(&cc.egui_ctx, &runtime, &mut messaging, demo);
+		messaging.discord_links = (!demo).then(platform::url_protocol::load).flatten();
+		let discord_links = messaging.discord_links;
 		// A G-SYNC display follows this window's uneven presents and can flicker (#889), so the
 		// interface offers the steady refresh rate once. An answered offer never loads the driver
 		// library again, and fixtures ask only with `--demo-gsync-prompt`.
@@ -2977,6 +2984,7 @@ impl Desktop {
 			pending_discord_link: std::env::args()
 				.skip(1)
 				.find_map(|arg| platform::url_protocol::parse_discord_url(&arg)),
+			discord_links,
 			hotkeys,
 			ptt_release: None,
 			ptt_chords: (true, Vec::new()),
@@ -6025,20 +6033,6 @@ impl Desktop {
 			{
 				connection.gateway_recovered();
 			}
-			if ready
-				&& let Some(link) = self.pending_discord_link.take()
-			{
-				match link {
-					platform::url_protocol::DiscordLink::Channel { channel, .. } => {
-						if let Some(cmd) = self.state.select(model::Id(channel)) {
-							self.command(cmd);
-						}
-					}
-					platform::url_protocol::DiscordLink::Invite(code) => {
-						self.messaging.open_rpc_invite(self.state.generation, code);
-					}
-				}
-			}
 			let confirmed_channel = confirmed_recovery_channel(&self.state, &event.event);
 			let deleted_shortcut = match &event.event {
 				Event::Unavailable(channel)
@@ -7057,6 +7051,39 @@ impl eframe::App for Desktop {
 		}
 		if self.instance.take_show_request() {
 			self.tray_window.show(ctx);
+			if let Some(link) = platform::url_protocol::take_handed_off() {
+				self.pending_discord_link = Some(link);
+			}
+		}
+		// A link opened before sign-in finishes waits for the channels to arrive.
+		if self.state.auth == AuthState::Authenticated
+			&& self.state.gateway_connected
+			&& let Some(link) = self.pending_discord_link.take()
+		{
+			match link {
+				platform::url_protocol::DiscordLink::Channel { channel, .. } => {
+					if let Some(command) = self.state.select(model::Id(channel)) {
+						self.command(command);
+					}
+				}
+				platform::url_protocol::DiscordLink::Invite(code) => {
+					self.messaging.open_rpc_invite(self.state.generation, code);
+				}
+			}
+		}
+		if let Some(enabled) = self.messaging.discord_links
+			&& self.discord_links != Some(enabled)
+		{
+			match platform::url_protocol::save(enabled) {
+				Ok(()) => {
+					self.discord_links = Some(enabled);
+					self.messaging.discord_links_status = "";
+				}
+				Err(error) => {
+					self.messaging.discord_links = self.discord_links;
+					self.messaging.discord_links_status = error;
+				}
+			}
 		}
 		#[cfg(target_os = "macos")]
 		self.app_menu(ctx);

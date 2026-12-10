@@ -170,13 +170,17 @@ fn speaking_color_path() -> Option<std::path::PathBuf> {
 	Some(base.join("pheme").join("speaking_color.hex"))
 }
 
+fn saved_speaking_color(text: &str) -> Option<[u8; 3]> {
+	let [_, r, g, b] = parse_hex_color(text)?.to_be_bytes();
+	Some([r, g, b])
+}
+
 pub fn speaking_color() -> Option<[u8; 3]> {
 	SPEAKING_COLOR_LOADED.get_or_init(|| {
 		if let Some(path) = speaking_color_path()
 			&& let Ok(text) = std::fs::read_to_string(path)
-			&& let Some(rgb) = parse_hex_color(text.trim())
+			&& let Some([r, g, b]) = saved_speaking_color(&text)
 		{
-			let [r, g, b, _] = u32::to_be_bytes(rgb);
 			SPEAKING_COLOR.store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
 		}
 	});
@@ -499,6 +503,8 @@ pub fn builtin_colors(dark: bool, variant: Variant) -> Palette {
 	};
 	customize(palette, primary_color())
 }
+/// Everything but the custom theme that a resolved palette depends on, and that palette.
+type ControlColors = ((bool, Variant, Option<[u8; 3]>), Palette);
 #[derive(Clone, Copy)]
 struct ExtensionPalette {
 	colors: [Option<Color32>; 18],
@@ -507,6 +513,8 @@ struct ExtensionPalette {
 }
 thread_local! {
 	static EXTENSION_THEME: std::cell::Cell<Option<[ExtensionPalette; 2]>> = const { std::cell::Cell::new(None) };
+	/// The last palette [`control_colors`] resolved; a theme change clears it.
+	static CONTROL_COLORS: std::cell::Cell<Option<ControlColors>> = const { std::cell::Cell::new(None) };
 	static EXTENSION_STYLE: std::cell::Cell<extensions::ThemeStyle> = std::cell::Cell::new(extensions::ThemeStyle::default());
 	static WINDOW_EFFECTS: std::cell::Cell<(bool, u8, u8)> = const { std::cell::Cell::new((false, 15, 50)) };
 	static BACKGROUND_IMAGE: std::cell::RefCell<Option<(std::sync::Arc<egui::ColorImage>, egui::TextureHandle)>> = const { std::cell::RefCell::new(None) };
@@ -590,6 +598,7 @@ pub fn set_extension_theme(theme: Option<&extensions::Theme>) {
 		])
 	});
 	EXTENSION_THEME.set(palettes);
+	CONTROL_COLORS.set(None);
 	EXTENSION_STYLE.set(theme.map_or_else(extensions::ThemeStyle::default, |theme| theme.style));
 	if theme.is_none() {
 		BACKGROUND_IMAGE.with(|image| *image.borrow_mut() = None);
@@ -1088,27 +1097,15 @@ pub fn palette_for(ctx: &egui::Context) -> Palette {
 /// Resolve them before desktop transparency: fully transparent premultiplied colors
 /// have already lost their RGB, so restoring their alpha would create black controls.
 pub(crate) fn control_colors(dark: bool, variant: Variant) -> Palette {
-	let primary = primary_color();
-	let effects = window_effects();
-	let has_ext = EXTENSION_THEME.get().is_some();
-	thread_local! {
-		static CACHE: std::cell::RefCell<Option<(bool, Variant, Option<[u8; 3]>, (bool, u8, u8), bool, Palette)>> =
-			const { std::cell::RefCell::new(None) };
+	let key = (dark, variant, primary_color());
+	if let Some((cached, palette)) = CONTROL_COLORS.get()
+		&& cached == key
+	{
+		return palette;
 	}
-	CACHE.with(|cell| {
-		if let Some((c_dark, c_variant, c_primary, c_effects, c_ext, c_palette)) = *cell.borrow()
-			&& c_dark == dark
-			&& c_variant == variant
-			&& c_primary == primary
-			&& c_effects == effects
-			&& c_ext == has_ext
-		{
-			return c_palette;
-		}
-		let palette = opaque_surfaces(resolved_colors(dark, variant));
-		*cell.borrow_mut() = Some((dark, variant, primary, effects, has_ext, palette));
-		palette
-	})
+	let palette = opaque_surfaces(resolved_colors(dark, variant));
+	CONTROL_COLORS.set(Some((key, palette)));
+	palette
 }
 /// Main surfaces preserve gradient presets; widgets and popouts use opaque surfaces.
 pub fn window_palette(ui: &egui::Ui) -> Palette {
@@ -3876,6 +3873,11 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 mod sign_in_widget_tests {
 	use super::*;
 	#[test]
+	fn the_saved_speaking_color_loads_unchanged() {
+		assert_eq!(saved_speaking_color("3e87a3\n"), Some([0x3e, 0x87, 0xa3]));
+		assert_eq!(saved_speaking_color("blue"), None);
+	}
+	#[test]
 	fn custom_themes_follow_the_resolved_system_appearance() {
 		let mut theme = extensions::Theme::default();
 		theme.light.colors.insert("chat".into(), "#fafaf0".into());
@@ -3896,6 +3898,11 @@ mod sign_in_widget_tests {
 			})
 			.drop_without_applying_deltas();
 		}
+		// Going straight from one custom theme to another must not keep the first one's colors.
+		theme.dark.colors.insert("chat".into(), "#201018".into());
+		assert_eq!(control_colors(true, variant()).chat, rgb(0x101820));
+		set_extension_theme(Some(&theme));
+		assert_eq!(control_colors(true, variant()).chat, rgb(0x201018));
 		set_extension_theme(None);
 	}
 }

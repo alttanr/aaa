@@ -329,28 +329,12 @@ impl Avatars {
 			.map(|(_, texture)| texture.id())
 			.or_else(|| self.media.texture_id(&media::Rendition::parse(key)?))
 	}
+	/// A hidden window plays nothing, so its animation frames go at once. Pictures keep their
+	/// usual idle time: dropping their pixels alone would leave small avatars jagged on return.
 	pub fn release_hidden(&mut self) {
-		if self.sources.is_empty()
-			&& self.fits.is_empty()
-			&& self.animations.is_empty()
-			&& self.active_animations.is_empty()
-		{
-			return;
-		}
-		let mut freed = self.source_bytes + self.fit_bytes;
-		self.sources.clear();
-		self.source_bytes = 0;
-		self.fits.clear();
-		self.fit_bytes = 0;
 		self.active_animations.clear();
 		self.next_paint_only = None;
-		// Marked released, like idle frames, so the artwork animates again once it is shown.
-		for (key, animation) in std::mem::take(&mut self.animations) {
-			freed = freed.saturating_add(animation.bytes);
-			self.release(key);
-		}
-		freed = freed.saturating_add(self.media.release_idle(Instant::now() + IDLE_TEXTURES));
-		self.freed_bytes = self.freed_bytes.saturating_add(freed);
+		self.release_idle(Instant::now() + IDLE_FRAMES);
 	}
 	pub fn set_animation(&mut self, enabled: bool) {
 		if self.animate_gifs == enabled {
@@ -3525,6 +3509,28 @@ mod tests {
 		images.release_idle(Instant::now() + IDLE_FRAMES);
 		assert!(images.media.animation(&moving_rendition).is_none());
 		assert!(images.texture_id(&still).is_some());
+	}
+
+	#[test]
+	fn hiding_the_window_keeps_avatars_smooth() {
+		let ctx = egui::Context::default();
+		let mut images = Avatars::default();
+		let key = "123-0123456789abcdef0123456789abcdef".to_owned();
+		images.request(key.clone());
+		images.accept(
+			&ctx,
+			key.clone(),
+			Some(ColorImage::filled([128, 128], egui::Color32::RED)),
+		);
+		images.release_hidden();
+		assert!(images.texture_id(&key).is_some());
+		assert!(
+			images.raster_pixels(&key, false).is_some(),
+			"A kept avatar can still be fitted to its size"
+		);
+		images.release_idle(Instant::now() + IDLE_TEXTURES);
+		assert!(images.texture_id(&key).is_none());
+		assert_eq!((images.source_bytes, images.sources.len()), (0, 0));
 	}
 
 	#[test]

@@ -810,6 +810,16 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.9",
+		"2026-12-10 · Patches 0138–0139",
+		&[
+			"Large GIFs play (0138): GIFs up to 64 MB now play, and large ones are sharper and smoother.",
+			"Discord links are a setting (0139): discord:// links open in Pheme only if you turn it on in Settings > General, and they work while Pheme is open.",
+			"Confirmations (0139): Pheme asks before deleting AutoMod rules or events, unbanning, using or removing boosts, and removing your banner.",
+			"Fixes (0139): the saved speaking colour, switching between custom themes, watching two streams side by side, updating from older versions, avatars after minimizing, sticker search and # suggestions.",
+		],
+	),
+	(
 		"1.2.8",
 		"2026-12-10 · Patches 0136–0137",
 		&[

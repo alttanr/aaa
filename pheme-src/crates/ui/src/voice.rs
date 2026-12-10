@@ -3446,12 +3446,13 @@ impl MessagingUi {
 	}
 
 	fn focus_watched_stream(&mut self, state: &State, user: Id) {
-		let has_room = state
+		// One stream fills the stage; with more, the grid shows them all.
+		let alone = state
 			.voice
 			.active
 			.as_ref()
-			.is_some_and(|call| call.has_watch_slot());
-		self.voice_focus = has_room.then_some(StageFocus::Stream(user));
+			.is_some_and(|call| call.watching.iter().flatten().count() <= 1);
+		self.voice_focus = alone.then_some(StageFocus::Stream(user));
 	}
 	pub(super) fn apply_ring_request(&mut self, state: &mut State, commands: &mut Vec<Command>) {
 		if let Some((channel, request, recipient, stop)) = self.ring_request.take()

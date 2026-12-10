@@ -3546,6 +3546,8 @@ mod tests {
 		assert_eq!(state.watch_stream(Id(3)), Some(()));
 		assert_eq!(state.watch_stream(Id(3)), None);
 		assert_eq!(state.watch_stream(Id(4)), Some(()));
+		// Every other slot is taken, so a further stream waits for one to end.
+		state.voice.active.as_mut().unwrap().watching[2..].fill(Some(Id(99)));
 		assert_eq!(state.watch_stream(Id(5)), None);
 		state.apply_voice(Event::ParticipantStream {
 			channel: Id(2),
@@ -3554,12 +3556,12 @@ mod tests {
 		});
 		assert_eq!(state.watch_stream(Id(5)), Some(()));
 		assert_eq!(
-			state.voice.active.as_ref().unwrap().watching,
+			state.voice.active.as_ref().unwrap().watching[..2],
 			[Some(Id(5)), Some(Id(4))]
 		);
 		state.stop_watching(Id(5));
 		assert_eq!(
-			state.voice.active.as_ref().unwrap().watching,
+			state.voice.active.as_ref().unwrap().watching[..2],
 			[None, Some(Id(4))]
 		);
 	}

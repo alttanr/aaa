@@ -691,11 +691,18 @@ mod tests {
 			);
 			assert!(plaintext_login::keyring_stale(&directory, ACCOUNT).unwrap());
 		}
-		assert_eq!(save(Err(CredentialError::NoStore)), Ok(Saved::Plaintext));
-		assert!(
+		// Windows always has a credential store, so it never writes the login to a plain file.
+		let fallback = if cfg!(windows) {
+			Err(CredentialError::Unavailable)
+		} else {
+			Ok(Saved::Plaintext)
+		};
+		assert_eq!(save(Err(CredentialError::NoStore)), fallback);
+		assert_eq!(
 			plaintext_login::load(&directory, ACCOUNT)
 				.unwrap()
-				.is_some()
+				.is_some(),
+			!cfg!(windows)
 		);
 		// A keyring installed later but locked must not take the next token in a plain file,
 		// nor let the older fallback or keyring entry restore on launch.
@@ -708,7 +715,7 @@ mod tests {
 			);
 			assert!(plaintext_login::keyring_stale(&directory, ACCOUNT).unwrap());
 		}
-		assert_eq!(save(Err(CredentialError::NoStore)), Ok(Saved::Plaintext));
+		assert_eq!(save(Err(CredentialError::NoStore)), fallback);
 		// A keyring that appears later takes the login over and removes the plain copy.
 		assert_eq!(save(Ok(())), Ok(Saved::CredentialStore));
 		assert!(

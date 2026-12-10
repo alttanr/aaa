@@ -1192,12 +1192,15 @@ fn form(
 		ui.add_space(4.0);
 		design::row(ui, "Profile banner", None, |ui| {
 			if ui.button("Remove Banner").clicked() {
-				client_core::mods_bridge::request(
-					client_core::mods_bridge::Request::SetProfileExtras {
+				crate::mods::ask(crate::mods::Confirm {
+					title: "Remove your banner?",
+					message: "Your profile banner is removed right away. To get it back you'd have to upload it again.".into(),
+					action: "Remove Banner",
+					request: client_core::mods_bridge::Request::SetProfileExtras {
 						banner: Some(None),
 						theme_colors: None,
 					},
-				);
+				});
 			}
 		});
 	}

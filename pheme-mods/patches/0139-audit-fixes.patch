@@ -1,0 +1,1250 @@
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 1164828..2497632 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -413,10 +413,13 @@ fn main() -> eframe::Result {
+ 	let mut instance = if demo {
+ 		platform::single_instance::Instance::default()
+ 	} else {
+-		#[cfg(target_os = "windows")]
+-		let _ = platform::url_protocol::register_discord_protocol();
++		platform::url_protocol::hand_off(std::env::args());
+ 		match platform::single_instance::claim() {
+-			platform::single_instance::Launch::Primary(instance) => instance,
++			platform::single_instance::Launch::Primary(instance) => {
++				// This launch opens its own link; nothing is left for another to read.
++				let _ = platform::url_protocol::take_handed_off();
++				instance
++			}
+ 			platform::single_instance::Launch::Forwarded => return Ok(()),
+ 		}
+ 	};
+@@ -1250,6 +1253,8 @@ struct Desktop {
+ 	/// Show requests from later launches and macOS Dock reopens.
+ 	instance: platform::single_instance::Instance,
+ 	pending_discord_link: Option<platform::url_protocol::DiscordLink>,
++	/// The saved `discord://` setting; the interface's copy differs once its switch is used.
++	discord_links: Option<bool>,
+ 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
+ 	#[cfg(feature = "demo")]
+ 	demo_typing: bool,
+@@ -2219,6 +2224,8 @@ impl Desktop {
+ 			gpu_video::install(render_state);
+ 		}
+ 		let startup = startup::Startup::new(&cc.egui_ctx, &runtime, &mut messaging, demo);
++		messaging.discord_links = (!demo).then(platform::url_protocol::load).flatten();
++		let discord_links = messaging.discord_links;
+ 		// A G-SYNC display follows this window's uneven presents and can flicker (#889), so the
+ 		// interface offers the steady refresh rate once. An answered offer never loads the driver
+ 		// library again, and fixtures ask only with `--demo-gsync-prompt`.
+@@ -2977,6 +2984,7 @@ impl Desktop {
+ 			pending_discord_link: std::env::args()
+ 				.skip(1)
+ 				.find_map(|arg| platform::url_protocol::parse_discord_url(&arg)),
++			discord_links,
+ 			hotkeys,
+ 			ptt_release: None,
+ 			ptt_chords: (true, Vec::new()),
+@@ -6025,20 +6033,6 @@ impl Desktop {
+ 			{
+ 				connection.gateway_recovered();
+ 			}
+-			if ready
+-				&& let Some(link) = self.pending_discord_link.take()
+-			{
+-				match link {
+-					platform::url_protocol::DiscordLink::Channel { channel, .. } => {
+-						if let Some(cmd) = self.state.select(model::Id(channel)) {
+-							self.command(cmd);
+-						}
+-					}
+-					platform::url_protocol::DiscordLink::Invite(code) => {
+-						self.messaging.open_rpc_invite(self.state.generation, code);
+-					}
+-				}
+-			}
+ 			let confirmed_channel = confirmed_recovery_channel(&self.state, &event.event);
+ 			let deleted_shortcut = match &event.event {
+ 				Event::Unavailable(channel)
+@@ -7057,6 +7051,39 @@ impl eframe::App for Desktop {
+ 		}
+ 		if self.instance.take_show_request() {
+ 			self.tray_window.show(ctx);
++			if let Some(link) = platform::url_protocol::take_handed_off() {
++				self.pending_discord_link = Some(link);
++			}
++		}
++		// A link opened before sign-in finishes waits for the channels to arrive.
++		if self.state.auth == AuthState::Authenticated
++			&& self.state.gateway_connected
++			&& let Some(link) = self.pending_discord_link.take()
++		{
++			match link {
++				platform::url_protocol::DiscordLink::Channel { channel, .. } => {
++					if let Some(command) = self.state.select(model::Id(channel)) {
++						self.command(command);
++					}
++				}
++				platform::url_protocol::DiscordLink::Invite(code) => {
++					self.messaging.open_rpc_invite(self.state.generation, code);
++				}
++			}
++		}
++		if let Some(enabled) = self.messaging.discord_links
++			&& self.discord_links != Some(enabled)
++		{
++			match platform::url_protocol::save(enabled) {
++				Ok(()) => {
++					self.discord_links = Some(enabled);
++					self.messaging.discord_links_status = "";
++				}
++				Err(error) => {
++					self.messaging.discord_links = self.discord_links;
++					self.messaging.discord_links_status = error;
++				}
++			}
+ 		}
+ 		#[cfg(target_os = "macos")]
+ 		self.app_menu(ctx);
+diff --git a/crates/client-core/src/voice.rs b/crates/client-core/src/voice.rs
+index 8ae1458..3e419aa 100644
+--- a/crates/client-core/src/voice.rs
++++ b/crates/client-core/src/voice.rs
+@@ -3546,6 +3546,8 @@ mod tests {
+ 		assert_eq!(state.watch_stream(Id(3)), Some(()));
+ 		assert_eq!(state.watch_stream(Id(3)), None);
+ 		assert_eq!(state.watch_stream(Id(4)), Some(()));
++		// Every other slot is taken, so a further stream waits for one to end.
++		state.voice.active.as_mut().unwrap().watching[2..].fill(Some(Id(99)));
+ 		assert_eq!(state.watch_stream(Id(5)), None);
+ 		state.apply_voice(Event::ParticipantStream {
+ 			channel: Id(2),
+@@ -3554,12 +3556,12 @@ mod tests {
+ 		});
+ 		assert_eq!(state.watch_stream(Id(5)), Some(()));
+ 		assert_eq!(
+-			state.voice.active.as_ref().unwrap().watching,
++			state.voice.active.as_ref().unwrap().watching[..2],
+ 			[Some(Id(5)), Some(Id(4))]
+ 		);
+ 		state.stop_watching(Id(5));
+ 		assert_eq!(
+-			state.voice.active.as_ref().unwrap().watching,
++			state.voice.active.as_ref().unwrap().watching[..2],
+ 			[None, Some(Id(4))]
+ 		);
+ 	}
+diff --git a/crates/discord-gateway/src/voice.rs b/crates/discord-gateway/src/voice.rs
+index 03ebed1..18b55d5 100644
+--- a/crates/discord-gateway/src/voice.rs
++++ b/crates/discord-gateway/src/voice.rs
+@@ -3020,6 +3020,14 @@ mod tests {
+ 					.is_some()
+ 			);
+ 		}
++		for extra in 2..voice::MAX_WATCHED_STREAMS as u64 {
++			assert!(
++				calls
++					.stream_packet(watch(100 + extra, 100 + extra), owner)
++					.unwrap()
++					.is_some()
++			);
++		}
+ 		assert!(matches!(
+ 			calls.stream_packet(watch(4, 10), owner),
+ 			Err(Failure::Forbidden)
+@@ -3101,8 +3109,14 @@ mod tests {
+ 		assert!(packet["d"]["preferred_region"].is_null());
+ 
+ 		let events = Mutex::new(Vec::new());
++		let viewers = Mutex::new(Vec::new());
+ 		let emit = |event| {
+-			events.lock().unwrap().push(event);
++			// Viewer lists are for the bubbles beside every stream in the call.
++			if let Event::Voice(voice::Event::StreamViewers { streamer, viewers: ids }) = event {
++				viewers.lock().unwrap().push((streamer, ids));
++			} else {
++				events.lock().unwrap().push(event);
++			}
+ 			Ok(())
+ 		};
+ 		calls
+@@ -3184,6 +3198,11 @@ mod tests {
+ 			3,
+ 			"other streams' viewers are ignored"
+ 		);
++		let seen = vec![Id(4), Id(5)];
++		assert_eq!(
++			*viewers.lock().unwrap(),
++			[(Id(2), seen.clone()), (Id(1), seen)]
++		);
+ 
+ 		let Frame::Text(delete) = calls
+ 			.stream_packet(
+@@ -3253,8 +3272,14 @@ mod tests {
+ 			})
+ 			.unwrap();
+ 		let events = Mutex::new(Vec::new());
++		let viewers = Mutex::new(Vec::new());
+ 		let emit = |event| {
+-			events.lock().unwrap().push(event);
++			// Viewer lists are for the bubbles beside every stream in the call.
++			if let Event::Voice(voice::Event::StreamViewers { streamer, viewers: ids }) = event {
++				viewers.lock().unwrap().push((streamer, ids));
++			} else {
++				events.lock().unwrap().push(event);
++			}
+ 			Ok(())
+ 		};
+ 		// Another participant's stream is announced by its key: private calls do not set
+diff --git a/crates/discord-voice/src/audio.rs b/crates/discord-voice/src/audio.rs
+index 4959712..0c373e4 100644
+--- a/crates/discord-voice/src/audio.rs
++++ b/crates/discord-voice/src/audio.rs
+@@ -2118,7 +2118,7 @@ mod tests {
+ 		send.push(frame).unwrap();
+ 		let mut playback = Playback::new(48_000, receive, rtrb::RingBuffer::new(8).0);
+ 		let played_at = now + Duration::from_millis(70);
+-		assert_eq!(playback.pull(Some(played_at)), 0.875);
++		assert_eq!(playback.pull(Some((played_at, 0))), 0.875);
+ 		for clock in [first, second] {
+ 			assert_eq!(clock.stamp(now).deadline(played_at), played_at);
+ 		}
+@@ -2148,10 +2148,10 @@ mod tests {
+ 		send.push(call).unwrap();
+ 		let mut playback = Playback::new(48_000, receive, rtrb::RingBuffer::new(8).0);
+ 		for _ in 0..960 {
+-			assert_eq!(playback.pull(Some(now)), 0.5);
++			assert_eq!(playback.pull(Some((now, 0))), 0.5);
+ 		}
+ 		for _ in 0..960 {
+-			assert_eq!(playback.pull(Some(now)), 0.2);
++			assert_eq!(playback.pull(Some((now, 0))), 0.2);
+ 		}
+ 		assert_eq!(playback.gaps, [0, 1]);
+ 		// The limiter's delayed millisecond keeps its own owner: a stale stream frame still
+@@ -2175,7 +2175,7 @@ mod tests {
+ 			None,
+ 		))
+ 		.unwrap();
+-		let played: Vec<_> = (0..1920).map(|_| playback.pull(Some(now))).collect();
++		let played: Vec<_> = (0..1920).map(|_| playback.pull(Some((now, 0)))).collect();
+ 		let block = crate::limiter::BLOCK;
+ 		assert!(played[..block].iter().all(|sample| *sample == 0.4));
+ 		assert!(
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index 6c30008..e0a1a4b 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -3267,7 +3267,7 @@ mod tests {
+ 		// No tick is required between invalidation and the next secure epoch.
+ 		shared
+ 			.pending
+-			.extend_from_slice(&[0.75; STREAM_AUDIO_FRAME]);
++			.extend([0.75; STREAM_AUDIO_FRAME]);
+ 		shared.speaking = true;
+ 		enqueue(vec![0.75; STREAM_AUDIO_FRAME]);
+ 		let (_, frames) = tokio::sync::mpsc::channel(3);
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index dcd2882..5038a1e 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -442,7 +442,7 @@ impl LocalStore {
+             CREATE TABLE IF NOT EXISTS theme_variant(singleton INTEGER PRIMARY KEY CHECK(singleton=1),variant TEXT NOT NULL CHECK(length(variant) BETWEEN 1 AND 32));
+             CREATE TABLE IF NOT EXISTS gif_favorites(account TEXT NOT NULL,position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position BETWEEN 0 AND 2047),id TEXT NOT NULL CHECK(length(id) BETWEEN 1 AND 64),title TEXT NOT NULL CHECK(length(title) <= 256),url TEXT NOT NULL CHECK(length(url) BETWEEN 1 AND 512),preview TEXT NOT NULL CHECK(length(preview) BETWEEN 1 AND 512),width INTEGER NOT NULL CHECK(typeof(width)='integer' AND width BETWEEN 1 AND 4096),height INTEGER NOT NULL CHECK(typeof(height)='integer' AND height BETWEEN 1 AND 4096),PRIMARY KEY(account,position));
+             ")?;
+-		if version < NATIVE_SCHEMA {
++		// Every open checks these: tables and columns are also added without a version change.
+ 		let has_avatar: bool = connection.query_row(
+ 			"SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='avatar')",
+ 			[],
+@@ -787,7 +787,6 @@ impl LocalStore {
+ 			transaction.execute_batch("ALTER TABLE messages ADD COLUMN author_nick TEXT;")?;
+ 		}
+ 		transaction.commit()?;
+-		}
+ 		Ok(Self(connection))
+ 	}
+ 	pub fn app_preferences(&self) -> Result<AppPreferences> {
+diff --git a/crates/model/src/permissions.rs b/crates/model/src/permissions.rs
+index 7546fdb..4446dd0 100644
+--- a/crates/model/src/permissions.rs
++++ b/crates/model/src/permissions.rs
+@@ -36,6 +36,7 @@ pub const USE_VAD: u128 = 1 << 25;
+ pub const MANAGE_WEBHOOKS: u128 = 1 << 29;
+ pub const MANAGE_ROLES: u128 = 1 << 28;
+ pub const REQUEST_TO_SPEAK: u128 = 1 << 32;
++pub const MANAGE_EVENTS: u128 = 1 << 33;
+ pub const MANAGE_THREADS: u128 = 1 << 34;
+ pub const CREATE_PUBLIC_THREADS: u128 = 1 << 35;
+ pub const CREATE_PRIVATE_THREADS: u128 = 1 << 36;
+diff --git a/crates/platform/src/lib.rs b/crates/platform/src/lib.rs
+index ace5db7..191de04 100644
+--- a/crates/platform/src/lib.rs
++++ b/crates/platform/src/lib.rs
+@@ -691,11 +691,18 @@ mod tests {
+ 			);
+ 			assert!(plaintext_login::keyring_stale(&directory, ACCOUNT).unwrap());
+ 		}
+-		assert_eq!(save(Err(CredentialError::NoStore)), Ok(Saved::Plaintext));
+-		assert!(
++		// Windows always has a credential store, so it never writes the login to a plain file.
++		let fallback = if cfg!(windows) {
++			Err(CredentialError::Unavailable)
++		} else {
++			Ok(Saved::Plaintext)
++		};
++		assert_eq!(save(Err(CredentialError::NoStore)), fallback);
++		assert_eq!(
+ 			plaintext_login::load(&directory, ACCOUNT)
+ 				.unwrap()
+-				.is_some()
++				.is_some(),
++			!cfg!(windows)
+ 		);
+ 		// A keyring installed later but locked must not take the next token in a plain file,
+ 		// nor let the older fallback or keyring entry restore on launch.
+@@ -708,7 +715,7 @@ mod tests {
+ 			);
+ 			assert!(plaintext_login::keyring_stale(&directory, ACCOUNT).unwrap());
+ 		}
+-		assert_eq!(save(Err(CredentialError::NoStore)), Ok(Saved::Plaintext));
++		assert_eq!(save(Err(CredentialError::NoStore)), fallback);
+ 		// A keyring that appears later takes the login over and removes the plain copy.
+ 		assert_eq!(save(Ok(())), Ok(Saved::CredentialStore));
+ 		assert!(
+diff --git a/crates/platform/src/notifications.rs b/crates/platform/src/notifications.rs
+index 41c38ed..518bf9d 100644
+--- a/crates/platform/src/notifications.rs
++++ b/crates/platform/src/notifications.rs
+@@ -672,7 +672,7 @@ mod tests {
+ 			body: GENERIC_BODY.into(),
+ 			image_path: None,
+ 		});
+-		assert_eq!(alert.summary, "Serein");
++		assert_eq!(alert.summary, "Pheme");
+ 		assert_eq!(alert.body, "You have a new message.");
+ 		let mut notifications = Notifications::new(|| {}, || {});
+ 		assert_eq!(notifications.status(), Status::Disabled);
+diff --git a/crates/platform/src/url_protocol.rs b/crates/platform/src/url_protocol.rs
+index 4b74539..823f4f5 100644
+--- a/crates/platform/src/url_protocol.rs
++++ b/crates/platform/src/url_protocol.rs
+@@ -1,4 +1,5 @@
+-//! `discord://` deep-link URL parsing and Windows protocol handler registration.
++//! `discord://` links: parsing, the opt-in Windows handler, and handing a link to the running app.
++use std::path::PathBuf;
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub enum DiscordLink {
+@@ -47,102 +48,220 @@ pub fn parse_discord_url(raw: &str) -> Option<DiscordLink> {
+ 	}
+ }
+ 
++/// Where a second launch leaves its link for the running app, which removes it when reading.
++fn handoff_file() -> Option<PathBuf> {
++	let folder = if option_env!("SEREIN_MODS_AAA").is_some() {
++		"aaa"
++	} else {
++		"Serein"
++	};
++	Some(
++		PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
++			.join(folder)
++			.join("serein-mods")
++			.join("open-link.txt"),
++	)
++}
++
++/// Leaves this launch's link, if it has one. Call before claiming the instance, which wakes the
++/// running app to read it.
++pub fn hand_off(args: impl Iterator<Item = String>) {
++	let Some(link) = args
++		.skip(1)
++		.find(|arg| arg.len() <= 512 && parse_discord_url(arg).is_some())
++	else {
++		return;
++	};
++	if let Some(path) = handoff_file() {
++		if let Some(parent) = path.parent() {
++			let _ = std::fs::create_dir_all(parent);
++		}
++		let _ = std::fs::write(path, link);
++	}
++}
++
++/// Takes the link a later launch left, removing its file.
++pub fn take_handed_off() -> Option<DiscordLink> {
++	let path = handoff_file()?;
++	let text = std::fs::read_to_string(&path).ok();
++	let _ = std::fs::remove_file(path);
++	parse_discord_url(&text?)
++}
++
++#[cfg(target_os = "windows")]
++pub use native::{load, save};
++
++#[cfg(not(target_os = "windows"))]
++pub fn load() -> Option<bool> {
++	None
++}
++#[cfg(not(target_os = "windows"))]
++pub fn save(_enabled: bool) -> Result<(), &'static str> {
++	Err("Opening discord:// links is only available on Windows.")
++}
++
+ #[cfg(target_os = "windows")]
+ #[allow(unsafe_code)]
+-pub fn register_discord_protocol() -> Result<(), &'static str> {
+-	use std::os::windows::ffi::OsStrExt;
+-	use windows::Win32::System::Registry::{
+-		HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+-		RegCreateKeyExW, RegSetValueExW,
++mod native {
++	use windows::{
++		Win32::{
++			Foundation::ERROR_SUCCESS,
++			System::Registry::{
++				HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW,
++				RegGetValueW, RegSetKeyValueW,
++			},
++		},
++		core::{HSTRING, PCWSTR},
+ 	};
+-	use windows::core::PCWSTR;
+ 
+-	let exe = std::env::current_exe().map_err(|_| "Could not locate current executable")?;
+-	let command = format!("\"{}\" \"%1\"", exe.display());
++	const BASE: &str = r"Software\Classes\discord";
++	/// Present only while the owner has this setting on; holds the command it replaced, if any.
++	const PREVIOUS: &str = "PhemePrevious";
++	const WRITE_ERROR: &str = "Could not change which app opens discord:// links.";
+ 
+-	fn wide(s: &str) -> Vec<u16> {
+-		std::ffi::OsStr::new(s)
+-			.encode_wide()
+-			.chain(std::iter::once(0))
+-			.collect()
++	fn own_command() -> Option<String> {
++		let exe = std::env::current_exe().ok()?;
++		Some(format!("\"{}\" \"%1\"", exe.to_str()?))
+ 	}
+ 
+-	fn set_str(key: HKEY, name: Option<&str>, value: &str) -> Result<(), &'static str> {
+-		let name_w = name.map(wide);
+-		let val_w = wide(value);
+-		let bytes = unsafe {
+-			std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2)
+-		};
+-		let err = unsafe {
+-			RegSetValueExW(
+-				key,
+-				name_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+-				Some(0),
+-				REG_SZ,
+-				Some(bytes),
+-			)
+-		};
+-		if err.0 == 0 {
+-			Ok(())
++	/// Whether `discord://` links open here; `None` when this program cannot be registered.
++	/// Versions before 1.2.9 registered themselves without asking, which this undoes.
++	pub fn load() -> Option<bool> {
++		let own = own_command()?;
++		if command(BASE).as_deref() != Some(own.as_str()) {
++			return Some(false);
++		}
++		if read(BASE, PREVIOUS).is_none() {
++			let _ = disable(BASE, &own);
++			return Some(false);
++		}
++		Some(true)
++	}
++
++	pub fn save(enabled: bool) -> Result<(), &'static str> {
++		let own = own_command().ok_or(WRITE_ERROR)?;
++		if enabled {
++			enable(BASE, &own)
+ 		} else {
+-			Err("Could not write Windows registry key")
++			disable(BASE, &own)
+ 		}
+ 	}
+ 
+-	let base_w = wide(r"Software\Classes\discord");
+-	let mut base_key = HKEY::default();
+-	let err = unsafe {
+-		RegCreateKeyExW(
+-			HKEY_CURRENT_USER,
+-			PCWSTR(base_w.as_ptr()),
+-			Some(0),
+-			PCWSTR::null(),
+-			REG_OPTION_NON_VOLATILE,
+-			KEY_WRITE,
+-			None,
+-			&mut base_key,
+-			None,
+-		)
+-	};
+-	if err.0 != 0 {
+-		return Err("Could not open HKCU\\Software\\Classes\\discord");
++	fn command_key(base: &str) -> String {
++		format!(r"{base}\shell\open\command")
+ 	}
+-	let res = (|| {
+-		set_str(base_key, None, "URL:Discord Protocol")?;
+-		set_str(base_key, Some("URL Protocol"), "")?;
+-		let cmd_w = wide(r"shell\open\command");
+-		let mut cmd_key = HKEY::default();
+-		let err = unsafe {
+-			RegCreateKeyExW(
+-				base_key,
+-				PCWSTR(cmd_w.as_ptr()),
+-				Some(0),
+-				PCWSTR::null(),
+-				REG_OPTION_NON_VOLATILE,
+-				KEY_WRITE,
+-				None,
+-				&mut cmd_key,
++	fn command(base: &str) -> Option<String> {
++		read(&command_key(base), "")
++	}
++
++	fn enable(base: &str, own: &str) -> Result<(), &'static str> {
++		let previous = command(base).filter(|command| command != own);
++		if previous.is_some() || read(base, PREVIOUS).is_none() {
++			write(base, PREVIOUS, previous.as_deref().unwrap_or_default())?;
++		}
++		write(base, "", "URL:Discord Protocol")?;
++		write(base, "URL Protocol", "")?;
++		write(&command_key(base), "", own)
++	}
++
++	/// Gives links back to the app that had them. Another app's newer registration is left alone.
++	fn disable(base: &str, own: &str) -> Result<(), &'static str> {
++		let previous = read(base, PREVIOUS);
++		if command(base).as_deref() == Some(own) {
++			match previous.as_deref() {
++				Some(previous) if !previous.is_empty() => {
++					write(&command_key(base), "", previous)?;
++				}
++				_ => {
++					let key = HSTRING::from(base);
++					// SAFETY: the name is terminated and lives for the call.
++					let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) };
++					return (status == ERROR_SUCCESS).then_some(()).ok_or(WRITE_ERROR);
++				}
++			}
++		}
++		if previous.is_some() {
++			let (key, name) = (HSTRING::from(base), HSTRING::from(PREVIOUS));
++			// SAFETY: both names are terminated and live for the call.
++			let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name) };
++			if status != ERROR_SUCCESS {
++				return Err(WRITE_ERROR);
++			}
++		}
++		Ok(())
++	}
++
++	fn read(key: &str, name: &str) -> Option<String> {
++		let (key, name) = (HSTRING::from(key), HSTRING::from(name));
++		let mut data = [0_u16; 2048];
++		let mut bytes = std::mem::size_of_val(&data) as u32;
++		// SAFETY: names are terminated and live for the call; the buffer's byte size is exact,
++		// and RegGetValueW terminates the string or rejects an oversized one.
++		let status = unsafe {
++			RegGetValueW(
++				HKEY_CURRENT_USER,
++				&key,
++				&name,
++				RRF_RT_REG_SZ,
+ 				None,
++				Some(data.as_mut_ptr().cast()),
++				Some(&mut bytes),
+ 			)
+ 		};
+-		if err.0 != 0 {
+-			return Err("Could not create shell\\open\\command key");
+-		}
+-		let r = set_str(cmd_key, None, &command);
+-		unsafe {
+-			let _ = RegCloseKey(cmd_key);
++		if status != ERROR_SUCCESS {
++			return None;
+ 		}
+-		r
+-	})();
+-	unsafe {
+-		let _ = RegCloseKey(base_key);
++		let units = data.iter().position(|unit| *unit == 0)?;
++		String::from_utf16(&data[..units]).ok()
+ 	}
+-	res
+-}
+ 
+-#[cfg(not(target_os = "windows"))]
+-pub fn register_discord_protocol() -> Result<(), &'static str> {
+-	Err("Protocol registration is only implemented on Windows")
++	fn write(key: &str, name: &str, value: &str) -> Result<(), &'static str> {
++		let (key, name) = (HSTRING::from(key), HSTRING::from(name));
++		let data: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
++		// SAFETY: names and data are terminated and live for the call; the byte size is exact.
++		let status = unsafe {
++			RegSetKeyValueW(
++				HKEY_CURRENT_USER,
++				PCWSTR(key.as_ptr()),
++				PCWSTR(name.as_ptr()),
++				REG_SZ.0,
++				Some(data.as_ptr().cast()),
++				(data.len() * 2) as u32,
++			)
++		};
++		(status == ERROR_SUCCESS).then_some(()).ok_or(WRITE_ERROR)
++	}
++
++	#[cfg(test)]
++	#[test]
++	fn turning_links_off_gives_them_back() {
++		// A throwaway key: the real discord:// registration is never touched.
++		let base = format!(r"Software\Classes\pheme-test-{}", std::process::id());
++		let (own, other) = ("\"C:\\pheme.exe\" \"%1\"", "\"C:\\Discord.exe\" --url -- \"%1\"");
++		enable(&base, own).unwrap();
++		assert_eq!(command(&base).as_deref(), Some(own));
++		assert_eq!(read(&base, PREVIOUS).as_deref(), Some(""));
++		disable(&base, own).unwrap();
++		assert!(command(&base).is_none() && read(&base, "URL Protocol").is_none());
++
++		write(&command_key(&base), "", other).unwrap();
++		for _ in 0..2 {
++			enable(&base, own).unwrap();
++			assert_eq!(read(&base, PREVIOUS).as_deref(), Some(other));
++		}
++		disable(&base, own).unwrap();
++		assert_eq!(command(&base).as_deref(), Some(other));
++		assert!(read(&base, PREVIOUS).is_none());
++
++		// Another app took the links since: turning ours off leaves it in place.
++		enable(&base, own).unwrap();
++		write(&command_key(&base), "", other).unwrap();
++		disable(&base, own).unwrap();
++		assert_eq!(command(&base).as_deref(), Some(other));
++		let key = HSTRING::from(base.as_str());
++		// SAFETY: removes only this test's own key; the name lives for the call.
++		let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) };
++	}
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/ui/src/avatars.rs b/crates/ui/src/avatars.rs
+index f593eca..c2d128c 100644
+--- a/crates/ui/src/avatars.rs
++++ b/crates/ui/src/avatars.rs
+@@ -329,28 +329,12 @@ impl Avatars {
+ 			.map(|(_, texture)| texture.id())
+ 			.or_else(|| self.media.texture_id(&media::Rendition::parse(key)?))
+ 	}
++	/// A hidden window plays nothing, so its animation frames go at once. Pictures keep their
++	/// usual idle time: dropping their pixels alone would leave small avatars jagged on return.
+ 	pub fn release_hidden(&mut self) {
+-		if self.sources.is_empty()
+-			&& self.fits.is_empty()
+-			&& self.animations.is_empty()
+-			&& self.active_animations.is_empty()
+-		{
+-			return;
+-		}
+-		let mut freed = self.source_bytes + self.fit_bytes;
+-		self.sources.clear();
+-		self.source_bytes = 0;
+-		self.fits.clear();
+-		self.fit_bytes = 0;
+ 		self.active_animations.clear();
+ 		self.next_paint_only = None;
+-		// Marked released, like idle frames, so the artwork animates again once it is shown.
+-		for (key, animation) in std::mem::take(&mut self.animations) {
+-			freed = freed.saturating_add(animation.bytes);
+-			self.release(key);
+-		}
+-		freed = freed.saturating_add(self.media.release_idle(Instant::now() + IDLE_TEXTURES));
+-		self.freed_bytes = self.freed_bytes.saturating_add(freed);
++		self.release_idle(Instant::now() + IDLE_FRAMES);
+ 	}
+ 	pub fn set_animation(&mut self, enabled: bool) {
+ 		if self.animate_gifs == enabled {
+@@ -3527,6 +3511,28 @@ mod tests {
+ 		assert!(images.texture_id(&still).is_some());
+ 	}
+ 
++	#[test]
++	fn hiding_the_window_keeps_avatars_smooth() {
++		let ctx = egui::Context::default();
++		let mut images = Avatars::default();
++		let key = "123-0123456789abcdef0123456789abcdef".to_owned();
++		images.request(key.clone());
++		images.accept(
++			&ctx,
++			key.clone(),
++			Some(ColorImage::filled([128, 128], egui::Color32::RED)),
++		);
++		images.release_hidden();
++		assert!(images.texture_id(&key).is_some());
++		assert!(
++			images.raster_pixels(&key, false).is_some(),
++			"A kept avatar can still be fitted to its size"
++		);
++		images.release_idle(Instant::now() + IDLE_TEXTURES);
++		assert!(images.texture_id(&key).is_none());
++		assert_eq!((images.source_bytes, images.sources.len()), (0, 0));
++	}
++
+ 	#[test]
+ 	fn hover_only_avatar_frames_load_on_hover_and_release_when_idle() {
+ 		let ctx = egui::Context::default();
+diff --git a/crates/ui/src/design.rs b/crates/ui/src/design.rs
+index c1af37f..257e077 100644
+--- a/crates/ui/src/design.rs
++++ b/crates/ui/src/design.rs
+@@ -170,13 +170,17 @@ fn speaking_color_path() -> Option<std::path::PathBuf> {
+ 	Some(base.join("pheme").join("speaking_color.hex"))
+ }
+ 
++fn saved_speaking_color(text: &str) -> Option<[u8; 3]> {
++	let [_, r, g, b] = parse_hex_color(text)?.to_be_bytes();
++	Some([r, g, b])
++}
++
+ pub fn speaking_color() -> Option<[u8; 3]> {
+ 	SPEAKING_COLOR_LOADED.get_or_init(|| {
+ 		if let Some(path) = speaking_color_path()
+ 			&& let Ok(text) = std::fs::read_to_string(path)
+-			&& let Some(rgb) = parse_hex_color(text.trim())
++			&& let Some([r, g, b]) = saved_speaking_color(&text)
+ 		{
+-			let [r, g, b, _] = u32::to_be_bytes(rgb);
+ 			SPEAKING_COLOR.store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
+ 		}
+ 	});
+@@ -499,6 +503,8 @@ pub fn builtin_colors(dark: bool, variant: Variant) -> Palette {
+ 	};
+ 	customize(palette, primary_color())
+ }
++/// Everything but the custom theme that a resolved palette depends on, and that palette.
++type ControlColors = ((bool, Variant, Option<[u8; 3]>), Palette);
+ #[derive(Clone, Copy)]
+ struct ExtensionPalette {
+ 	colors: [Option<Color32>; 18],
+@@ -507,6 +513,8 @@ struct ExtensionPalette {
+ }
+ thread_local! {
+ 	static EXTENSION_THEME: std::cell::Cell<Option<[ExtensionPalette; 2]>> = const { std::cell::Cell::new(None) };
++	/// The last palette [`control_colors`] resolved; a theme change clears it.
++	static CONTROL_COLORS: std::cell::Cell<Option<ControlColors>> = const { std::cell::Cell::new(None) };
+ 	static EXTENSION_STYLE: std::cell::Cell<extensions::ThemeStyle> = std::cell::Cell::new(extensions::ThemeStyle::default());
+ 	static WINDOW_EFFECTS: std::cell::Cell<(bool, u8, u8)> = const { std::cell::Cell::new((false, 15, 50)) };
+ 	static BACKGROUND_IMAGE: std::cell::RefCell<Option<(std::sync::Arc<egui::ColorImage>, egui::TextureHandle)>> = const { std::cell::RefCell::new(None) };
+@@ -590,6 +598,7 @@ pub fn set_extension_theme(theme: Option<&extensions::Theme>) {
+ 		])
+ 	});
+ 	EXTENSION_THEME.set(palettes);
++	CONTROL_COLORS.set(None);
+ 	EXTENSION_STYLE.set(theme.map_or_else(extensions::ThemeStyle::default, |theme| theme.style));
+ 	if theme.is_none() {
+ 		BACKGROUND_IMAGE.with(|image| *image.borrow_mut() = None);
+@@ -1088,27 +1097,15 @@ pub fn palette_for(ctx: &egui::Context) -> Palette {
+ /// Resolve them before desktop transparency: fully transparent premultiplied colors
+ /// have already lost their RGB, so restoring their alpha would create black controls.
+ pub(crate) fn control_colors(dark: bool, variant: Variant) -> Palette {
+-	let primary = primary_color();
+-	let effects = window_effects();
+-	let has_ext = EXTENSION_THEME.get().is_some();
+-	thread_local! {
+-		static CACHE: std::cell::RefCell<Option<(bool, Variant, Option<[u8; 3]>, (bool, u8, u8), bool, Palette)>> =
+-			const { std::cell::RefCell::new(None) };
+-	}
+-	CACHE.with(|cell| {
+-		if let Some((c_dark, c_variant, c_primary, c_effects, c_ext, c_palette)) = *cell.borrow()
+-			&& c_dark == dark
+-			&& c_variant == variant
+-			&& c_primary == primary
+-			&& c_effects == effects
+-			&& c_ext == has_ext
+-		{
+-			return c_palette;
+-		}
+-		let palette = opaque_surfaces(resolved_colors(dark, variant));
+-		*cell.borrow_mut() = Some((dark, variant, primary, effects, has_ext, palette));
+-		palette
+-	})
++	let key = (dark, variant, primary_color());
++	if let Some((cached, palette)) = CONTROL_COLORS.get()
++		&& cached == key
++	{
++		return palette;
++	}
++	let palette = opaque_surfaces(resolved_colors(dark, variant));
++	CONTROL_COLORS.set(Some((key, palette)));
++	palette
+ }
+ /// Main surfaces preserve gradient presets; widgets and popouts use opaque surfaces.
+ pub fn window_palette(ui: &egui::Ui) -> Palette {
+@@ -3876,6 +3873,11 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+ mod sign_in_widget_tests {
+ 	use super::*;
+ 	#[test]
++	fn the_saved_speaking_color_loads_unchanged() {
++		assert_eq!(saved_speaking_color("3e87a3\n"), Some([0x3e, 0x87, 0xa3]));
++		assert_eq!(saved_speaking_color("blue"), None);
++	}
++	#[test]
+ 	fn custom_themes_follow_the_resolved_system_appearance() {
+ 		let mut theme = extensions::Theme::default();
+ 		theme.light.colors.insert("chat".into(), "#fafaf0".into());
+@@ -3896,6 +3898,11 @@ mod sign_in_widget_tests {
+ 			})
+ 			.drop_without_applying_deltas();
+ 		}
++		// Going straight from one custom theme to another must not keep the first one's colors.
++		theme.dark.colors.insert("chat".into(), "#201018".into());
++		assert_eq!(control_colors(true, variant()).chat, rgb(0x101820));
++		set_extension_theme(Some(&theme));
++		assert_eq!(control_colors(true, variant()).chat, rgb(0x201018));
+ 		set_extension_theme(None);
+ 	}
+ }
+diff --git a/crates/ui/src/fonts.rs b/crates/ui/src/fonts.rs
+index 4de684b..4fa5b14 100644
+--- a/crates/ui/src/fonts.rs
++++ b/crates/ui/src/fonts.rs
+@@ -964,22 +964,12 @@ fn add_on_accent(definitions: &mut FontDefinitions, ramp: egui::epaint::FontColo
+ }
+ 
+ /// The twin of the face installed as `name`; `None` when no face has that name.
+-/// Fallback faces (Noto CJK/Arabic/Math/Symbols and egui defaults) are referenced
+-/// directly instead of duplicating their font data and glyph caches.
++/// Both share one copy of the font file.
+ fn on_accent_face(
+ 	definitions: &mut FontDefinitions,
+ 	name: &str,
+ 	ramp: egui::epaint::FontColorTransferFunction,
+ ) -> Option<String> {
+-	if !definitions.font_data.contains_key(name) {
+-		return None;
+-	}
+-	if name.starts_with("Noto")
+-		|| name.starts_with("Serein CJK")
+-		|| matches!(name, "Ubuntu-Light" | "Hack" | "emoji-icon-font")
+-	{
+-		return Some(name.to_owned());
+-	}
+ 	let mut data = definitions.font_data.get(name)?.as_ref().clone();
+ 	data.tweak.color_transfer_function = Some(ramp);
+ 	let twin = format!("{name} (on accent)");
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 0227cfc..24989f7 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -521,6 +521,9 @@ pub struct MessagingUi {
+ 	pub minimize_to_tray: bool,
+ 	pub tray_available: bool,
+ 	pub tray_status: &'static str,
++	/// Whether `discord://` links open here; `None` where that cannot be set.
++	pub discord_links: Option<bool>,
++	pub discord_links_status: &'static str,
+ 	pub startup_enabled: bool,
+ 	pub startup_minimized: bool,
+ 	pub startup_available: bool,
+@@ -1828,6 +1831,8 @@ fn is_function_key_name(key: &str) -> bool {
+ 			hide_chat_server_tags: self.hide_chat_server_tags,
+ 			spoiler_media_style: self.spoiler_media_style,
+ 			link_media: self.link_media,
++			discord_links: self.discord_links,
++			discord_links_status: self.discord_links_status,
+ 			startup_enabled: self.startup_enabled,
+ 			startup_minimized: self.startup_minimized,
+ 			startup_available: self.startup_available,
+diff --git a/crates/ui/src/mentions.rs b/crates/ui/src/mentions.rs
+index 69de6dc..c628e62 100644
+--- a/crates/ui/src/mentions.rs
++++ b/crates/ui/src/mentions.rs
+@@ -780,7 +780,8 @@ impl Menu {
+ 					guild.is_some()
+ 						&& c.guild == guild
+ 						&& matches!(c.kind, 0 | 2 | 5 | 10..=13 | 15 | 16)
+-						&& state.can_view(c.id)
++						// Only channels known to be hidden are left out.
++						&& state.permission(c.id, model::permissions::VIEW_CHANNEL) != Some(false)
+ 				})
+ 				.filter_map(|c| {
+ 					rank(&query, &c.name, c.id).map(|r| {
+@@ -2152,7 +2153,7 @@ mod tests {
+ 		menu.refresh(&state, Id(1), "čau #Žl", Some(7), &[]);
+ 		assert_eq!(
+ 			menu.candidates.iter().map(|c| c.id()).collect::<Vec<_>>(),
+-			[Id(6), Id(7), Id(8)]
++			[Id(4), Id(6), Id(7), Id(8)]
+ 		);
+ 		let ctx = egui::Context::default();
+ 		let mut pick = None;
+@@ -2175,7 +2176,7 @@ mod tests {
+ 		.drop_without_applying_deltas();
+ 		let mut draft = "čau #Žl".into();
+ 		assert_eq!(insert(&mut draft, pick.unwrap(), true, 4096), Some(9));
+-		assert_eq!(draft, "čau <#6> ");
++		assert_eq!(draft, "čau <#4> ");
+ 		menu.refresh(&state, Id(3), "#", Some(1), &[]);
+ 		assert!(menu.candidates.is_empty());
+ 		state
+diff --git a/crates/ui/src/mods.rs b/crates/ui/src/mods.rs
+index 535195b..ee2d676 100644
+--- a/crates/ui/src/mods.rs
++++ b/crates/ui/src/mods.rs
+@@ -398,6 +398,43 @@ struct Mods {
+ 	events: BTreeMap<model::Id, Result<Vec<ScheduledEvent>, String>>,
+ 	events_loading: BTreeSet<model::Id>,
+ 	active_guild: Option<model::Id>,
++	/// Whether this account may delete the active server's events.
++	manage_events: bool,
++	/// An action waiting for the owner to confirm it.
++	confirm: Option<Confirm>,
++}
++
++/// A request sent only once its question is confirmed.
++pub(crate) struct Confirm {
++	pub title: &'static str,
++	pub message: String,
++	pub action: &'static str,
++	pub request: Request,
++}
++
++/// Asks before sending `confirm`'s request.
++pub(crate) fn ask(confirm: Confirm) {
++	mods().confirm = Some(confirm);
++}
++
++fn show_confirm(mods: &mut Mods, ctx: &egui::Context) {
++	let Some(confirm) = &mods.confirm else {
++		return;
++	};
++	let choice = crate::dialog::Confirm::new(
++		"pheme-mods-confirm",
++		confirm.title,
++		confirm.message.as_str(),
++	)
++	.danger()
++	.confirm_label(confirm.action)
++	.show(ctx);
++	if let Some(choice) = choice
++		&& let Some(confirm) = mods.confirm.take()
++		&& choice == crate::dialog::Choice::Confirmed
++	{
++		mods_bridge::request(confirm.request);
++	}
+ }
+ 
+ static MODS: LazyLock<Mutex<Mods>> = LazyLock::new(Default::default);
+@@ -438,12 +475,17 @@ pub(crate) fn frame(
+ 		.selected
+ 		.and_then(|id| state.channel(id))
+ 		.and_then(|c| c.guild);
++	mods.manage_events = mods.active_guild.is_some_and(|guild| {
++		state.guild_permission(guild, model::permissions::MANAGE_EVENTS)
++	});
+ 	if mods.account != account {
+ 		mods.account = account;
++		mods.confirm = None;
+ 		mods.known_sessions = None;
+ 		mods.sessions = None;
+ 		mods.sessions_checked = None;
+ 	}
++	show_confirm(&mut mods, ctx);
+ 	let online = state.gateway_connected && !state.demo;
+ 	mods.share_on = tweak(ctx, InterfaceTweak::SpotifyShareCommands);
+ 	let controls = tweak(ctx, InterfaceTweak::SpotifyControls);
+@@ -789,7 +831,8 @@ fn window(mods: &mut Mods, ctx: &egui::Context) {
+ 			);
+ 			if let Some(guild) = mods.active_guild {
+ 				ui.separator();
+-				show_events_section(ui, mods, guild, true);
++				let manage = mods.manage_events;
++				show_events_section(ui, mods, guild, manage);
+ 			}
+ 		});
+ 	mods.window_open = open;
+@@ -1382,6 +1425,7 @@ fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can
+ 		ui.label("Loading scheduled events...");
+ 		return;
+ 	}
++	let mut ask = None;
+ 	match mods.events.get(&guild) {
+ 		Some(Ok(list)) if list.is_empty() => {
+ 			ui.label("No upcoming scheduled events in this server.");
+@@ -1416,9 +1460,14 @@ fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can
+ 							});
+ 						}
+ 						if can_manage && ui.button("Delete").clicked() {
+-							mods_bridge::request(Request::DeleteEvent {
+-								guild,
+-								event: ev.id,
++							ask = Some(Confirm {
++								title: "Delete event?",
++								message: format!("\"{}\" will be deleted for everyone. This can't be undone.", ev.name),
++								action: "Delete Event",
++								request: Request::DeleteEvent {
++									guild,
++									event: ev.id,
++								},
+ 							});
+ 						}
+ 					});
+@@ -1430,6 +1479,9 @@ fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can
+ 		}
+ 		None => {}
+ 	}
++	if ask.is_some() {
++		mods.confirm = ask;
++	}
+ }
+ 
+ pub(crate) fn show_guild_bans(ui: &mut egui::Ui, guild: model::Id) {
+@@ -1477,14 +1529,19 @@ pub(crate) fn show_guild_bans(ui: &mut egui::Ui, guild: model::Id) {
+ 								}
+ 							});
+ 							if ui.button("Unban").clicked() {
+-								unban_target = Some(ban.user_id);
++								unban_target = Some((ban.user_id, ban.username.clone()));
+ 							}
+ 						});
+ 					});
+ 				}
+ 			});
+-			if let Some(user) = unban_target {
+-				mods_bridge::request(Request::UnbanUser { guild, user });
++			if let Some((user, name)) = unban_target {
++				mods.confirm = Some(Confirm {
++					title: "Unban user?",
++					message: format!("{name} will be able to join this server again."),
++					action: "Unban",
++					request: Request::UnbanUser { guild, user },
++				});
+ 			}
+ 		}
+ 		Some(Err(err)) => {
+@@ -1543,6 +1600,7 @@ pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
+ 		ui.label("Loading AutoMod rules...");
+ 		return;
+ 	}
++	let mut ask = None;
+ 	match mods.automod.get(&guild) {
+ 		Some(Ok(list)) if list.is_empty() => {
+ 			ui.label("No AutoMod rules configured.");
+@@ -1562,9 +1620,14 @@ pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
+ 								});
+ 							}
+ 							if ui.button("Delete").clicked() {
+-								mods_bridge::request(Request::DeleteAutoMod {
+-									guild,
+-									rule: rule.id,
++								ask = Some(Confirm {
++									title: "Delete AutoMod rule?",
++									message: format!("\"{}\" will be deleted. This can't be undone.", rule.name),
++									action: "Delete Rule",
++									request: Request::DeleteAutoMod {
++										guild,
++										rule: rule.id,
++									},
+ 								});
+ 							}
+ 						});
+@@ -1580,6 +1643,9 @@ pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
+ 		}
+ 		None => {}
+ 	}
++	if ask.is_some() {
++		mods.confirm = ask;
++	}
+ }
+ 
+ pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
+@@ -1599,6 +1665,7 @@ pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
+ 		ui.label("Loading boost status...");
+ 		return;
+ 	}
++	let mut ask = None;
+ 	match mods.boosts.get(&guild) {
+ 		Some(Ok(info)) => {
+ 			ui.label(format!("Current Level: Tier {} ({} boosts)", info.tier, info.count));
+@@ -1610,12 +1677,22 @@ pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
+ 				if let Some(&slot) = info.free_slot_ids.first()
+ 					&& ui.button(format!("Boost This Server ({} free)", info.free_slot_ids.len())).clicked()
+ 				{
+-					mods_bridge::request(Request::ApplyBoost { guild, slot });
++					ask = Some(Confirm {
++						title: "Boost this server?",
++						message: "This uses one of your boosts. Discord may make you wait before you can move it to another server.".into(),
++						action: "Boost Server",
++						request: Request::ApplyBoost { guild, slot },
++					});
+ 				}
+ 				if let Some(&sub_id) = info.guild_slot_ids.first()
+ 					&& ui.button(format!("Remove My Boost ({} active)", info.guild_slot_ids.len())).clicked()
+ 				{
+-					mods_bridge::request(Request::RemoveBoost { guild, slot: sub_id });
++					ask = Some(Confirm {
++						title: "Remove your boost?",
++						message: "This server loses your boost and may lose perks.".into(),
++						action: "Remove Boost",
++						request: Request::RemoveBoost { guild, slot: sub_id },
++					});
+ 				}
+ 			});
+ 		}
+@@ -1624,6 +1701,9 @@ pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
+ 		}
+ 		None => {}
+ 	}
++	if ask.is_some() {
++		mods.confirm = ask;
++	}
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/ui/src/profile_edit.rs b/crates/ui/src/profile_edit.rs
+index c319452..404bd7d 100644
+--- a/crates/ui/src/profile_edit.rs
++++ b/crates/ui/src/profile_edit.rs
+@@ -1192,12 +1192,15 @@ fn form(
+ 		ui.add_space(4.0);
+ 		design::row(ui, "Profile banner", None, |ui| {
+ 			if ui.button("Remove Banner").clicked() {
+-				client_core::mods_bridge::request(
+-					client_core::mods_bridge::Request::SetProfileExtras {
++				crate::mods::ask(crate::mods::Confirm {
++					title: "Remove your banner?",
++					message: "Your profile banner is removed right away. To get it back you'd have to upload it again.".into(),
++					action: "Remove Banner",
++					request: client_core::mods_bridge::Request::SetProfileExtras {
+ 						banner: Some(None),
+ 						theme_colors: None,
+ 					},
+-				);
++				});
+ 			}
+ 		});
+ 	}
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index bcd32d6..1829e67 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -151,7 +151,7 @@ impl Page {
+ 			Self::Account => "my account profile logout",
+ 			Self::Profile => "profile edit display name about me bio pronouns color colour",
+ 			Self::General => {
+-				"general windows macos linux login menu bar startup autostart automatically open minimized minimize close tray background title bar caption window buttons decorations borderless tiling graphics gpu adapter render discrete integrated hardware acceleration performance battery vrr variable refresh rate steady refresh rate g-sync gsync freesync adaptive sync flicker flickering steady frame rate fps vsync"
++				"general discord links protocol windows macos linux login menu bar startup autostart automatically open minimized minimize close tray background title bar caption window buttons decorations borderless tiling graphics gpu adapter render discrete integrated hardware acceleration performance battery vrr variable refresh rate steady refresh rate g-sync gsync freesync adaptive sync flicker flickering steady frame rate fps vsync"
+ 			}
+ 			Self::Network => {
+ 				"network bypass proxy socks socks5 socks5h http https authentication password goodbyedpi dpi sni fragmentation cloudflare warp doh dns environment system"
+@@ -1088,7 +1088,21 @@ impl MessagingUi {
+ 	fn general_settings(&mut self, ui: &mut egui::Ui, _demo: bool, signed_out: bool) {
+ 		let language = self.language;
+ 		let title = language.text("general-startup");
+-		design::group(ui, &title, |ui| self.startup_switches(ui));
++		design::group(ui, &title, |ui| {
++			self.startup_switches(ui);
++			if let Some(links) = &mut self.discord_links {
++				design::card_divider(ui);
++				design::switch(
++					ui,
++					"Open Discord links in Pheme",
++					Some("Links that start with discord:// open here instead of in the Discord app. Turn this off to give them back."),
++					links,
++				);
++				if !self.discord_links_status.is_empty() {
++					design::hint(ui, self.discord_links_status);
++				}
++			}
++		});
+ 		let title = language.text("general-window");
+ 		design::group(ui, &title, |ui| self.window_switches(ui));
+ 		let title = language.text("general-graphics");
+diff --git a/crates/ui/src/stickers.rs b/crates/ui/src/stickers.rs
+index 4149b84..0e01c96 100644
+--- a/crates/ui/src/stickers.rs
++++ b/crates/ui/src/stickers.rs
+@@ -50,10 +50,14 @@ fn sections(state: &State) -> Vec<Section<'_>> {
+ 	sections
+ }
+ 
+-fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
++/// Whether `haystack` contains the lowercase `needle`, ignoring case in every language.
++fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+ 	if needle.is_empty() {
+ 		return true;
+ 	}
++	if !haystack.is_ascii() {
++		return haystack.to_lowercase().contains(needle);
++	}
+ 	let h = haystack.as_bytes();
+ 	let n = needle.as_bytes();
+ 	h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+@@ -63,7 +67,16 @@ fn matches(sticker: &Sticker, source: &str, query: &str) -> bool {
+ 	query.is_empty()
+ 		|| [&sticker.name, &sticker.tags, source]
+ 			.iter()
+-			.any(|text| contains_ignore_ascii_case(text, query))
++			.any(|text| contains_ignore_case(text, query))
++}
++
++#[cfg(test)]
++#[test]
++fn sticker_search_ignores_case_in_every_language() {
++	assert!(contains_ignore_case("Happy CAT", "cat"));
++	assert!(contains_ignore_case("ÉTÉ Привет", "été"));
++	assert!(contains_ignore_case("ÉTÉ Привет", "привет"));
++	assert!(!contains_ignore_case("cat", "été"));
+ }
+ 
+ impl Browser {
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 19c6745..9ddd696 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -809,6 +809,16 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.9",
++		"2026-12-10 · Patches 0138–0139",
++		&[
++			"Large GIFs play (0138): GIFs up to 64 MB now play, and large ones are sharper and smoother.",
++			"Discord links are a setting (0139): discord:// links open in Pheme only if you turn it on in Settings > General, and they work while Pheme is open.",
++			"Confirmations (0139): Pheme asks before deleting AutoMod rules or events, unbanning, using or removing boosts, and removing your banner.",
++			"Fixes (0139): the saved speaking colour, switching between custom themes, watching two streams side by side, updating from older versions, avatars after minimizing, sticker search and # suggestions.",
++		],
++	),
+ 	(
+ 		"1.2.8",
+ 		"2026-12-10 · Patches 0136–0137",
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 33b18a5..d74d610 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -3446,12 +3446,13 @@ impl MessagingUi {
+ 	}
+ 
+ 	fn focus_watched_stream(&mut self, state: &State, user: Id) {
+-		let has_room = state
++		// One stream fills the stage; with more, the grid shows them all.
++		let alone = state
+ 			.voice
+ 			.active
+ 			.as_ref()
+-			.is_some_and(|call| call.has_watch_slot());
+-		self.voice_focus = has_room.then_some(StageFocus::Stream(user));
++			.is_some_and(|call| call.watching.iter().flatten().count() <= 1);
++		self.voice_focus = alone.then_some(StageFocus::Stream(user));
+ 	}
+ 	pub(super) fn apply_ring_request(&mut self, state: &mut State, commands: &mut Vec<Command>) {
+ 		if let Some((channel, request, recipient, stop)) = self.ring_request.take()

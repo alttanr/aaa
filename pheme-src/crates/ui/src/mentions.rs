@@ -780,7 +780,8 @@ impl Menu {
 					guild.is_some()
 						&& c.guild == guild
 						&& matches!(c.kind, 0 | 2 | 5 | 10..=13 | 15 | 16)
-						&& state.can_view(c.id)
+						// Only channels known to be hidden are left out.
+						&& state.permission(c.id, model::permissions::VIEW_CHANNEL) != Some(false)
 				})
 				.filter_map(|c| {
 					rank(&query, &c.name, c.id).map(|r| {
@@ -2152,7 +2153,7 @@ mod tests {
 		menu.refresh(&state, Id(1), "čau #Žl", Some(7), &[]);
 		assert_eq!(
 			menu.candidates.iter().map(|c| c.id()).collect::<Vec<_>>(),
-			[Id(6), Id(7), Id(8)]
+			[Id(4), Id(6), Id(7), Id(8)]
 		);
 		let ctx = egui::Context::default();
 		let mut pick = None;
@@ -2175,7 +2176,7 @@ mod tests {
 		.drop_without_applying_deltas();
 		let mut draft = "čau #Žl".into();
 		assert_eq!(insert(&mut draft, pick.unwrap(), true, 4096), Some(9));
-		assert_eq!(draft, "čau <#6> ");
+		assert_eq!(draft, "čau <#4> ");
 		menu.refresh(&state, Id(3), "#", Some(1), &[]);
 		assert!(menu.candidates.is_empty());
 		state

@@ -3267,7 +3267,7 @@ mod tests {
 		// No tick is required between invalidation and the next secure epoch.
 		shared
 			.pending
-			.extend_from_slice(&[0.75; STREAM_AUDIO_FRAME]);
+			.extend([0.75; STREAM_AUDIO_FRAME]);
 		shared.speaking = true;
 		enqueue(vec![0.75; STREAM_AUDIO_FRAME]);
 		let (_, frames) = tokio::sync::mpsc::channel(3);

@@ -50,9 +50,13 @@ fn sections(state: &State) -> Vec<Section<'_>> {
 	sections
 }
 
-fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+/// Whether `haystack` contains the lowercase `needle`, ignoring case in every language.
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 	if needle.is_empty() {
 		return true;
+	}
+	if !haystack.is_ascii() {
+		return haystack.to_lowercase().contains(needle);
 	}
 	let h = haystack.as_bytes();
 	let n = needle.as_bytes();
@@ -63,7 +67,16 @@ fn matches(sticker: &Sticker, source: &str, query: &str) -> bool {
 	query.is_empty()
 		|| [&sticker.name, &sticker.tags, source]
 			.iter()
-			.any(|text| contains_ignore_ascii_case(text, query))
+			.any(|text| contains_ignore_case(text, query))
+}
+
+#[cfg(test)]
+#[test]
+fn sticker_search_ignores_case_in_every_language() {
+	assert!(contains_ignore_case("Happy CAT", "cat"));
+	assert!(contains_ignore_case("ÉTÉ Привет", "été"));
+	assert!(contains_ignore_case("ÉTÉ Привет", "привет"));
+	assert!(!contains_ignore_case("cat", "été"));
 }
 
 impl Browser {

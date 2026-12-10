@@ -521,6 +521,9 @@ pub struct MessagingUi {
 	pub minimize_to_tray: bool,
 	pub tray_available: bool,
 	pub tray_status: &'static str,
+	/// Whether `discord://` links open here; `None` where that cannot be set.
+	pub discord_links: Option<bool>,
+	pub discord_links_status: &'static str,
 	pub startup_enabled: bool,
 	pub startup_minimized: bool,
 	pub startup_available: bool,
@@ -1828,6 +1831,8 @@ fn is_function_key_name(key: &str) -> bool {
 			hide_chat_server_tags: self.hide_chat_server_tags,
 			spoiler_media_style: self.spoiler_media_style,
 			link_media: self.link_media,
+			discord_links: self.discord_links,
+			discord_links_status: self.discord_links_status,
 			startup_enabled: self.startup_enabled,
 			startup_minimized: self.startup_minimized,
 			startup_available: self.startup_available,

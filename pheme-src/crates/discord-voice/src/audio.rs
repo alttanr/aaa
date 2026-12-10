@@ -2118,7 +2118,7 @@ mod tests {
 		send.push(frame).unwrap();
 		let mut playback = Playback::new(48_000, receive, rtrb::RingBuffer::new(8).0);
 		let played_at = now + Duration::from_millis(70);
-		assert_eq!(playback.pull(Some(played_at)), 0.875);
+		assert_eq!(playback.pull(Some((played_at, 0))), 0.875);
 		for clock in [first, second] {
 			assert_eq!(clock.stamp(now).deadline(played_at), played_at);
 		}
@@ -2148,10 +2148,10 @@ mod tests {
 		send.push(call).unwrap();
 		let mut playback = Playback::new(48_000, receive, rtrb::RingBuffer::new(8).0);
 		for _ in 0..960 {
-			assert_eq!(playback.pull(Some(now)), 0.5);
+			assert_eq!(playback.pull(Some((now, 0))), 0.5);
 		}
 		for _ in 0..960 {
-			assert_eq!(playback.pull(Some(now)), 0.2);
+			assert_eq!(playback.pull(Some((now, 0))), 0.2);
 		}
 		assert_eq!(playback.gaps, [0, 1]);
 		// The limiter's delayed millisecond keeps its own owner: a stale stream frame still
@@ -2175,7 +2175,7 @@ mod tests {
 			None,
 		))
 		.unwrap();
-		let played: Vec<_> = (0..1920).map(|_| playback.pull(Some(now))).collect();
+		let played: Vec<_> = (0..1920).map(|_| playback.pull(Some((now, 0)))).collect();
 		let block = crate::limiter::BLOCK;
 		assert!(played[..block].iter().all(|sample| *sample == 0.4));
 		assert!(

@@ -21,10 +21,18 @@ use ui::{Lane, Motion, Rendition, Size};
 
 const MAX_ENCODED: usize = 2 * 1024 * 1024;
 const MAX_ANIMATED_ENCODED: usize = 16 * 1024 * 1024;
+/// Serein Mods: chat GIFs and clips. Discord accepts uploads far above the artwork limit.
+const MAX_GIF_ENCODED: usize = 64 * 1024 * 1024;
+/// How long one animation may take to download and to decode, and the most source frames read.
+/// They only stop broken or hostile files: an ordinary large GIF must never reach them, because
+/// it would stay a still picture.
+const GIF_DOWNLOAD: Duration = Duration::from_secs(90);
+const GIF_DECODE: Duration = Duration::from_secs(20);
+const GIF_SOURCE_FRAMES: usize = 6000;
 const MAX_MEDIA_ENCODED: usize = 32 * 1024 * 1024;
-const ANIMATION_CANVAS: u32 = 2048;
+const ANIMATION_CANVAS: u32 = 4096;
 // GIF decoding can hold a persistent canvas, a frame and a composited canvas.
-const ANIMATION_ALLOC: u64 = 3 * 2048 * 2048 * 4;
+const ANIMATION_ALLOC: u64 = 3 * 4096 * 4096 * 4;
 const QUEUED: usize = 1024;
 /// Decoded pixels on their way to the interface; a result above this is dropped.
 const RESULT_BYTES: usize = 128 * 1024 * 1024;
@@ -61,8 +69,8 @@ fn media_encoded(rendition: &Rendition) -> usize {
 		Size::Longest(edge) => (edge.get(), edge.get()),
 	};
 	match rendition.motion {
-		Motion::Animated => MAX_ANIMATED_ENCODED,
-		Motion::Still if ui::is_motion_video(rendition.source.as_str()) => MAX_ANIMATED_ENCODED,
+		Motion::Animated => MAX_GIF_ENCODED,
+		Motion::Still if ui::is_motion_video(rendition.source.as_str()) => MAX_GIF_ENCODED,
 		Motion::Still => {
 			(width as usize * height as usize * 3).clamp(MAX_ENCODED, MAX_MEDIA_ENCODED)
 		}
@@ -296,7 +304,7 @@ fn budget(key: &str) -> Budget {
 		},
 		Motion::Animated => Budget {
 			fit: longest,
-			encoded: MAX_ANIMATED_ENCODED,
+			encoded: MAX_GIF_ENCODED,
 			canvas: ANIMATION_CANVAS,
 			alloc: ANIMATION_ALLOC,
 			frames: Some(FrameBudget {
@@ -2046,7 +2054,11 @@ async fn download(
 	if Instant::now() < *cooldown {
 		return None;
 	}
-	let response = client_core::fingerprint::discord_request(client.get(url), url)
+	let mut request = client_core::fingerprint::discord_request(client.get(url), url);
+	if limit >= MAX_GIF_ENCODED {
+		request = request.timeout(GIF_DOWNLOAD);
+	}
+	let response = request
 		.send()
 		.await
 		.ok()?;
@@ -2276,8 +2288,8 @@ fn decode_motion_video_with_cancel(
 	loop {
 		// A partial clip would loop with a visible jump; the embed falls back to its GIF instead.
 		if cancel.load(Ordering::Relaxed)
-			|| index >= 600
-			|| started.elapsed() > Duration::from_secs(3)
+			|| index >= GIF_SOURCE_FRAMES
+			|| started.elapsed() > GIF_DECODE
 		{
 			return None;
 		}
@@ -2389,7 +2401,7 @@ fn decode_animation_with_cancel(
 	cancel: &AtomicBool,
 	first: impl Fn(&egui::ColorImage) + Send,
 ) -> Option<ui::GifFrames> {
-	if bytes.len() > MAX_ANIMATED_ENCODED || cancel.load(Ordering::Relaxed) {
+	if bytes.len() > MAX_GIF_ENCODED || cancel.load(Ordering::Relaxed) {
 		return None;
 	}
 	if is_isobmff(bytes) {
@@ -2412,8 +2424,8 @@ fn decode_animation_with_cancel(
 		// A partial clip would loop with a visible jump; keep the still first frame instead.
 		// The deadline waits for two frames so one slow resize of a short GIF still animates.
 		if cancel.load(Ordering::Relaxed)
-			|| index == 600
-			|| (frames.len() >= 2 && started.elapsed() > Duration::from_secs(3))
+			|| index == GIF_SOURCE_FRAMES
+			|| (frames.len() >= 2 && started.elapsed() > GIF_DECODE)
 		{
 			return None;
 		}
@@ -3167,7 +3179,7 @@ mod tests {
 		}
 		assert!(
 			super::decode_animation(
-				&vec![0; super::MAX_ANIMATED_ENCODED + 1],
+				&vec![0; super::MAX_GIF_ENCODED + 1],
 				&FrameBudget::legacy(160),
 				|_| {}
 			)
@@ -3396,6 +3408,63 @@ mod tests {
 		assert!(super::cdn_url("anim:https://media.tenor.com/x/tenor.gif").is_some());
 		assert!(super::cdn_url("anim:https://static.klipy.com/x.gif").is_some());
 		assert!(super::cdn_url("anim:https://evil.example/x.gif").is_none());
+	}
+
+	/// Serein Mods: a GIF with more than 600 frames used to stay a still picture.
+	#[test]
+	fn a_very_long_gif_plays_whole() {
+		let mut bytes = Vec::new();
+		{
+			let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+			for index in 0..1000_u32 {
+				encoder
+					.encode_frame(image::Frame::from_parts(
+						image::RgbaImage::from_pixel(8, 8, image::Rgba([index as u8, 0, 0, 255])),
+						0,
+						0,
+						image::Delay::from_numer_denom_ms(50, 1),
+					))
+					.unwrap();
+			}
+		}
+		let key = "media:ia:8x8:https://cdn.discordapp.com/attachments/1/2/long.gif";
+		assert_eq!(super::encoded_limit(key), super::MAX_GIF_ENCODED);
+		let budget = super::budget(key).frames.unwrap();
+		let frames = super::decode_animation(&bytes, &budget, |_| {}).unwrap();
+		assert!(frames.len() >= 500 && frames.len() <= ui::MAX_FRAMES);
+		assert_eq!(
+			frames.iter().map(|(delay, _)| *delay).sum::<Duration>(),
+			Duration::from_secs(50)
+		);
+	}
+
+	#[test]
+	#[ignore = "timing of real GIF files; set PHEME_GIFS to a folder"]
+	fn large_gif_workload() {
+		let folder = std::env::var_os("PHEME_GIFS").expect("set PHEME_GIFS");
+		for entry in fs::read_dir(folder).unwrap().flatten() {
+			let Ok(bytes) = fs::read(entry.path()) else {
+				continue;
+			};
+			if bytes.len() < 1024 * 1024 || !bytes.starts_with(b"GIF8") {
+				continue;
+			}
+			let edge = |at: usize| u32::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+			let (width, height) = (edge(6), edge(8));
+			let key = format!(
+				"media:ia:{width}x{height}:https://cdn.discordapp.com/attachments/1/2/a.gif"
+			);
+			let budget = super::budget(&key).frames.unwrap();
+			let started = Instant::now();
+			let frames = super::decode_animation(&bytes, &budget, |_| {}).unwrap_or_default();
+			println!(
+				"gif {:.1} MB {width}x{height}: {} frames at {:?} in {:.2} s",
+				bytes.len() as f32 / 1e6,
+				frames.len(),
+				frames.first().map(|(_, image)| image.resolution()),
+				started.elapsed().as_secs_f32()
+			);
+		}
 	}
 
 	#[test]

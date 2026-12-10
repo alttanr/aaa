@@ -1,4 +1,5 @@
-//! `discord://` deep-link URL parsing and Windows protocol handler registration.
+//! `discord://` links: parsing, the opt-in Windows handler, and handing a link to the running app.
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiscordLink {
@@ -47,102 +48,220 @@ pub fn parse_discord_url(raw: &str) -> Option<DiscordLink> {
 	}
 }
 
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)]
-pub fn register_discord_protocol() -> Result<(), &'static str> {
-	use std::os::windows::ffi::OsStrExt;
-	use windows::Win32::System::Registry::{
-		HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-		RegCreateKeyExW, RegSetValueExW,
+/// Where a second launch leaves its link for the running app, which removes it when reading.
+fn handoff_file() -> Option<PathBuf> {
+	let folder = if option_env!("SEREIN_MODS_AAA").is_some() {
+		"aaa"
+	} else {
+		"Serein"
 	};
-	use windows::core::PCWSTR;
-
-	let exe = std::env::current_exe().map_err(|_| "Could not locate current executable")?;
-	let command = format!("\"{}\" \"%1\"", exe.display());
-
-	fn wide(s: &str) -> Vec<u16> {
-		std::ffi::OsStr::new(s)
-			.encode_wide()
-			.chain(std::iter::once(0))
-			.collect()
-	}
-
-	fn set_str(key: HKEY, name: Option<&str>, value: &str) -> Result<(), &'static str> {
-		let name_w = name.map(wide);
-		let val_w = wide(value);
-		let bytes = unsafe {
-			std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2)
-		};
-		let err = unsafe {
-			RegSetValueExW(
-				key,
-				name_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
-				Some(0),
-				REG_SZ,
-				Some(bytes),
-			)
-		};
-		if err.0 == 0 {
-			Ok(())
-		} else {
-			Err("Could not write Windows registry key")
-		}
-	}
-
-	let base_w = wide(r"Software\Classes\discord");
-	let mut base_key = HKEY::default();
-	let err = unsafe {
-		RegCreateKeyExW(
-			HKEY_CURRENT_USER,
-			PCWSTR(base_w.as_ptr()),
-			Some(0),
-			PCWSTR::null(),
-			REG_OPTION_NON_VOLATILE,
-			KEY_WRITE,
-			None,
-			&mut base_key,
-			None,
-		)
-	};
-	if err.0 != 0 {
-		return Err("Could not open HKCU\\Software\\Classes\\discord");
-	}
-	let res = (|| {
-		set_str(base_key, None, "URL:Discord Protocol")?;
-		set_str(base_key, Some("URL Protocol"), "")?;
-		let cmd_w = wide(r"shell\open\command");
-		let mut cmd_key = HKEY::default();
-		let err = unsafe {
-			RegCreateKeyExW(
-				base_key,
-				PCWSTR(cmd_w.as_ptr()),
-				Some(0),
-				PCWSTR::null(),
-				REG_OPTION_NON_VOLATILE,
-				KEY_WRITE,
-				None,
-				&mut cmd_key,
-				None,
-			)
-		};
-		if err.0 != 0 {
-			return Err("Could not create shell\\open\\command key");
-		}
-		let r = set_str(cmd_key, None, &command);
-		unsafe {
-			let _ = RegCloseKey(cmd_key);
-		}
-		r
-	})();
-	unsafe {
-		let _ = RegCloseKey(base_key);
-	}
-	res
+	Some(
+		PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+			.join(folder)
+			.join("serein-mods")
+			.join("open-link.txt"),
+	)
 }
 
+/// Leaves this launch's link, if it has one. Call before claiming the instance, which wakes the
+/// running app to read it.
+pub fn hand_off(args: impl Iterator<Item = String>) {
+	let Some(link) = args
+		.skip(1)
+		.find(|arg| arg.len() <= 512 && parse_discord_url(arg).is_some())
+	else {
+		return;
+	};
+	if let Some(path) = handoff_file() {
+		if let Some(parent) = path.parent() {
+			let _ = std::fs::create_dir_all(parent);
+		}
+		let _ = std::fs::write(path, link);
+	}
+}
+
+/// Takes the link a later launch left, removing its file.
+pub fn take_handed_off() -> Option<DiscordLink> {
+	let path = handoff_file()?;
+	let text = std::fs::read_to_string(&path).ok();
+	let _ = std::fs::remove_file(path);
+	parse_discord_url(&text?)
+}
+
+#[cfg(target_os = "windows")]
+pub use native::{load, save};
+
 #[cfg(not(target_os = "windows"))]
-pub fn register_discord_protocol() -> Result<(), &'static str> {
-	Err("Protocol registration is only implemented on Windows")
+pub fn load() -> Option<bool> {
+	None
+}
+#[cfg(not(target_os = "windows"))]
+pub fn save(_enabled: bool) -> Result<(), &'static str> {
+	Err("Opening discord:// links is only available on Windows.")
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod native {
+	use windows::{
+		Win32::{
+			Foundation::ERROR_SUCCESS,
+			System::Registry::{
+				HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW,
+				RegGetValueW, RegSetKeyValueW,
+			},
+		},
+		core::{HSTRING, PCWSTR},
+	};
+
+	const BASE: &str = r"Software\Classes\discord";
+	/// Present only while the owner has this setting on; holds the command it replaced, if any.
+	const PREVIOUS: &str = "PhemePrevious";
+	const WRITE_ERROR: &str = "Could not change which app opens discord:// links.";
+
+	fn own_command() -> Option<String> {
+		let exe = std::env::current_exe().ok()?;
+		Some(format!("\"{}\" \"%1\"", exe.to_str()?))
+	}
+
+	/// Whether `discord://` links open here; `None` when this program cannot be registered.
+	/// Versions before 1.2.9 registered themselves without asking, which this undoes.
+	pub fn load() -> Option<bool> {
+		let own = own_command()?;
+		if command(BASE).as_deref() != Some(own.as_str()) {
+			return Some(false);
+		}
+		if read(BASE, PREVIOUS).is_none() {
+			let _ = disable(BASE, &own);
+			return Some(false);
+		}
+		Some(true)
+	}
+
+	pub fn save(enabled: bool) -> Result<(), &'static str> {
+		let own = own_command().ok_or(WRITE_ERROR)?;
+		if enabled {
+			enable(BASE, &own)
+		} else {
+			disable(BASE, &own)
+		}
+	}
+
+	fn command_key(base: &str) -> String {
+		format!(r"{base}\shell\open\command")
+	}
+	fn command(base: &str) -> Option<String> {
+		read(&command_key(base), "")
+	}
+
+	fn enable(base: &str, own: &str) -> Result<(), &'static str> {
+		let previous = command(base).filter(|command| command != own);
+		if previous.is_some() || read(base, PREVIOUS).is_none() {
+			write(base, PREVIOUS, previous.as_deref().unwrap_or_default())?;
+		}
+		write(base, "", "URL:Discord Protocol")?;
+		write(base, "URL Protocol", "")?;
+		write(&command_key(base), "", own)
+	}
+
+	/// Gives links back to the app that had them. Another app's newer registration is left alone.
+	fn disable(base: &str, own: &str) -> Result<(), &'static str> {
+		let previous = read(base, PREVIOUS);
+		if command(base).as_deref() == Some(own) {
+			match previous.as_deref() {
+				Some(previous) if !previous.is_empty() => {
+					write(&command_key(base), "", previous)?;
+				}
+				_ => {
+					let key = HSTRING::from(base);
+					// SAFETY: the name is terminated and lives for the call.
+					let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) };
+					return (status == ERROR_SUCCESS).then_some(()).ok_or(WRITE_ERROR);
+				}
+			}
+		}
+		if previous.is_some() {
+			let (key, name) = (HSTRING::from(base), HSTRING::from(PREVIOUS));
+			// SAFETY: both names are terminated and live for the call.
+			let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name) };
+			if status != ERROR_SUCCESS {
+				return Err(WRITE_ERROR);
+			}
+		}
+		Ok(())
+	}
+
+	fn read(key: &str, name: &str) -> Option<String> {
+		let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+		let mut data = [0_u16; 2048];
+		let mut bytes = std::mem::size_of_val(&data) as u32;
+		// SAFETY: names are terminated and live for the call; the buffer's byte size is exact,
+		// and RegGetValueW terminates the string or rejects an oversized one.
+		let status = unsafe {
+			RegGetValueW(
+				HKEY_CURRENT_USER,
+				&key,
+				&name,
+				RRF_RT_REG_SZ,
+				None,
+				Some(data.as_mut_ptr().cast()),
+				Some(&mut bytes),
+			)
+		};
+		if status != ERROR_SUCCESS {
+			return None;
+		}
+		let units = data.iter().position(|unit| *unit == 0)?;
+		String::from_utf16(&data[..units]).ok()
+	}
+
+	fn write(key: &str, name: &str, value: &str) -> Result<(), &'static str> {
+		let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+		let data: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+		// SAFETY: names and data are terminated and live for the call; the byte size is exact.
+		let status = unsafe {
+			RegSetKeyValueW(
+				HKEY_CURRENT_USER,
+				PCWSTR(key.as_ptr()),
+				PCWSTR(name.as_ptr()),
+				REG_SZ.0,
+				Some(data.as_ptr().cast()),
+				(data.len() * 2) as u32,
+			)
+		};
+		(status == ERROR_SUCCESS).then_some(()).ok_or(WRITE_ERROR)
+	}
+
+	#[cfg(test)]
+	#[test]
+	fn turning_links_off_gives_them_back() {
+		// A throwaway key: the real discord:// registration is never touched.
+		let base = format!(r"Software\Classes\pheme-test-{}", std::process::id());
+		let (own, other) = ("\"C:\\pheme.exe\" \"%1\"", "\"C:\\Discord.exe\" --url -- \"%1\"");
+		enable(&base, own).unwrap();
+		assert_eq!(command(&base).as_deref(), Some(own));
+		assert_eq!(read(&base, PREVIOUS).as_deref(), Some(""));
+		disable(&base, own).unwrap();
+		assert!(command(&base).is_none() && read(&base, "URL Protocol").is_none());
+
+		write(&command_key(&base), "", other).unwrap();
+		for _ in 0..2 {
+			enable(&base, own).unwrap();
+			assert_eq!(read(&base, PREVIOUS).as_deref(), Some(other));
+		}
+		disable(&base, own).unwrap();
+		assert_eq!(command(&base).as_deref(), Some(other));
+		assert!(read(&base, PREVIOUS).is_none());
+
+		// Another app took the links since: turning ours off leaves it in place.
+		enable(&base, own).unwrap();
+		write(&command_key(&base), "", other).unwrap();
+		disable(&base, own).unwrap();
+		assert_eq!(command(&base).as_deref(), Some(other));
+		let key = HSTRING::from(base.as_str());
+		// SAFETY: removes only this test's own key; the name lives for the call.
+		let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) };
+	}
 }
 
 #[cfg(test)]

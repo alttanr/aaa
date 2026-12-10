@@ -7,6 +7,17 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### 1.2.9 (Patches 0138–0139)
+- **Large GIFs play (Patch 0138):** GIFs over 16 MB, longer than 600 frames, or slow to download or decode used to stay still pictures. The limits are now 64 MB, 6,000 frames, 90 seconds to download and 20 seconds to decode. One GIF may use 112 MB of memory (was 40 MB) and all playing chat GIFs 256 MB (was 64 MB), so large ones are also sharper and smoother. The memory is freed about 5 seconds after they stop playing.
+- **`discord://` links are a setting (Patch 0139):** Settings > General > "Open Discord links in Pheme", off by default. Since 0126 Pheme took these links over at every launch without asking; this version undoes that. Turning the setting off gives links back to the app that had them. Links now also work while Pheme is already open.
+- **Confirmations (Patch 0139):** Pheme asks before deleting an AutoMod rule or event, unbanning someone, using or removing a boost, and removing your banner. Delete on an event only shows if you can manage events.
+- **Speaking colour (Patch 0139):** The saved colour loads correctly after a restart.
+- **Themes (Patch 0139):** Switching from one custom theme straight to another updates every colour.
+- **Watching two streams (Patch 0139):** Opening a second stream shows both side by side again (broken since 0127).
+- **Updating from older versions (Patch 0139):** Saved data gets its missing tables and columns again at launch (skipped since 0132).
+- **Smaller fixes (Patch 0139):** Small avatars stay smooth after a quick minimize. Sticker search ignores capitals in every language. Channels no longer go missing from `#` suggestions while permissions load. The 0135 font change is undone.
+- Updated older tests that did not match intended changes in 0103–0132.
+
 ### 1.2.8 (Patches 0136–0137)
 - **GIFs play again (Patch 0136):** The memory limits lowered in 0119 were smaller than one large GIF needs, so those GIFs stayed frozen. The shared limits now always fit the largest GIF, and the build fails if they are ever set too low again. GIF frames are still freed 5 seconds after they stop playing.
 - **Hovering always plays a GIF (Patch 0136):** When too many GIFs are on screen to play at once, the one under the pointer starts right away and another one pauses. This works with Animate GIFs on or off.

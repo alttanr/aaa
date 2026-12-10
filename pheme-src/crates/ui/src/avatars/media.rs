@@ -15,15 +15,15 @@ const LADDER: [u32; 12] = [
 pub(crate) const MEDIA_MAX_WIDTH: f32 = 550.0;
 pub(crate) const MEDIA_MAX_HEIGHT: f32 = 350.0;
 const MAX_SOURCE: usize = 2048;
-pub const MAX_FRAMES: usize = 240;
+pub const MAX_FRAMES: usize = 600;
 const SIZING: [&str; 7] = [
 	"width", "height", "size", "format", "quality", "animated", "fit",
 ];
 const INLINE_STILL_BYTES: usize = 24 * 1024 * 1024;
 const INLINE_STILLS: usize = 192;
 /// Decoded frames of playing chat GIFs. They are freed 5 s after they stop playing, so this
-/// costs memory only while GIFs play.
-const INLINE_FRAME_BYTES: usize = 64 * 1024 * 1024;
+/// costs memory only while GIFs play. Two of the largest play side by side.
+const INLINE_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const INLINE_ANIMATIONS: usize = 48;
 const VIEWER_BYTES: usize = 128 * 1024 * 1024;
 // Serein Mods: a pool smaller than one GIF's own budget (plus its still) can never keep that
@@ -217,8 +217,7 @@ impl Lane {
 	/// Decoded frame budget for one animation in this lane.
 	pub const fn frame_bytes(self) -> usize {
 		match self {
-			Self::Inline => 40 * 1024 * 1024,
-			Self::Viewer => 96 * 1024 * 1024,
+			Self::Inline | Self::Viewer => 112 * 1024 * 1024,
 		}
 	}
 }
@@ -1685,9 +1684,9 @@ mod retention_tests {
 			width: 512,
 			height: 512,
 		};
-		// One shared 1 MiB picture, counted once per frame: 38 MiB with the playback texture.
+		// One shared 1 MiB picture, counted once per frame: 111 MiB with the playback texture.
 		let image = Arc::new(ColorImage::filled([512, 512], Color32::WHITE));
-		let frames = || vec![(Duration::from_millis(50), image.clone()); 37];
+		let frames = || vec![(Duration::from_millis(50), image.clone()); 110];
 		let load = |library: &mut MediaLibrary, index: usize| {
 			let source = library
 				.source(&format!(
@@ -1711,8 +1710,12 @@ mod retention_tests {
 				.request
 		};
 		let first = load(&mut library, 1);
-		assert!(playing(&library, &first), "One large GIF always fits");
-		let second = load(&mut library, 2);
+		let beside = load(&mut library, 2);
+		assert!(
+			playing(&library, &first) && playing(&library, &beside),
+			"Two large GIFs play side by side"
+		);
+		let second = load(&mut library, 3);
 		assert!(playing(&library, &first) && !playing(&library, &second));
 		assert!(!wants(&mut library, &second), "A crowded GIF waits");
 
@@ -1723,6 +1726,7 @@ mod retention_tests {
 			.record(Motion::Animated, size, Attempt::Pending);
 		library.accept_frames(second.clone(), frames());
 		assert!(playing(&library, &second), "The hovered GIF plays");
+		assert!(playing(&library, &beside), "Only one GIF makes room");
 		assert!(!playing(&library, &first));
 		assert!(
 			library.texture_id(&first).is_some(),

@@ -398,6 +398,43 @@ struct Mods {
 	events: BTreeMap<model::Id, Result<Vec<ScheduledEvent>, String>>,
 	events_loading: BTreeSet<model::Id>,
 	active_guild: Option<model::Id>,
+	/// Whether this account may delete the active server's events.
+	manage_events: bool,
+	/// An action waiting for the owner to confirm it.
+	confirm: Option<Confirm>,
+}
+
+/// A request sent only once its question is confirmed.
+pub(crate) struct Confirm {
+	pub title: &'static str,
+	pub message: String,
+	pub action: &'static str,
+	pub request: Request,
+}
+
+/// Asks before sending `confirm`'s request.
+pub(crate) fn ask(confirm: Confirm) {
+	mods().confirm = Some(confirm);
+}
+
+fn show_confirm(mods: &mut Mods, ctx: &egui::Context) {
+	let Some(confirm) = &mods.confirm else {
+		return;
+	};
+	let choice = crate::dialog::Confirm::new(
+		"pheme-mods-confirm",
+		confirm.title,
+		confirm.message.as_str(),
+	)
+	.danger()
+	.confirm_label(confirm.action)
+	.show(ctx);
+	if let Some(choice) = choice
+		&& let Some(confirm) = mods.confirm.take()
+		&& choice == crate::dialog::Choice::Confirmed
+	{
+		mods_bridge::request(confirm.request);
+	}
 }
 
 static MODS: LazyLock<Mutex<Mods>> = LazyLock::new(Default::default);
@@ -438,12 +475,17 @@ pub(crate) fn frame(
 		.selected
 		.and_then(|id| state.channel(id))
 		.and_then(|c| c.guild);
+	mods.manage_events = mods.active_guild.is_some_and(|guild| {
+		state.guild_permission(guild, model::permissions::MANAGE_EVENTS)
+	});
 	if mods.account != account {
 		mods.account = account;
+		mods.confirm = None;
 		mods.known_sessions = None;
 		mods.sessions = None;
 		mods.sessions_checked = None;
 	}
+	show_confirm(&mut mods, ctx);
 	let online = state.gateway_connected && !state.demo;
 	mods.share_on = tweak(ctx, InterfaceTweak::SpotifyShareCommands);
 	let controls = tweak(ctx, InterfaceTweak::SpotifyControls);
@@ -789,7 +831,8 @@ fn window(mods: &mut Mods, ctx: &egui::Context) {
 			);
 			if let Some(guild) = mods.active_guild {
 				ui.separator();
-				show_events_section(ui, mods, guild, true);
+				let manage = mods.manage_events;
+				show_events_section(ui, mods, guild, manage);
 			}
 		});
 	mods.window_open = open;
@@ -1382,6 +1425,7 @@ fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can
 		ui.label("Loading scheduled events...");
 		return;
 	}
+	let mut ask = None;
 	match mods.events.get(&guild) {
 		Some(Ok(list)) if list.is_empty() => {
 			ui.label("No upcoming scheduled events in this server.");
@@ -1416,9 +1460,14 @@ fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can
 							});
 						}
 						if can_manage && ui.button("Delete").clicked() {
-							mods_bridge::request(Request::DeleteEvent {
-								guild,
-								event: ev.id,
+							ask = Some(Confirm {
+								title: "Delete event?",
+								message: format!("\"{}\" will be deleted for everyone. This can't be undone.", ev.name),
+								action: "Delete Event",
+								request: Request::DeleteEvent {
+									guild,
+									event: ev.id,
+								},
 							});
 						}
 					});
@@ -1429,6 +1478,9 @@ fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can
 			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
 		}
 		None => {}
+	}
+	if ask.is_some() {
+		mods.confirm = ask;
 	}
 }
 
@@ -1477,14 +1529,19 @@ pub(crate) fn show_guild_bans(ui: &mut egui::Ui, guild: model::Id) {
 								}
 							});
 							if ui.button("Unban").clicked() {
-								unban_target = Some(ban.user_id);
+								unban_target = Some((ban.user_id, ban.username.clone()));
 							}
 						});
 					});
 				}
 			});
-			if let Some(user) = unban_target {
-				mods_bridge::request(Request::UnbanUser { guild, user });
+			if let Some((user, name)) = unban_target {
+				mods.confirm = Some(Confirm {
+					title: "Unban user?",
+					message: format!("{name} will be able to join this server again."),
+					action: "Unban",
+					request: Request::UnbanUser { guild, user },
+				});
 			}
 		}
 		Some(Err(err)) => {
@@ -1543,6 +1600,7 @@ pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
 		ui.label("Loading AutoMod rules...");
 		return;
 	}
+	let mut ask = None;
 	match mods.automod.get(&guild) {
 		Some(Ok(list)) if list.is_empty() => {
 			ui.label("No AutoMod rules configured.");
@@ -1562,9 +1620,14 @@ pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
 								});
 							}
 							if ui.button("Delete").clicked() {
-								mods_bridge::request(Request::DeleteAutoMod {
-									guild,
-									rule: rule.id,
+								ask = Some(Confirm {
+									title: "Delete AutoMod rule?",
+									message: format!("\"{}\" will be deleted. This can't be undone.", rule.name),
+									action: "Delete Rule",
+									request: Request::DeleteAutoMod {
+										guild,
+										rule: rule.id,
+									},
 								});
 							}
 						});
@@ -1579,6 +1642,9 @@ pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
 			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
 		}
 		None => {}
+	}
+	if ask.is_some() {
+		mods.confirm = ask;
 	}
 }
 
@@ -1599,6 +1665,7 @@ pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
 		ui.label("Loading boost status...");
 		return;
 	}
+	let mut ask = None;
 	match mods.boosts.get(&guild) {
 		Some(Ok(info)) => {
 			ui.label(format!("Current Level: Tier {} ({} boosts)", info.tier, info.count));
@@ -1610,12 +1677,22 @@ pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
 				if let Some(&slot) = info.free_slot_ids.first()
 					&& ui.button(format!("Boost This Server ({} free)", info.free_slot_ids.len())).clicked()
 				{
-					mods_bridge::request(Request::ApplyBoost { guild, slot });
+					ask = Some(Confirm {
+						title: "Boost this server?",
+						message: "This uses one of your boosts. Discord may make you wait before you can move it to another server.".into(),
+						action: "Boost Server",
+						request: Request::ApplyBoost { guild, slot },
+					});
 				}
 				if let Some(&sub_id) = info.guild_slot_ids.first()
 					&& ui.button(format!("Remove My Boost ({} active)", info.guild_slot_ids.len())).clicked()
 				{
-					mods_bridge::request(Request::RemoveBoost { guild, slot: sub_id });
+					ask = Some(Confirm {
+						title: "Remove your boost?",
+						message: "This server loses your boost and may lose perks.".into(),
+						action: "Remove Boost",
+						request: Request::RemoveBoost { guild, slot: sub_id },
+					});
 				}
 			});
 		}
@@ -1623,6 +1700,9 @@ pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
 			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
 		}
 		None => {}
+	}
+	if ask.is_some() {
+		mods.confirm = ask;
 	}
 }
 

@@ -3020,6 +3020,14 @@ mod tests {
 					.is_some()
 			);
 		}
+		for extra in 2..voice::MAX_WATCHED_STREAMS as u64 {
+			assert!(
+				calls
+					.stream_packet(watch(100 + extra, 100 + extra), owner)
+					.unwrap()
+					.is_some()
+			);
+		}
 		assert!(matches!(
 			calls.stream_packet(watch(4, 10), owner),
 			Err(Failure::Forbidden)
@@ -3101,8 +3109,14 @@ mod tests {
 		assert!(packet["d"]["preferred_region"].is_null());
 
 		let events = Mutex::new(Vec::new());
+		let viewers = Mutex::new(Vec::new());
 		let emit = |event| {
-			events.lock().unwrap().push(event);
+			// Viewer lists are for the bubbles beside every stream in the call.
+			if let Event::Voice(voice::Event::StreamViewers { streamer, viewers: ids }) = event {
+				viewers.lock().unwrap().push((streamer, ids));
+			} else {
+				events.lock().unwrap().push(event);
+			}
 			Ok(())
 		};
 		calls
@@ -3184,6 +3198,11 @@ mod tests {
 			3,
 			"other streams' viewers are ignored"
 		);
+		let seen = vec![Id(4), Id(5)];
+		assert_eq!(
+			*viewers.lock().unwrap(),
+			[(Id(2), seen.clone()), (Id(1), seen)]
+		);
 
 		let Frame::Text(delete) = calls
 			.stream_packet(
@@ -3253,8 +3272,14 @@ mod tests {
 			})
 			.unwrap();
 		let events = Mutex::new(Vec::new());
+		let viewers = Mutex::new(Vec::new());
 		let emit = |event| {
-			events.lock().unwrap().push(event);
+			// Viewer lists are for the bubbles beside every stream in the call.
+			if let Event::Voice(voice::Event::StreamViewers { streamer, viewers: ids }) = event {
+				viewers.lock().unwrap().push((streamer, ids));
+			} else {
+				events.lock().unwrap().push(event);
+			}
 			Ok(())
 		};
 		// Another participant's stream is announced by its key: private calls do not set
