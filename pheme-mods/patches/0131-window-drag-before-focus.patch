@@ -1,0 +1,48 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6c18371..5139234 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream
+ 
+ ---
+ 
++## 2026-12-10
++
++### 1.2.5 (Patch 0131)
++- **Window drag on launch/update restart fix (Patch 0131):** Allowed `ViewportCommand::StartDrag` on Windows without requiring `window.has_focus()` (which is only needed on X11), so dragging the title bar works immediately after launch or update restart without clicking another window first.
++
+ ## 2026-12-09
+ 
+ ### 1.2.4 (Patch 0130)
+diff --git a/pheme-src/crates/ui/src/updates.rs b/pheme-src/crates/ui/src/updates.rs
+index 4cbc2bb..7377b35 100644
+--- a/pheme-src/crates/ui/src/updates.rs
++++ b/pheme-src/crates/ui/src/updates.rs
+@@ -809,6 +809,13 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.5",
++		"2026-12-10 · Patch 0131",
++		&[
++			"Window drag on launch/update restart fix (0131): allowed Windows `ViewportCommand::StartDrag` before `window.has_focus()` is set, so you can drag Pheme's title bar immediately after launching or restarting from an update without clicking another window first.",
++		],
++	),
+ 	(
+ 		"1.2.4",
+ 		"2026-12-09 · Patch 0130",
+diff --git a/pheme-src/vendor/egui/egui-winit/src/lib.rs b/pheme-src/vendor/egui/egui-winit/src/lib.rs
+index 28f9421..823c578 100644
+--- a/pheme-src/vendor/egui/egui-winit/src/lib.rs
++++ b/pheme-src/vendor/egui/egui-winit/src/lib.rs
+@@ -2114,7 +2114,8 @@ fn process_viewport_command(
+         }
+         ViewportCommand::StartDrag => {
+             // If `.has_focus()` is not checked on x11 the input will be permanently taken until the app is killed!
+-            if window.has_focus()
++            // On Windows, `drag_window()` activates the window and starts moving cleanly even before `has_focus()` is set.
++            if (cfg!(target_os = "windows") || window.has_focus())
+                 && let Err(err) = window.drag_window()
+             {
+                 log::warn!("{command:?}: {err}");

@@ -5,6 +5,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ---
 
+## 2026-12-10
+
+### 1.2.5 (Patch 0131)
+- **Window drag on launch/update restart fix (Patch 0131):** Allowed `ViewportCommand::StartDrag` on Windows without requiring `window.has_focus()` (which is only needed on X11), so dragging the title bar works immediately after launch or update restart without clicking another window first.
+
 ## 2026-12-09
 
 ### 1.2.4 (Patch 0130)

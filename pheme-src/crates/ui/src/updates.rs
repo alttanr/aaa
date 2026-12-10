@@ -810,6 +810,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.5",
+		"2026-12-10 · Patch 0131",
+		&[
+			"Window drag on launch/update restart fix (0131): allowed Windows `ViewportCommand::StartDrag` before `window.has_focus()` is set, so you can drag Pheme's title bar immediately after launching or restarting from an update without clicking another window first.",
+		],
+	),
+	(
 		"1.2.4",
 		"2026-12-09 · Patch 0130",
 		&[

@@ -2114,7 +2114,8 @@ fn process_viewport_command(
         }
         ViewportCommand::StartDrag => {
             // If `.has_focus()` is not checked on x11 the input will be permanently taken until the app is killed!
-            if window.has_focus()
+            // On Windows, `drag_window()` activates the window and starts moving cleanly even before `has_focus()` is set.
+            if (cfg!(target_os = "windows") || window.has_focus())
                 && let Err(err) = window.drag_window()
             {
                 log::warn!("{command:?}: {err}");
