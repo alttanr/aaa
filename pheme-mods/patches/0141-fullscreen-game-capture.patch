@@ -1,0 +1,718 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index fcc7ce5..0ac38d1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1662,6 +1662,7 @@ dependencies = [
+  "tracing",
+  "url",
+  "windows 0.61.3",
++ "windows 0.62.2",
+  "windows-capture",
+  "windows-core 0.61.2",
+  "windows-core 0.62.2",
+diff --git a/crates/client-core/src/screen.rs b/crates/client-core/src/screen.rs
+index 237bf47..288af2e 100644
+--- a/crates/client-core/src/screen.rs
++++ b/crates/client-core/src/screen.rs
+@@ -3,6 +3,10 @@ use crate::voice;
+ use model::Id;
+ 
+ pub const MAX_SOURCES: usize = 64;
++/// Serein Mods: whole-screen shares always use the fullscreen game capture (Windows Desktop
++/// Duplication). Off, it is used only while a fullscreen program is in front of the shared screen.
++pub static FULLSCREEN_GAME_CAPTURE: std::sync::atomic::AtomicBool =
++	std::sync::atomic::AtomicBool::new(false);
+ pub const MAX_SOURCE_NAME_BYTES: usize = 256;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+diff --git a/crates/discord-voice/Cargo.toml b/crates/discord-voice/Cargo.toml
+index fbe909a..1975eb1 100644
+--- a/crates/discord-voice/Cargo.toml
++++ b/crates/discord-voice/Cargo.toml
+@@ -56,7 +56,8 @@ rayon = "=1.12.0"
+ windows-capture = "=2.0.1"
+ # The `windows-core` that windows-capture is built with, to borrow its frame's COM pointers.
+ capture-windows-core = { package = "windows-core", version = "=0.62.2" }
+-windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_DirectShow", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Wdk_Graphics_Direct3D"] }
++capture-windows = { package = "windows", version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D11"] }
++windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_DirectShow", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+ windows-core = "=0.61.2"
+ windows-future = "=0.2.1"
+ 
+diff --git a/crates/discord-voice/src/screen/capture_windows.rs b/crates/discord-voice/src/screen/capture_windows.rs
+index dc52abf..708abd5 100644
+--- a/crates/discord-voice/src/screen/capture_windows.rs
++++ b/crates/discord-voice/src/screen/capture_windows.rs
+@@ -103,10 +103,60 @@ struct Flags {
+ 	interval: Duration,
+ 	/// The selected quality: a source over the sharing budget is fitted into it.
+ 	quality: tokio::sync::watch::Receiver<CaptureSettings>,
++	/// When the fullscreen game capture last delivered a picture; this capture pauses meanwhile.
++	duplicated: Arc<AtomicU64>,
++	epoch: Instant,
+ }
+ 
+ struct Handler(Flags, Readback);
+ 
++/// How long a picture from the fullscreen game capture keeps the ordinary capture paused.
++const DUPLICATED_RECENTLY: u64 = 300;
++
++fn millis_since(epoch: Instant) -> u64 {
++	u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX).max(1)
++}
++
++/// Copies a mapped picture out, fitted into the selected quality when it is over the sharing
++/// budget. Returns the picture's size and packed BGRA rows.
++fn copy_out(
++	settings: CaptureSettings,
++	width: u32,
++	height: u32,
++	source: &[u8],
++	stride: usize,
++) -> Result<(u32, u32, Vec<u8>), &'static str> {
++	let row_bytes = (width as usize)
++		.checked_mul(4)
++		.ok_or("Captured frame dimensions are invalid")?;
++	if source.len() > MAX_SOURCE_BYTES || stride < row_bytes {
++		return Err("Captured frame stride exceeds the capture limit");
++	}
++	let (picture_width, picture_height) = shared_picture(settings, width, height);
++	let data = if (picture_width, picture_height) == (width, height) {
++		let data_len = row_bytes
++			.checked_mul(height as usize)
++			.ok_or("Captured frame dimensions are invalid")?;
++		let mut data = Vec::with_capacity(data_len);
++		for row in source.chunks_exact(stride).take(height as usize) {
++			data.extend_from_slice(&row[..row_bytes]);
++		}
++		if data.len() != data_len {
++			return Err("Captured frame buffer is incomplete");
++		}
++		data
++	} else {
++		Picture {
++			data: source,
++			width,
++			height,
++			stride,
++		}
++		.scaled(picture_width, picture_height)?
++	};
++	Ok((picture_width, picture_height, data))
++}
++
+ /// Serein Mods: copies captured pictures out of the graphics card.
+ ///
+ /// One staging texture is reused instead of a new one per picture, and the wait for the copy is
+@@ -285,6 +335,368 @@ mod readback {
+ }
+ use readback::{ProcessPriority, Read, Readback};
+ 
++/// Serein Mods: the fullscreen game capture for whole-screen shares.
++///
++/// Some fullscreen games hand their frames to the display without the desktop compositor, so
++/// the ordinary capture sees few of them and the share stutters. Windows Desktop Duplication
++/// reads the display itself. It runs while a fullscreen program is in front of the shared screen,
++/// or always when the owner turns it on, and pauses the ordinary capture only while it delivers
++/// pictures; if it cannot start, the ordinary capture carries on.
++#[allow(unsafe_code)]
++mod duplication {
++	use super::{
++		CaptureSettings, DUPLICATED_RECENTLY, Monitor, RawFrame, copy_out, millis_since,
++		shared_picture,
++	};
++	use capture_windows::Win32::Graphics::Dxgi::{
++		DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
++		DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
++		DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, IDXGIOutputDuplication,
++	};
++	use std::sync::{
++		Arc,
++		atomic::{AtomicBool, AtomicU64, Ordering},
++		mpsc::SyncSender,
++	};
++	use std::time::{Duration, Instant};
++	use windows::Win32::{
++		Foundation::RECT,
++		Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow},
++		UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect},
++	};
++	use windows_capture::{
++		d3d11::StagingTexture,
++		dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat, Error},
++	};
++
++	/// How often the window in front is checked.
++	const CHECK: Duration = Duration::from_millis(500);
++	/// A pointer shape larger than this is ignored (Windows' largest is 256x256 32-bit).
++	const MAX_SHAPE_BYTES: u32 = 256 * 256 * 4;
++
++	/// The ordinary capture's outputs and flags, shared with the fallback.
++	pub(in super::super) struct Shared {
++		pub(in super::super) frames: SyncSender<RawFrame>,
++		pub(in super::super) stop: Arc<AtomicBool>,
++		pub(in super::super) pending: Arc<AtomicBool>,
++		pub(in super::super) quality: tokio::sync::watch::Receiver<CaptureSettings>,
++		pub(in super::super) duplicated: Arc<AtomicU64>,
++		pub(in super::super) epoch: Instant,
++	}
++
++	pub(in super::super) struct Fallback {
++		end: Arc<AtomicBool>,
++		thread: Option<std::thread::JoinHandle<()>>,
++	}
++
++	impl Fallback {
++		pub(in super::super) fn start(monitor: Monitor, id: u64, shared: Shared) -> Self {
++			let end = Arc::new(AtomicBool::new(false));
++			let ending = end.clone();
++			let thread = std::thread::Builder::new()
++				.name("pheme-game-capture".into())
++				.spawn(move || run(monitor, id, &shared, &ending))
++				.ok();
++			Self { end, thread }
++		}
++	}
++
++	impl Drop for Fallback {
++		fn drop(&mut self) {
++			self.end.store(true, Ordering::Release);
++			if let Some(thread) = self.thread.take() {
++				let _ = thread.join();
++			}
++		}
++	}
++
++	fn wanted(id: u64) -> bool {
++		client_core::screen::FULLSCREEN_GAME_CAPTURE.load(Ordering::Relaxed)
++			|| fullscreen_in_front(id)
++	}
++
++	/// Whether the window in front fills the whole shared display, taskbar included.
++	fn fullscreen_in_front(id: u64) -> bool {
++		// SAFETY: read-only queries about the foreground window, with buffers and structs that
++		// live for each call.
++		unsafe {
++			let window = GetForegroundWindow();
++			if window.is_invalid() {
++				return false;
++			}
++			let mut class = [0_u16; 64];
++			let length = usize::try_from(GetClassNameW(window, &mut class)).unwrap_or(0);
++			let class = String::from_utf16_lossy(&class[..length.min(class.len())]);
++			// The desktop and the taskbar also fill a display.
++			if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
++				return false;
++			}
++			let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
++			if monitor.is_invalid() || monitor.0 as usize as u64 != id {
++				return false;
++			}
++			let mut info = MONITORINFO {
++				cbSize: size_of::<MONITORINFO>() as u32,
++				..Default::default()
++			};
++			let mut rect = RECT::default();
++			if !GetMonitorInfoW(monitor, &mut info).as_bool()
++				|| GetWindowRect(window, &mut rect).is_err()
++			{
++				return false;
++			}
++			let screen = info.rcMonitor;
++			rect.left <= screen.left
++				&& rect.top <= screen.top
++				&& rect.right >= screen.right
++				&& rect.bottom >= screen.bottom
++		}
++	}
++
++	fn run(monitor: Monitor, id: u64, shared: &Shared, end: &AtomicBool) {
++		let mut quality = shared.quality.clone();
++		let mut duplication: Option<DxgiDuplicationApi> = None;
++		let mut staging: Option<StagingTexture> = None;
++		let mut pointer = Pointer::default();
++		let mut active = false;
++		let mut checked = Instant::now() - CHECK;
++		let mut interval = Duration::ZERO;
++		let mut next_frame = Instant::now();
++		while !end.load(Ordering::Acquire) && !shared.stop.load(Ordering::Acquire) {
++			if checked.elapsed() >= CHECK {
++				checked = Instant::now();
++				active = wanted(id);
++			}
++			if !active {
++				// Stop duplicating at once, so the display can skip the compositor again.
++				duplication = None;
++				staging = None;
++				std::thread::sleep(Duration::from_millis(100));
++				continue;
++			}
++			if duplication.is_none() {
++				match DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8]) {
++					Ok(started) => {
++						// SAFETY: a plain setter on a live device; failure keeps normal priority.
++						let _ = unsafe { started.dxgi_device().SetGPUThreadPriority(7) };
++						duplication = Some(started);
++						pointer = Pointer::default();
++					}
++					Err(_) => {
++						// Another program in true exclusive fullscreen may refuse it for now.
++						std::thread::sleep(Duration::from_millis(500));
++						continue;
++					}
++				}
++			}
++			let Some(source) = duplication.as_mut() else {
++				continue;
++			};
++			let mut frame = match source.acquire_next_frame(100) {
++				Ok(frame) => frame,
++				Err(Error::Timeout) => continue,
++				Err(_) => {
++					// Lost on a display mode change or fullscreen switch; start again.
++					duplication = None;
++					staging = None;
++					std::thread::sleep(Duration::from_millis(50));
++					continue;
++				}
++			};
++			pointer.update(frame.frame_info(), frame.duplication());
++			let now = Instant::now();
++			let settings = *quality.borrow_and_update();
++			let wanted_interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps.max(1)));
++			if wanted_interval != interval {
++				interval = wanted_interval;
++				next_frame = now;
++			}
++			if now + Duration::from_millis(2) < next_frame
++				|| shared.pending.swap(true, Ordering::AcqRel)
++			{
++				continue;
++			}
++			next_frame = (next_frame + interval).max(now + interval / 2);
++			let (width, height) = (frame.width(), frame.height());
++			let format = frame.texture_desc().Format;
++			if staging.as_ref().is_none_or(|texture| {
++				let desc = texture.desc();
++				(desc.Width, desc.Height, desc.Format) != (width, height, format)
++			}) {
++				staging = StagingTexture::new(frame.device(), width, height, format).ok();
++			}
++			let Some(texture) = staging.as_mut() else {
++				shared.pending.store(false, Ordering::Release);
++				continue;
++			};
++			let picture = frame.buffer_with(texture).ok().and_then(|mut buffer| {
++				let stride = buffer.row_pitch() as usize;
++				copy_out(settings, width, height, buffer.as_raw_buffer(), stride).ok()
++			});
++			let Some((picture_width, picture_height, mut data)) = picture else {
++				shared.pending.store(false, Ordering::Release);
++				continue;
++			};
++			// Duplication leaves the pointer out; draw it where the picture keeps its size.
++			if settings.cursor && shared_picture(settings, width, height) == (width, height) {
++				pointer.draw(&mut data, width, height);
++			}
++			if shared
++				.frames
++				.try_send(RawFrame {
++					width: picture_width,
++					height: picture_height,
++					stride: picture_width as usize * 4,
++					data,
++				})
++				.is_ok()
++			{
++				shared
++					.duplicated
++					.store(millis_since(shared.epoch), Ordering::Release);
++			} else {
++				shared.pending.store(false, Ordering::Release);
++			}
++		}
++		// Hand the share back to the ordinary capture at once.
++		shared.duplicated.store(0, Ordering::Release);
++		let _ = DUPLICATED_RECENTLY;
++	}
++
++	/// The mouse pointer as Desktop Duplication reports it: position and shape arrive apart.
++	#[derive(Default)]
++	struct Pointer {
++		visible: bool,
++		x: i32,
++		y: i32,
++		shape: Vec<u8>,
++		info: Option<DXGI_OUTDUPL_POINTER_SHAPE_INFO>,
++	}
++
++	impl Pointer {
++		fn update(&mut self, frame: &DXGI_OUTDUPL_FRAME_INFO, duplication: &IDXGIOutputDuplication) {
++			if frame.LastMouseUpdateTime != 0 {
++				self.visible = frame.PointerPosition.Visible.as_bool();
++				self.x = frame.PointerPosition.Position.x;
++				self.y = frame.PointerPosition.Position.y;
++			}
++			let size = frame.PointerShapeBufferSize;
++			if size == 0 || size > MAX_SHAPE_BYTES {
++				return;
++			}
++			self.shape.resize(size as usize, 0);
++			let mut required = 0;
++			let mut info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
++			// SAFETY: the buffer holds `size` bytes for the duration of the call.
++			let read = unsafe {
++				duplication.GetFramePointerShape(
++					size,
++					self.shape.as_mut_ptr().cast(),
++					&mut required,
++					&mut info,
++				)
++			};
++			self.info = read.is_ok().then_some(info);
++		}
++
++		/// Draws the pointer onto packed BGRA rows of `width` by `height`.
++		fn draw(&self, data: &mut [u8], width: u32, height: u32) {
++			let Some(info) = self.info.filter(|_| self.visible) else {
++				return;
++			};
++			let pitch = info.Pitch as usize;
++			let kind = info.Type as i32;
++			let monochrome = kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0;
++			// A monochrome shape stacks its AND mask above its XOR mask.
++			let rows = if monochrome { info.Height / 2 } else { info.Height };
++			for row in 0..rows as usize {
++				let y = self.y + row as i32;
++				if y < 0 || y >= height as i32 {
++					continue;
++				}
++				for column in 0..info.Width as usize {
++					let x = self.x + column as i32;
++					if x < 0 || x >= width as i32 {
++						continue;
++					}
++					let at = (y as usize * width as usize + x as usize) * 4;
++					let Some(pixel) = data.get_mut(at..at + 3) else {
++						continue;
++					};
++					if monochrome {
++						let bit = |row: usize| {
++							self.shape
++								.get(row * pitch + column / 8)
++								.is_some_and(|byte| byte & (0x80 >> (column % 8)) != 0)
++						};
++						let (and, xor) = (bit(row), bit(row + rows as usize));
++						for value in pixel.iter_mut() {
++							if !and {
++								*value = 0;
++							}
++							if xor {
++								*value ^= 0xFF;
++							}
++						}
++						continue;
++					}
++					let Some(source) = self.shape.get(row * pitch + column * 4..row * pitch + column * 4 + 4)
++					else {
++						continue;
++					};
++					if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 {
++						let alpha = u16::from(source[3]);
++						for (value, color) in pixel.iter_mut().zip(source) {
++							*value = ((u16::from(*color) * alpha
++								+ u16::from(*value) * (255 - alpha)
++								+ 127) / 255) as u8;
++						}
++					} else if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 {
++						if source[3] == 0 {
++							pixel.copy_from_slice(&source[..3]);
++						} else {
++							for (value, color) in pixel.iter_mut().zip(source) {
++								*value ^= color;
++							}
++						}
++					}
++				}
++			}
++		}
++	}
++
++	#[cfg(test)]
++	mod tests {
++		use super::*;
++
++		#[test]
++		fn the_pointer_is_drawn_inside_the_picture_only() {
++			let mut pointer = Pointer {
++				visible: true,
++				x: -1,
++				y: 1,
++				shape: vec![0, 0, 255, 255, 0, 0, 255, 255],
++				info: Some(DXGI_OUTDUPL_POINTER_SHAPE_INFO {
++					Type: DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32,
++					Width: 2,
++					Height: 1,
++					Pitch: 8,
++					..Default::default()
++				}),
++			};
++			let mut data = vec![0_u8; 2 * 2 * 4];
++			pointer.draw(&mut data, 2, 2);
++			// Only the shape's second column lands on the picture: row 1, column 0, opaque red.
++			assert_eq!(&data[8..12], &[0, 0, 255, 0]);
++			assert!(data[..8].iter().chain(&data[12..]).all(|byte| *byte == 0));
++			pointer.visible = false;
++			let mut hidden = vec![0_u8; 16];
++			pointer.draw(&mut hidden, 2, 2);
++			assert!(hidden.iter().all(|byte| *byte == 0));
++		}
++	}
++}
++
+ impl GraphicsCaptureApiHandler for Handler {
+ 	type Flags = Flags;
+ 	type Error = &'static str;
+@@ -302,6 +714,12 @@ impl GraphicsCaptureApiHandler for Handler {
+ 			control.stop();
+ 			return Ok(());
+ 		}
++		let duplicated = self.0.duplicated.load(Ordering::Acquire);
++		if duplicated != 0
++			&& millis_since(self.0.epoch).saturating_sub(duplicated) < DUPLICATED_RECENTLY
++		{
++			return Ok(());
++		}
+ 		let now = Instant::now();
+ 		let settings = *self.0.quality.borrow_and_update();
+ 		let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
+@@ -332,27 +750,7 @@ impl GraphicsCaptureApiHandler for Handler {
+ 		// local preview and the encoder keep that bound instead of the share failing.
+ 		let (picture_width, picture_height) = shared_picture(settings, width, height);
+ 		let copy = |source: &[u8], stride: usize| {
+-			if source.len() > MAX_SOURCE_BYTES {
+-				return Err("Captured frame stride exceeds the capture limit");
+-			}
+-			if (picture_width, picture_height) == (width, height) {
+-				let data_len = row_bytes
+-					.checked_mul(height as usize)
+-					.ok_or("Captured frame dimensions are invalid")?;
+-				let mut data = Vec::with_capacity(data_len);
+-				for row in source.chunks_exact(stride) {
+-					data.extend_from_slice(&row[..row_bytes]);
+-				}
+-				Ok(data)
+-			} else {
+-				Picture {
+-					data: source,
+-					width,
+-					height,
+-					stride,
+-				}
+-				.scaled(picture_width, picture_height)
+-			}
++			copy_out(settings, width, height, source, stride).map(|(_, _, data)| data)
+ 		};
+ 		// A copy that misses one picture's time is dropped; the next picture replaces it.
+ 		let budget = self.0.interval.clamp(Duration::from_millis(8), Duration::from_millis(50));
+@@ -391,6 +789,8 @@ impl GraphicsCaptureApiHandler for Handler {
+ }
+ 
+ pub(crate) struct Capture {
++	/// Stopped first, so the ordinary capture is never left paused for it.
++	fallback: Option<duplication::Fallback>,
+ 	control: Option<CaptureControl<Handler, &'static str>>,
+ 	audio: Option<audio::Audio>,
+ 	_priority: ProcessPriority,
+@@ -430,6 +830,20 @@ impl Capture {
+ 					.into_iter()
+ 					.find(|monitor| monitor_id(monitor) == id)
+ 					.ok_or("Selected display is no longer available")?;
++				let duplicated = Arc::new(AtomicU64::new(0));
++				let epoch = Instant::now();
++				let fallback = duplication::Fallback::start(
++					monitor,
++					id,
++					duplication::Shared {
++						frames: frames.clone(),
++						stop: stop.clone(),
++						pending: pending.clone(),
++						quality: quality.clone(),
++						duplicated: duplicated.clone(),
++						epoch,
++					},
++				);
+ 				start_item(
+ 					settings,
+ 					quality,
+@@ -438,7 +852,13 @@ impl Capture {
+ 					stop.clone(),
+ 					pending,
+ 					cancel,
++					duplicated,
++					epoch,
+ 				)
++				.map(|mut capture| {
++					capture.fallback = Some(fallback);
++					capture
++				})
+ 			}
+ 			SourceId::Window(id) => {
+ 				let window = Window::enumerate()
+@@ -461,6 +881,8 @@ impl Capture {
+ 					stop.clone(),
+ 					pending,
+ 					cancel,
++					Arc::new(AtomicU64::new(0)),
++					Instant::now(),
+ 				)
+ 			}
+ 			#[allow(unreachable_patterns)] // Portal may be absent from platform-scoped models.
+@@ -631,6 +1053,8 @@ fn start_item<T>(
+ 	stop: Arc<AtomicBool>,
+ 	pending: Arc<AtomicBool>,
+ 	cancel: Arc<AtomicBool>,
++	duplicated: Arc<AtomicU64>,
++	epoch: Instant,
+ ) -> Result<Capture, &'static str>
+ where
+ 	T: NativeSource,
+@@ -656,6 +1080,8 @@ where
+ 		next_frame: Instant::now(),
+ 		interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
+ 		quality,
++		duplicated,
++		epoch,
+ 	};
+ 	let cursor =
+ 		if settings.cursor && GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
+@@ -691,6 +1117,7 @@ where
+ 	);
+ 	let control = Handler::start_free_threaded(native).map_err(|error| start_failure(&error))?;
+ 	Ok(Capture {
++		fallback: None,
+ 		control: Some(control),
+ 		audio: None,
+ 		_priority: ProcessPriority::raise(),
+@@ -700,6 +1127,7 @@ where
+ impl Drop for Capture {
+ 	fn drop(&mut self) {
+ 		self.audio.take();
++		self.fallback.take();
+ 		if let Some(control) = self.control.take() {
+ 			let _ = control.stop();
+ 		}
+diff --git a/crates/ui/src/screen.rs b/crates/ui/src/screen.rs
+index 13d2a1e..cca72c1 100644
+--- a/crates/ui/src/screen.rs
++++ b/crates/ui/src/screen.rs
+@@ -58,6 +58,8 @@ pub struct ScreenUi {
+ 	fps: u32,
+ 	cursor: bool,
+ 	audio: bool,
++	/// Serein Mods: whole-screen shares always use the fullscreen game capture.
++	game_capture: bool,
+ 	/// Serein Mods: the choices last written to disk, `None` until they are loaded (never in
+ 	/// the offline preview or unit tests).
+ 	remembered: Option<Remembered>,
+@@ -85,6 +87,7 @@ impl Default for ScreenUi {
+ 			fps: 30,
+ 			cursor: true,
+ 			audio: cfg!(target_os = "macos"),
++			game_capture: false,
+ 			remembered: None,
+ 		}
+ 	}
+@@ -152,6 +155,9 @@ impl ScreenUi {
+ 				self.fps = saved.fps;
+ 				self.cursor = saved.cursor;
+ 				self.audio = saved.audio;
++				self.game_capture = saved.game_capture;
++				client_core::screen::FULLSCREEN_GAME_CAPTURE
++					.store(saved.game_capture, std::sync::atomic::Ordering::Relaxed);
+ 			}
+ 			self.remembered = Some(saved.unwrap_or_else(|| self.current_choices()));
+ 		}
+@@ -271,6 +277,7 @@ impl ScreenUi {
+ 			fps: self.fps,
+ 			cursor: self.cursor,
+ 			audio: self.audio,
++			game_capture: self.game_capture,
+ 			source: self
+ 				.selected_source()
+ 				.filter(|source| matches!(source.id, SourceId::Display(_) | SourceId::Window(_)))
+@@ -535,6 +542,21 @@ impl ScreenUi {
+ 				&mut self.audio,
+ 			);
+ 		}
++		if cfg!(target_os = "windows") {
++			ui.add_space(6.0);
++			// Applies at once, also to a share that is already live.
++			if crate::design::switch(
++				ui,
++				"Fullscreen game capture",
++				Some("When sharing a whole screen, always use the capture made for fullscreen games. Off, Pheme uses it by itself while a fullscreen program is in front."),
++				&mut self.game_capture,
++			)
++			.changed()
++			{
++				client_core::screen::FULLSCREEN_GAME_CAPTURE
++					.store(self.game_capture, std::sync::atomic::Ordering::Relaxed);
++			}
++		}
+ 		ui.add_space(4.0);
+ 		ui.add(
+ 			egui::Label::new(
+@@ -761,6 +783,7 @@ mod tests {
+ 			fps: 60,
+ 			cursor: false,
+ 			audio: true,
++			game_capture: true,
+ 			source: Some("Display 1".into()),
+ 		};
+ 		assert_eq!(Remembered::parse(&saved.text()), saved);
+@@ -775,6 +798,7 @@ mod tests {
+ 		assert_eq!(junk.resolution, defaults.resolution);
+ 		assert_eq!(junk.fps, defaults.fps);
+ 		assert_eq!(junk.source, None);
++		assert!(!junk.game_capture, "The fullscreen game capture stays automatic");
+ 	}
+ 
+ 	#[test]
+@@ -982,6 +1006,7 @@ struct Remembered {
+ 	fps: u32,
+ 	cursor: bool,
+ 	audio: bool,
++	game_capture: bool,
+ 	/// Name of the screen or window shared last; picked again when it is still there.
+ 	source: Option<String>,
+ }
+@@ -1016,6 +1041,7 @@ impl Remembered {
+ 			fps: defaults.fps,
+ 			cursor: defaults.cursor,
+ 			audio: defaults.audio,
++			game_capture: defaults.game_capture,
+ 			source: None,
+ 		};
+ 		for line in text.lines().take(16) {
+@@ -1045,6 +1071,7 @@ impl Remembered {
+ 				}
+ 				"cursor" => saved.cursor = value == "1",
+ 				"audio" => saved.audio = value == "1",
++				"game_capture" => saved.game_capture = value == "1",
+ 				"source" if !value.is_empty() && value.len() <= Self::MAX_SOURCE_BYTES => {
+ 					saved.source = Some(value.to_owned());
+ 				}
+@@ -1066,10 +1093,11 @@ impl Remembered {
+ 			.map(|name| name.replace(['\r', '\n'], " "))
+ 			.unwrap_or_default();
+ 		format!(
+-			"resolution={resolution}\nfps={}\ncursor={}\naudio={}\nsource={source}\n",
++			"resolution={resolution}\nfps={}\ncursor={}\naudio={}\ngame_capture={}\nsource={source}\n",
+ 			self.fps,
+ 			u8::from(self.cursor),
+ 			u8::from(self.audio),
++			u8::from(self.game_capture),
+ 		)
+ 	}
+ 

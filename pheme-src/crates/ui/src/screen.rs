@@ -58,6 +58,8 @@ pub struct ScreenUi {
 	fps: u32,
 	cursor: bool,
 	audio: bool,
+	/// Serein Mods: whole-screen shares always use the fullscreen game capture.
+	game_capture: bool,
 	/// Serein Mods: the choices last written to disk, `None` until they are loaded (never in
 	/// the offline preview or unit tests).
 	remembered: Option<Remembered>,
@@ -85,6 +87,7 @@ impl Default for ScreenUi {
 			fps: 30,
 			cursor: true,
 			audio: cfg!(target_os = "macos"),
+			game_capture: false,
 			remembered: None,
 		}
 	}
@@ -152,6 +155,9 @@ impl ScreenUi {
 				self.fps = saved.fps;
 				self.cursor = saved.cursor;
 				self.audio = saved.audio;
+				self.game_capture = saved.game_capture;
+				client_core::screen::FULLSCREEN_GAME_CAPTURE
+					.store(saved.game_capture, std::sync::atomic::Ordering::Relaxed);
 			}
 			self.remembered = Some(saved.unwrap_or_else(|| self.current_choices()));
 		}
@@ -271,6 +277,7 @@ impl ScreenUi {
 			fps: self.fps,
 			cursor: self.cursor,
 			audio: self.audio,
+			game_capture: self.game_capture,
 			source: self
 				.selected_source()
 				.filter(|source| matches!(source.id, SourceId::Display(_) | SourceId::Window(_)))
@@ -535,6 +542,21 @@ impl ScreenUi {
 				&mut self.audio,
 			);
 		}
+		if cfg!(target_os = "windows") {
+			ui.add_space(6.0);
+			// Applies at once, also to a share that is already live.
+			if crate::design::switch(
+				ui,
+				"Fullscreen game capture",
+				Some("When sharing a whole screen, always use the capture made for fullscreen games. Off, Pheme uses it by itself while a fullscreen program is in front."),
+				&mut self.game_capture,
+			)
+			.changed()
+			{
+				client_core::screen::FULLSCREEN_GAME_CAPTURE
+					.store(self.game_capture, std::sync::atomic::Ordering::Relaxed);
+			}
+		}
 		ui.add_space(4.0);
 		ui.add(
 			egui::Label::new(
@@ -761,6 +783,7 @@ mod tests {
 			fps: 60,
 			cursor: false,
 			audio: true,
+			game_capture: true,
 			source: Some("Display 1".into()),
 		};
 		assert_eq!(Remembered::parse(&saved.text()), saved);
@@ -775,6 +798,7 @@ mod tests {
 		assert_eq!(junk.resolution, defaults.resolution);
 		assert_eq!(junk.fps, defaults.fps);
 		assert_eq!(junk.source, None);
+		assert!(!junk.game_capture, "The fullscreen game capture stays automatic");
 	}
 
 	#[test]
@@ -982,6 +1006,7 @@ struct Remembered {
 	fps: u32,
 	cursor: bool,
 	audio: bool,
+	game_capture: bool,
 	/// Name of the screen or window shared last; picked again when it is still there.
 	source: Option<String>,
 }
@@ -1016,6 +1041,7 @@ impl Remembered {
 			fps: defaults.fps,
 			cursor: defaults.cursor,
 			audio: defaults.audio,
+			game_capture: defaults.game_capture,
 			source: None,
 		};
 		for line in text.lines().take(16) {
@@ -1045,6 +1071,7 @@ impl Remembered {
 				}
 				"cursor" => saved.cursor = value == "1",
 				"audio" => saved.audio = value == "1",
+				"game_capture" => saved.game_capture = value == "1",
 				"source" if !value.is_empty() && value.len() <= Self::MAX_SOURCE_BYTES => {
 					saved.source = Some(value.to_owned());
 				}
@@ -1066,10 +1093,11 @@ impl Remembered {
 			.map(|name| name.replace(['\r', '\n'], " "))
 			.unwrap_or_default();
 		format!(
-			"resolution={resolution}\nfps={}\ncursor={}\naudio={}\nsource={source}\n",
+			"resolution={resolution}\nfps={}\ncursor={}\naudio={}\ngame_capture={}\nsource={source}\n",
 			self.fps,
 			u8::from(self.cursor),
 			u8::from(self.audio),
+			u8::from(self.game_capture),
 		)
 	}
 

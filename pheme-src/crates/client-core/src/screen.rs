@@ -3,6 +3,10 @@ use crate::voice;
 use model::Id;
 
 pub const MAX_SOURCES: usize = 64;
+/// Serein Mods: whole-screen shares always use the fullscreen game capture (Windows Desktop
+/// Duplication). Off, it is used only while a fullscreen program is in front of the shared screen.
+pub static FULLSCREEN_GAME_CAPTURE: std::sync::atomic::AtomicBool =
+	std::sync::atomic::AtomicBool::new(false);
 pub const MAX_SOURCE_NAME_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
