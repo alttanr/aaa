@@ -436,7 +436,9 @@ impl MessagingUi {
 				);
 			}
 		});
-		self.update_log(ui);
+		if !AAA {
+			self.update_log(ui);
+		}
 		self.aaa_changelog(ui);
 		design::group(
 			ui,
@@ -787,6 +789,13 @@ impl MessagingUi {
 }
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
+	(
+		"1.1.7",
+		"2026-12-09 · Patch 0121",
+		&[
+			"Cleaner Updates page (0121): removed the duplicate Update log section in Pheme builds, keeping only the in-app Changelog.",
+		],
+	),
 	(
 		"1.1.6",
 		"2026-12-09 · Patch 0120",
