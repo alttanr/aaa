@@ -8,6 +8,7 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 ## 2026-12-10
 
 ### Project tidy-up (no app change)
+- The README now tells people to download `pheme-<version>.zip` and run `pheme.exe` instead of `aaa.exe`.
 - `.gitignore` now uses the `pheme-src` / `pheme-mods` folder names, so old build logs, patch backups and the local state file are no longer tracked. The files stay on disk.
 
 ### 1.2.7 (Patches 0133–0135)

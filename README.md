@@ -60,8 +60,8 @@ Discord's official desktop client runs inside **Electron (Chromium + Node.js)** 
 
 ## 🚀 Quick Start
 
-1. **Download** the latest `aaa-v*-Windows-X64.zip` from the [**Releases page**](https://github.com/alttanr/aaa/releases/latest) and extract `aaa.exe`.
-2. **Run `aaa.exe`** and sign in with Discord.
+1. **Download** the latest `pheme-<version>.zip` from the [**Releases page**](https://github.com/alttanr/aaa/releases/latest) and extract `pheme.exe`.
+2. **Run `pheme.exe`** and sign in with Discord.
    - If Windows SmartScreen appears (*"Windows protected your PC"*), click **More info → Run anyway** (the binary is not code-signed).
 3. **Automatic Delta Updates:** Pheme checks for updates on launch and every 6 hours, downloads compact binary delta patches quietly in the background, and applies them on close or via **Restart to update**.
 
@@ -93,6 +93,6 @@ pheme-mods\tools\build-serein.cmd pheme-src "C:\Program Files\Microsoft Visual S
 powershell -ExecutionPolicy Bypass -File pheme-mods\tools\publish-aaa.ps1 -Notes "- Summary of changes"
 ```
 
-Automatically bumps the `1.x.x` semver tag, builds `aaa.exe`, generates a binary delta patch from the previous release via `aaa-delta`, writes `SHA256SUMS.txt`, and triggers the GitHub Actions release workflow.
+Automatically bumps the `1.x.x` semver tag, builds `pheme.exe`, generates a binary delta patch from the previous release via `aaa-delta`, writes `SHA256SUMS.txt`, and triggers the GitHub Actions release workflow.
 
 </details>
