@@ -7,8 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
-### 1.1.8 (Patch 0123)
+### 1.1.8 (Patches 0123–0124)
 - **Moved hidden/no-permission voice channel fix (Patch 0123):** `remove_channels` in `client-core` now preserves the active voice call when `self.placed_in(id)` is true, preventing `Event::Unavailable` for a moved-into hidden/locked channel from wiping `voice.active` and disconnecting the call.
+- **Screenshare DWM & encoder CPU fix (Patch 0124):** Scaled Windows Graphics Capture's `MinimumUpdateIntervalSettings` to `~90%` of the target share FPS instead of `1 ms` (preventing DWM from delivering capture frames at full monitor refresh rate), and added adaptive `1→2→4 ms` backoff to Media Foundation `GetEvent` polling.
 
 ### 1.1.7 (Patches 0121–0122)
 - **Cleaner Updates page (Patch 0121):** Removed the duplicate **Update log** section in Pheme builds, keeping only the in-app **Changelog**.

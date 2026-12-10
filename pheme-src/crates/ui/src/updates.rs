@@ -791,9 +791,10 @@ impl MessagingUi {
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
 		"1.1.8",
-		"2026-12-09 · Patch 0123",
+		"2026-12-09 · Patches 0123–0124",
 		&[
 			"Moved hidden/no-permission voice channel fix (0123): kept the active voice call alive when Event::Unavailable arrives for a channel Discord moved this device into (placed_in), preventing client-core from wiping the call before media connects.",
+			"Screenshare DWM & encoder CPU fix (0124): scaled Windows Graphics Capture's minimum update interval to the target share FPS instead of 1 ms, and added adaptive backoff to Media Foundation event polling.",
 		],
 	),
 	(

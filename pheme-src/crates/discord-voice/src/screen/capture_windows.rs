@@ -494,10 +494,12 @@ where
 		} else {
 			CursorCaptureSettings::WithoutCursor
 		};
-	// An unset interval lets Windows batch pointer-only updates away from the frame rate.
+	// Pace WGC callbacks to ~90% of the target frame interval so DWM does not compose and
+	// deliver capture frames at 144–360 Hz when sharing at 15–60 fps.
+	let min_interval_ms = (900 / u64::from(settings.fps.max(1))).max(1);
 	let minimum_update =
 		if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
-			MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1))
+			MinimumUpdateIntervalSettings::Custom(Duration::from_millis(min_interval_ms))
 		} else {
 			MinimumUpdateIntervalSettings::Default
 		};

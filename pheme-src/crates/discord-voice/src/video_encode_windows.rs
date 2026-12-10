@@ -323,11 +323,13 @@ impl Encoder {
 
 	fn wait_until(&mut self, ready: impl Fn(&Self) -> bool) -> Result<(), &'static str> {
 		let deadline = Instant::now() + Duration::from_millis(250);
+		let mut backoff_ms = 1_u64;
 		while !ready(self) {
 			// SAFETY: Event polling stays on the worker that owns this MFT.
 			let event = unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) };
 			match event {
 				Ok(event) => unsafe {
+					backoff_ms = 1;
 					if event.GetStatus().map_err(|_| FAILED)?.is_err() {
 						return Err(FAILED);
 					}
@@ -342,7 +344,8 @@ impl Encoder {
 					if Instant::now() >= deadline {
 						return Err(FAILED);
 					}
-					std::thread::sleep(Duration::from_millis(1));
+					std::thread::sleep(Duration::from_millis(backoff_ms));
+					backoff_ms = (backoff_ms * 2).min(4);
 				}
 				Err(_) => return Err(FAILED),
 			}

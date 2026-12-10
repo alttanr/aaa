@@ -1,0 +1,63 @@
+diff --git a/crates/discord-voice/src/screen/capture_windows.rs b/crates/discord-voice/src/screen/capture_windows.rs
+index 28240d6..4d71c17 100644
+--- a/crates/discord-voice/src/screen/capture_windows.rs
++++ b/crates/discord-voice/src/screen/capture_windows.rs
+@@ -494,10 +494,12 @@ where
+ 		} else {
+ 			CursorCaptureSettings::WithoutCursor
+ 		};
+-	// An unset interval lets Windows batch pointer-only updates away from the frame rate.
++	// Pace WGC callbacks to ~90% of the target frame interval so DWM does not compose and
++	// deliver capture frames at 144–360 Hz when sharing at 15–60 fps.
++	let min_interval_ms = (900 / u64::from(settings.fps.max(1))).max(1);
+ 	let minimum_update =
+ 		if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
+-			MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1))
++			MinimumUpdateIntervalSettings::Custom(Duration::from_millis(min_interval_ms))
+ 		} else {
+ 			MinimumUpdateIntervalSettings::Default
+ 		};
+diff --git a/crates/discord-voice/src/video_encode_windows.rs b/crates/discord-voice/src/video_encode_windows.rs
+index e0d2e15..f71fd11 100644
+--- a/crates/discord-voice/src/video_encode_windows.rs
++++ b/crates/discord-voice/src/video_encode_windows.rs
+@@ -323,11 +323,13 @@ impl Encoder {
+ 
+ 	fn wait_until(&mut self, ready: impl Fn(&Self) -> bool) -> Result<(), &'static str> {
+ 		let deadline = Instant::now() + Duration::from_millis(250);
++		let mut backoff_ms = 1_u64;
+ 		while !ready(self) {
+ 			// SAFETY: Event polling stays on the worker that owns this MFT.
+ 			let event = unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) };
+ 			match event {
+ 				Ok(event) => unsafe {
++					backoff_ms = 1;
+ 					if event.GetStatus().map_err(|_| FAILED)?.is_err() {
+ 						return Err(FAILED);
+ 					}
+@@ -342,7 +344,8 @@ impl Encoder {
+ 					if Instant::now() >= deadline {
+ 						return Err(FAILED);
+ 					}
+-					std::thread::sleep(Duration::from_millis(1));
++					std::thread::sleep(Duration::from_millis(backoff_ms));
++					backoff_ms = (backoff_ms * 2).min(4);
+ 				}
+ 				Err(_) => return Err(FAILED),
+ 			}
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index c8b821d..ed7bf32 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -791,9 +791,10 @@ impl MessagingUi {
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
+ 	(
+ 		"1.1.8",
+-		"2026-12-09 · Patch 0123",
++		"2026-12-09 · Patches 0123–0124",
+ 		&[
+ 			"Moved hidden/no-permission voice channel fix (0123): kept the active voice call alive when Event::Unavailable arrives for a channel Discord moved this device into (placed_in), preventing client-core from wiping the call before media connects.",
++			"Screenshare DWM & encoder CPU fix (0124): scaled Windows Graphics Capture's minimum update interval to the target share FPS instead of 1 ms, and added adaptive backoff to Media Foundation event polling.",
+ 		],
+ 	),
+ 	(
