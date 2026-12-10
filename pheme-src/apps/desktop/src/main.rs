@@ -6902,13 +6902,16 @@ impl eframe::App for Desktop {
 			// Installing needs a real exit, so this close must not stop at the tray.
 			self.tray_window.quit(ctx);
 		}
+		let visible = ctx.input(|input| {
+			input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
+		});
 		self.state.expire_interaction(std::time::Instant::now());
-		if self.state.interactions.busy() {
+		if visible && self.state.interactions.busy() {
 			ctx.request_repaint_after(Duration::from_millis(250));
 		}
 		self.poll_interaction_files(ctx);
 		self.state.expire_verification();
-		if self.state.verification().is_some() {
+		if visible && self.state.verification().is_some() {
 			ctx.request_repaint_after(Duration::from_secs(1));
 		}
 		if self.login.is_some()
@@ -7149,14 +7152,23 @@ impl eframe::App for Desktop {
 				|| self.hotkeys.push_to_talk_down()
 				|| demo_held);
 		let now = std::time::Instant::now();
-		let chords: Vec<_> = self
-			.messaging
-			.keybinds
-			.chords(model::KeybindAction::PushToTalk)
-			.cloned()
-			.collect();
 		let global = self.messaging.keybinds.global_enabled;
-		let rebound = std::mem::replace(&mut self.ptt_chords, (global, chords)) != self.ptt_chords;
+		let rebound = self.ptt_chords.0 != global
+			|| !self
+				.messaging
+				.keybinds
+				.chords(model::KeybindAction::PushToTalk)
+				.eq(self.ptt_chords.1.iter());
+		if rebound {
+			self.ptt_chords = (
+				global,
+				self.messaging
+					.keybinds
+					.chords(model::KeybindAction::PushToTalk)
+					.cloned()
+					.collect(),
+			);
+		}
 		// Rebinding, or typing in the composer over a keyboard hold, cancels it; only a real
 		// release lingers. A mouse hold is not typing.
 		let mouse_hold = self
@@ -7214,7 +7226,10 @@ impl eframe::App for Desktop {
 			self.voice.stop();
 		}
 		self.sync_tray(ctx);
-		if self.state.voice.active.is_some() {
+		if self.state.voice.active.is_some()
+			&& ctx.input(|input| {
+				input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
+			}) {
 			// Speaking, notices, remote video, devices, hotkeys and deadlines each wake the UI
 			// themselves; this heartbeat only bounds a missed wake, so a call does not repaint at 20 Hz.
 			ctx.request_repaint_after(std::time::Duration::from_secs(1));
