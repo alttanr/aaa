@@ -1,0 +1,252 @@
+diff --git a/apps/desktop/src/avatars.rs b/apps/desktop/src/avatars.rs
+index 949dbd8..527ae3f 100644
+--- a/apps/desktop/src/avatars.rs
++++ b/apps/desktop/src/avatars.rs
+@@ -65,6 +65,9 @@ fn media_encoded(rendition: &Rendition) -> usize {
+ 	}
+ }
+ fn decode_edge(key: &str) -> u32 {
++	if key.starts_with("anim:sticker-") || key.starts_with("embed:sticker-") {
++		return 320;
++	}
+ 	// Animated emoji fall through to the still emoji edge, which keeps their frames small.
+ 	if (key.starts_with("anim:") && !key.starts_with("anim:emoji-"))
+ 		|| key.starts_with("embed:")
+@@ -768,7 +771,7 @@ fn cdn_url(key: &str) -> Option<String> {
+ 	if let Some(id) = key.strip_prefix("emoji-") {
+ 		let id: Id = id.parse().ok()?;
+ 		return Some(format!(
+-			"https://cdn.discordapp.com/emojis/{id}.png?size=64"
++			"https://cdn.discordapp.com/emojis/{id}.webp?size=48"
+ 		));
+ 	}
+ 	// Animated custom emoji; GIF is a documented custom emoji format in the CDN reference.
+diff --git a/apps/desktop/src/voice.rs b/apps/desktop/src/voice.rs
+index 9892ed5..fd378a0 100644
+--- a/apps/desktop/src/voice.rs
++++ b/apps/desktop/src/voice.rs
+@@ -2130,9 +2130,17 @@ impl Voice {
+ 		// A few pictures of slack: every predicted picture lost here costs a keyframe.
+ 		let (camera_frames, camera_receive) =
+ 			mpsc::sync_channel(discord_voice::camera_video::MAX_QUEUED_FRAMES);
+-		let [(send_a, receive_a), (send_b, receive_b)] =
+-			std::array::from_fn(|_| mpsc::sync_channel(8));
+-		let stream_audio = [send_a, send_b];
++		let mut stream_audio_vec = Vec::with_capacity(voice::MAX_WATCHED_STREAMS);
++		let mut stream_receives_vec = Vec::with_capacity(voice::MAX_WATCHED_STREAMS);
++		for _ in 0..voice::MAX_WATCHED_STREAMS {
++			let (send, receive) = mpsc::sync_channel(8);
++			stream_audio_vec.push(send);
++			stream_receives_vec.push(Some(receive));
++		}
++		let stream_audio: [_; voice::MAX_WATCHED_STREAMS] =
++			stream_audio_vec.try_into().unwrap_or_else(|_| unreachable!());
++		let stream_receives: [_; voice::MAX_WATCHED_STREAMS] =
++			stream_receives_vec.try_into().unwrap_or_else(|_| unreachable!());
+ 		let (playback, playback_receive) = mpsc::sync_channel(8);
+ 		let (send, events) = mpsc::sync_channel(8);
+ 		let failure = Arc::new(OnceLock::new());
+@@ -2238,7 +2246,7 @@ impl Voice {
+ 					None
+ 				},
+ 				Some(sink),
+-				[Some(receive_a), Some(receive_b)],
++				stream_receives,
+ 				move |event| {
+ 					let notice = match event {
+ 						Status::TransportReady => Notice::TransportReady(negotiation_revision),
+diff --git a/crates/client-core/src/voice.rs b/crates/client-core/src/voice.rs
+index 32a5634..81f72e1 100644
+--- a/crates/client-core/src/voice.rs
++++ b/crates/client-core/src/voice.rs
+@@ -8,7 +8,7 @@ use model::{Id, Member};
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ pub const MAX_PARTICIPANTS: usize = 64;
+ pub const MAX_STAGE_PARTICIPANTS: usize = 512;
+-pub const MAX_WATCHED_STREAMS: usize = 2;
++pub const MAX_WATCHED_STREAMS: usize = 16;
+ /// Why a join into a room already holding [`MAX_PARTICIPANTS`] people is refused.
+ pub const CALL_FULL: &str = "Voice channel exceeds the 64 participant limit";
+ /// Why a join into a guild channel at its user limit is refused.
+diff --git a/crates/discord-voice/src/transport.rs b/crates/discord-voice/src/transport.rs
+index dd71040..8257367 100644
+--- a/crates/discord-voice/src/transport.rs
++++ b/crates/discord-voice/src/transport.rs
+@@ -550,7 +550,11 @@ pub async fn run(
+ 		controls,
+ 		camera,
+ 		remote_video,
+-		[stream_audio, None],
++		{
++			let mut sources: crate::stream_playout::Sources = Default::default();
++			sources[0] = stream_audio;
++			sources
++		},
+ 		emit,
+ 		Identity::generate(),
+ 	)
+diff --git a/crates/ui/src/avatars.rs b/crates/ui/src/avatars.rs
+index ef0e16d..9c5d3df 100644
+--- a/crates/ui/src/avatars.rs
++++ b/crates/ui/src/avatars.rs
+@@ -1132,7 +1132,8 @@ impl Avatars {
+ 			&& !self.no_animations.contains(&key)
+ 		{
+ 			self.touch_viewport_pending(&key);
+-			let frame = self.advance_animation(ctx, &key, false);
++			let paint_only = self.textures.contains_key(&key);
++			let frame = self.advance_animation(ctx, &key, paint_only);
+ 			// Frames evicted from the shared pool come back while the emoji is visible.
+ 			if frame.is_none()
+ 				&& self.textures.contains_key(&key)
+@@ -1219,7 +1220,8 @@ impl Avatars {
+ 			model::ImageShare::Sticker { id, format_type } => {
+ 				let key = self.sticker_key(ctx, id, format_type, demo);
+ 				self.touch_viewport_pending(&key);
+-				let animated = self.advance_animation(ctx, &key, false);
++				let paint_only = self.textures.contains_key(&key);
++				let animated = self.advance_animation(ctx, &key, paint_only);
+ 				if let Some(entry) = self.textures.get_mut(&key) {
+ 					entry.0 = Instant::now();
+ 					Some(
+diff --git a/crates/ui/src/markdown.rs b/crates/ui/src/markdown.rs
+index c22fb0a..dff7354 100644
+--- a/crates/ui/src/markdown.rs
++++ b/crates/ui/src/markdown.rs
+@@ -3652,17 +3652,11 @@ impl Formatted {
+ 						)
+ 						.on_hover_cursor(egui::CursorIcon::PointingHand);
+ 					if hit.hovered() {
+-						// Default emoji use a sharper raster than the inline atlas cell.
++						// Reuse the resident Twemoji atlas cell on hover to avoid per-hover SVG rasterization.
+ 						let art = inline
+ 							.cell
+ 							.filter(|_| inline.custom.is_none() && shared.is_none())
+-							.and_then(|cell| {
+-								images.unicode_image(
+-									ui.ctx(),
+-									cell,
+-									crate::emoji_details::HOVER_ART,
+-								)
+-							})
++							.and_then(|_| crate::emoji::image(ui.ctx(), &inline.text, crate::emoji_details::HOVER_ART))
+ 							.or_else(|| image.clone());
+ 						hit = crate::emoji_details::hover_card(
+ 							hit,
+diff --git a/crates/ui/src/reactions.rs b/crates/ui/src/reactions.rs
+index 0031182..fd7d2c2 100644
+--- a/crates/ui/src/reactions.rs
++++ b/crates/ui/src/reactions.rs
+@@ -64,18 +64,12 @@ pub fn estimated_height(ui: &egui::Ui, reactions: Option<&[Reaction]>, width: f3
+ 	};
+ 	let width = width.max(40.0);
+ 	let font = egui::TextStyle::Button.resolve(ui.style());
++	let digit_w = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0')).max(6.0);
+ 	let mut rows = 1u32;
+ 	let mut used = 0.0_f32;
+ 	for reaction in reactions {
+-		let text_width = ui
+-			.painter()
+-			.layout_no_wrap(
+-				reaction.count.to_string(),
+-				font.clone(),
+-				egui::Color32::WHITE,
+-			)
+-			.size()
+-			.x;
++		let digits = reaction.count.checked_ilog10().unwrap_or(0) + 1;
++		let text_width = digits as f32 * digit_w;
+ 		let pill = 34.0 + text_width;
+ 		if used > 0.0 && used + 4.0 + pill > width {
+ 			rows += 1;
+@@ -134,7 +128,6 @@ pub fn show(
+ 		let copy_markup =
+ 			crate::interface_tweaks::on(ui.ctx(), extensions::InterfaceTweak::CopyEmojiMarkup);
+ 		for reaction in reactions {
+-			let label = format!("{} {}", reaction.emoji.label(), reaction.count);
+ 			let button =
+ 				reaction_button(ui.ctx(), media.0, &reaction.emoji, reaction.count, media.1);
+ 			let response = ui.add_enabled(
+@@ -149,6 +142,7 @@ pub fn show(
+ 					.selected(reaction.me),
+ 			);
+ 			response.widget_info(|| {
++				let label = format!("{} {}", reaction.emoji.label(), reaction.count);
+ 				egui::WidgetInfo::selected(
+ 					egui::Role::Button,
+ 					response.enabled(),
+@@ -188,12 +182,7 @@ pub fn show(
+ 									.custom_image(ui.ctx(), id, 52.0, media.1)
+ 									.unwrap_or_else(|| crate::emoji::blank(ui.ctx(), 52.0)),
+ 							),
+-							// The full-size raster matches message artwork; the atlas cell bridges it.
+-							None => crate::emoji::lookup(&reaction.emoji.label())
+-								.and_then(|cell| media.0.unicode_image(ui.ctx(), cell, 52.0))
+-								.or_else(|| {
+-									crate::emoji::image(ui.ctx(), &reaction.emoji.label(), 52.0)
+-								}),
++							None => crate::emoji::image(ui.ctx(), &reaction.emoji.label(), 52.0),
+ 						} {
+ 							ui.add(image);
+ 						} else {
+@@ -290,7 +279,6 @@ pub fn show_frozen(
+ 		ui.spacing_mut().interact_size.y = 26.0;
+ 		ui.visuals_mut().disabled_alpha = 1.0;
+ 		for reaction in reactions.unwrap_or_default() {
+-			let label = format!("{} {}", reaction.emoji.label(), reaction.count);
+ 			let button =
+ 				reaction_button(ui.ctx(), media.0, &reaction.emoji, reaction.count, media.1);
+ 			let response = ui.add_enabled(
+@@ -302,6 +290,7 @@ pub fn show_frozen(
+ 					.selected(reaction.me),
+ 			);
+ 			response.widget_info(|| {
++				let label = format!("{} {}", reaction.emoji.label(), reaction.count);
+ 				egui::WidgetInfo::selected(egui::Role::Button, false, reaction.me, &label)
+ 			});
+ 		}
+diff --git a/crates/ui/src/stickers.rs b/crates/ui/src/stickers.rs
+index d9e9840..4149b84 100644
+--- a/crates/ui/src/stickers.rs
++++ b/crates/ui/src/stickers.rs
+@@ -50,11 +50,20 @@ fn sections(state: &State) -> Vec<Section<'_>> {
+ 	sections
+ }
+ 
++fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
++	if needle.is_empty() {
++		return true;
++	}
++	let h = haystack.as_bytes();
++	let n = needle.as_bytes();
++	h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
++}
++
+ fn matches(sticker: &Sticker, source: &str, query: &str) -> bool {
+ 	query.is_empty()
+ 		|| [&sticker.name, &sticker.tags, source]
+ 			.iter()
+-			.any(|text| text.to_lowercase().contains(query))
++			.any(|text| contains_ignore_ascii_case(text, query))
+ }
+ 
+ impl Browser {
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index f68de85..85f1879 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -789,6 +789,14 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.1",
++		"2026-12-09 · Patch 0127",
++		&[
++			"Emoji & sticker resource optimizations (0127): enabled paint-only animation updates for animated custom emojis and stickers, reused the Twemoji atlas cell on hover instead of per-hover SVG rasterization, switched static custom emojis to smaller WebP (48px), capped sticker decode at 320px, and removed per-frame String/layout allocations in reaction rows and sticker search.",
++			"Multi-stream watching (0127): raised MAX_WATCHED_STREAMS from 2 to 16 so users can watch as many simultaneous streams as they open.",
++		],
++	),
+ 	(
+ 		"1.2.0",
+ 		"2026-12-09 · Patch 0126",

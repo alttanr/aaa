@@ -3652,17 +3652,11 @@ impl Formatted {
 						)
 						.on_hover_cursor(egui::CursorIcon::PointingHand);
 					if hit.hovered() {
-						// Default emoji use a sharper raster than the inline atlas cell.
+						// Reuse the resident Twemoji atlas cell on hover to avoid per-hover SVG rasterization.
 						let art = inline
 							.cell
 							.filter(|_| inline.custom.is_none() && shared.is_none())
-							.and_then(|cell| {
-								images.unicode_image(
-									ui.ctx(),
-									cell,
-									crate::emoji_details::HOVER_ART,
-								)
-							})
+							.and_then(|_| crate::emoji::image(ui.ctx(), &inline.text, crate::emoji_details::HOVER_ART))
 							.or_else(|| image.clone());
 						hit = crate::emoji_details::hover_card(
 							hit,

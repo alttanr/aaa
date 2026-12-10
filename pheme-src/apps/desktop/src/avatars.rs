@@ -65,6 +65,9 @@ fn media_encoded(rendition: &Rendition) -> usize {
 	}
 }
 fn decode_edge(key: &str) -> u32 {
+	if key.starts_with("anim:sticker-") || key.starts_with("embed:sticker-") {
+		return 320;
+	}
 	// Animated emoji fall through to the still emoji edge, which keeps their frames small.
 	if (key.starts_with("anim:") && !key.starts_with("anim:emoji-"))
 		|| key.starts_with("embed:")
@@ -768,7 +771,7 @@ fn cdn_url(key: &str) -> Option<String> {
 	if let Some(id) = key.strip_prefix("emoji-") {
 		let id: Id = id.parse().ok()?;
 		return Some(format!(
-			"https://cdn.discordapp.com/emojis/{id}.png?size=64"
+			"https://cdn.discordapp.com/emojis/{id}.webp?size=48"
 		));
 	}
 	// Animated custom emoji; GIF is a documented custom emoji format in the CDN reference.

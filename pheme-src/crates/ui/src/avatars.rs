@@ -1132,7 +1132,8 @@ impl Avatars {
 			&& !self.no_animations.contains(&key)
 		{
 			self.touch_viewport_pending(&key);
-			let frame = self.advance_animation(ctx, &key, false);
+			let paint_only = self.textures.contains_key(&key);
+			let frame = self.advance_animation(ctx, &key, paint_only);
 			// Frames evicted from the shared pool come back while the emoji is visible.
 			if frame.is_none()
 				&& self.textures.contains_key(&key)
@@ -1219,7 +1220,8 @@ impl Avatars {
 			model::ImageShare::Sticker { id, format_type } => {
 				let key = self.sticker_key(ctx, id, format_type, demo);
 				self.touch_viewport_pending(&key);
-				let animated = self.advance_animation(ctx, &key, false);
+				let paint_only = self.textures.contains_key(&key);
+				let animated = self.advance_animation(ctx, &key, paint_only);
 				if let Some(entry) = self.textures.get_mut(&key) {
 					entry.0 = Instant::now();
 					Some(

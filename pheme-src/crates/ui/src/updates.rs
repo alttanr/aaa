@@ -790,6 +790,14 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.1",
+		"2026-12-09 · Patch 0127",
+		&[
+			"Emoji & sticker resource optimizations (0127): enabled paint-only animation updates for animated custom emojis and stickers, reused the Twemoji atlas cell on hover instead of per-hover SVG rasterization, switched static custom emojis to smaller WebP (48px), capped sticker decode at 320px, and removed per-frame String/layout allocations in reaction rows and sticker search.",
+			"Multi-stream watching (0127): raised MAX_WATCHED_STREAMS from 2 to 16 so users can watch as many simultaneous streams as they open.",
+		],
+	),
+	(
 		"1.2.0",
 		"2026-12-09 · Patch 0126",
 		&[

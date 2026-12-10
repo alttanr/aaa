@@ -550,7 +550,11 @@ pub async fn run(
 		controls,
 		camera,
 		remote_video,
-		[stream_audio, None],
+		{
+			let mut sources: crate::stream_playout::Sources = Default::default();
+			sources[0] = stream_audio;
+			sources
+		},
 		emit,
 		Identity::generate(),
 	)

@@ -50,11 +50,20 @@ fn sections(state: &State) -> Vec<Section<'_>> {
 	sections
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+	if needle.is_empty() {
+		return true;
+	}
+	let h = haystack.as_bytes();
+	let n = needle.as_bytes();
+	h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn matches(sticker: &Sticker, source: &str, query: &str) -> bool {
 	query.is_empty()
 		|| [&sticker.name, &sticker.tags, source]
 			.iter()
-			.any(|text| text.to_lowercase().contains(query))
+			.any(|text| contains_ignore_ascii_case(text, query))
 }
 
 impl Browser {

@@ -2130,9 +2130,17 @@ impl Voice {
 		// A few pictures of slack: every predicted picture lost here costs a keyframe.
 		let (camera_frames, camera_receive) =
 			mpsc::sync_channel(discord_voice::camera_video::MAX_QUEUED_FRAMES);
-		let [(send_a, receive_a), (send_b, receive_b)] =
-			std::array::from_fn(|_| mpsc::sync_channel(8));
-		let stream_audio = [send_a, send_b];
+		let mut stream_audio_vec = Vec::with_capacity(voice::MAX_WATCHED_STREAMS);
+		let mut stream_receives_vec = Vec::with_capacity(voice::MAX_WATCHED_STREAMS);
+		for _ in 0..voice::MAX_WATCHED_STREAMS {
+			let (send, receive) = mpsc::sync_channel(8);
+			stream_audio_vec.push(send);
+			stream_receives_vec.push(Some(receive));
+		}
+		let stream_audio: [_; voice::MAX_WATCHED_STREAMS] =
+			stream_audio_vec.try_into().unwrap_or_else(|_| unreachable!());
+		let stream_receives: [_; voice::MAX_WATCHED_STREAMS] =
+			stream_receives_vec.try_into().unwrap_or_else(|_| unreachable!());
 		let (playback, playback_receive) = mpsc::sync_channel(8);
 		let (send, events) = mpsc::sync_channel(8);
 		let failure = Arc::new(OnceLock::new());
@@ -2238,7 +2246,7 @@ impl Voice {
 					None
 				},
 				Some(sink),
-				[Some(receive_a), Some(receive_b)],
+				stream_receives,
 				move |event| {
 					let notice = match event {
 						Status::TransportReady => Notice::TransportReady(negotiation_revision),

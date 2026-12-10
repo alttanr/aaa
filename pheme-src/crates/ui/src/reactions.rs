@@ -64,18 +64,12 @@ pub fn estimated_height(ui: &egui::Ui, reactions: Option<&[Reaction]>, width: f3
 	};
 	let width = width.max(40.0);
 	let font = egui::TextStyle::Button.resolve(ui.style());
+	let digit_w = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0')).max(6.0);
 	let mut rows = 1u32;
 	let mut used = 0.0_f32;
 	for reaction in reactions {
-		let text_width = ui
-			.painter()
-			.layout_no_wrap(
-				reaction.count.to_string(),
-				font.clone(),
-				egui::Color32::WHITE,
-			)
-			.size()
-			.x;
+		let digits = reaction.count.checked_ilog10().unwrap_or(0) + 1;
+		let text_width = digits as f32 * digit_w;
 		let pill = 34.0 + text_width;
 		if used > 0.0 && used + 4.0 + pill > width {
 			rows += 1;
@@ -134,7 +128,6 @@ pub fn show(
 		let copy_markup =
 			crate::interface_tweaks::on(ui.ctx(), extensions::InterfaceTweak::CopyEmojiMarkup);
 		for reaction in reactions {
-			let label = format!("{} {}", reaction.emoji.label(), reaction.count);
 			let button =
 				reaction_button(ui.ctx(), media.0, &reaction.emoji, reaction.count, media.1);
 			let response = ui.add_enabled(
@@ -149,6 +142,7 @@ pub fn show(
 					.selected(reaction.me),
 			);
 			response.widget_info(|| {
+				let label = format!("{} {}", reaction.emoji.label(), reaction.count);
 				egui::WidgetInfo::selected(
 					egui::Role::Button,
 					response.enabled(),
@@ -188,12 +182,7 @@ pub fn show(
 									.custom_image(ui.ctx(), id, 52.0, media.1)
 									.unwrap_or_else(|| crate::emoji::blank(ui.ctx(), 52.0)),
 							),
-							// The full-size raster matches message artwork; the atlas cell bridges it.
-							None => crate::emoji::lookup(&reaction.emoji.label())
-								.and_then(|cell| media.0.unicode_image(ui.ctx(), cell, 52.0))
-								.or_else(|| {
-									crate::emoji::image(ui.ctx(), &reaction.emoji.label(), 52.0)
-								}),
+							None => crate::emoji::image(ui.ctx(), &reaction.emoji.label(), 52.0),
 						} {
 							ui.add(image);
 						} else {
@@ -290,7 +279,6 @@ pub fn show_frozen(
 		ui.spacing_mut().interact_size.y = 26.0;
 		ui.visuals_mut().disabled_alpha = 1.0;
 		for reaction in reactions.unwrap_or_default() {
-			let label = format!("{} {}", reaction.emoji.label(), reaction.count);
 			let button =
 				reaction_button(ui.ctx(), media.0, &reaction.emoji, reaction.count, media.1);
 			let response = ui.add_enabled(
@@ -302,6 +290,7 @@ pub fn show_frozen(
 					.selected(reaction.me),
 			);
 			response.widget_info(|| {
+				let label = format!("{} {}", reaction.emoji.label(), reaction.count);
 				egui::WidgetInfo::selected(egui::Role::Button, false, reaction.me, &label)
 			});
 		}

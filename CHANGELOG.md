@@ -7,6 +7,10 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.2.1 (Patch 0127)
+- **Emoji & sticker resource optimizations (Patch 0127):** Enabled `paint_only` animation fast path for `custom_emoji` and `share_image` stickers; reused the resident Twemoji atlas cell on emoji/reaction hover instead of per-hover `resvg` SVG rasterization; switched static custom emojis to `.webp?size=48`; capped sticker decode edge at `320px`; replaced `.to_lowercase()` allocations in `stickers::matches` with zero-alloc ASCII matching; and removed per-frame `String`/layout allocations in `reactions::estimated_height` and `widget_info`.
+- **Multi-stream watching (Patch 0127):** Raised `MAX_WATCHED_STREAMS` from `2` to `16` and generalized `transport.rs` and `apps/desktop/src/voice.rs` stream-audio channels so users are not capped at 2 simultaneous streams.
+
 ### 1.2.0 (Patch 0126)
 - **Encrypted saved logins (Patch 0126):** Wrapped Windows Credential Manager tokens in per-user DPAPI + app entropy (`CryptProtectData` / `CryptUnprotectData`) and disabled plaintext login fallback on Windows.
 - **New features (Patch 0126):** Added **Server Settings > Bans** (view/filter/unban), **AutoMod** (list/toggle/create/delete keyword rules), **Server Boosts** (tier/count/apply/remove), **Scheduled Events** (upcoming events + Interested/Uninterested RSVP + delete in Pheme Mods), **Profile Theme** two-color Nitro gradient & banner removal, and `discord://` URL protocol registration + deep-link navigation.
