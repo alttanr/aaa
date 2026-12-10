@@ -1739,6 +1739,9 @@ fn is_function_key_name(key: &str) -> bool {
 	pub fn hold_demo_images(&mut self) {
 		self.avatars.hold_demo_images = true;
 	}
+	pub fn release_hidden(&mut self) {
+		self.avatars.release_hidden();
+	}
 	pub fn take_avatar_requests(&mut self) -> Vec<String> {
 		self.avatars.take_requests()
 	}

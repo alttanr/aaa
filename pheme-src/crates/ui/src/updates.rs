@@ -811,9 +811,10 @@ impl MessagingUi {
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
 		"1.2.7",
-		"2026-12-10 · Patch 0133",
+		"2026-12-10 · Patches 0133–0135",
 		&[
-			"Sticker display fix (0133): fixed `Budget::legacy(320)` rejecting 320x320 stickers at the 256px/512KB avatar cap (regression from 0127), raised `embed:sticker-` download limit to `MAX_ANIMATED_ENCODED`, and added midpoint fallback rendering in `render_lottie` when frame 0 is transparent.",
+			"Sticker display fix (0133–0134): fixed `Budget::legacy(320)` rejecting 320x320 stickers at the 256px/512KB avatar cap (regression from 0127), raised `embed:sticker-` download limit to `MAX_ANIMATED_ENCODED`, and added midpoint fallback rendering in `render_lottie` when frame 0 is transparent.",
+			"Lower idle & font RAM usage (0135): purged transient CPU image buffers (`sources`, `fits`, and idle animation frames) immediately when hidden to tray or minimized, and avoided duplicating heavy fallback font faces (CJK/Noto/default) in `fonts::add_on_accent`.",
 		],
 	),
 	(

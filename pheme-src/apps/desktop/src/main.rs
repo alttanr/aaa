@@ -6947,6 +6947,9 @@ impl eframe::App for Desktop {
 			&& ctx.input(|input| {
 				input.viewport().minimized != Some(true) && input.viewport().occluded != Some(true)
 			});
+		if !visible {
+			self.messaging.release_hidden();
+		}
 		self.state.expire_interaction(std::time::Instant::now());
 		if visible && self.state.interactions.busy() {
 			ctx.request_repaint_after(Duration::from_millis(250));

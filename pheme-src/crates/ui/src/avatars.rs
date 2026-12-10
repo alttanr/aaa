@@ -328,6 +328,28 @@ impl Avatars {
 			.map(|(_, texture)| texture.id())
 			.or_else(|| self.media.texture_id(&media::Rendition::parse(key)?))
 	}
+	pub fn release_hidden(&mut self) {
+		if self.sources.is_empty()
+			&& self.fits.is_empty()
+			&& self.animations.is_empty()
+			&& self.active_animations.is_empty()
+		{
+			return;
+		}
+		let mut freed = self.source_bytes + self.fit_bytes;
+		self.sources.clear();
+		self.source_bytes = 0;
+		self.fits.clear();
+		self.fit_bytes = 0;
+		self.active_animations.clear();
+		self.next_paint_only = None;
+		for animation in self.animations.values() {
+			freed = freed.saturating_add(animation.bytes);
+		}
+		self.animations.clear();
+		freed = freed.saturating_add(self.media.release_idle(Instant::now() + IDLE_TEXTURES));
+		self.freed_bytes = self.freed_bytes.saturating_add(freed);
+	}
 	pub fn set_animation(&mut self, enabled: bool) {
 		if self.animate_gifs == enabled {
 			return;
