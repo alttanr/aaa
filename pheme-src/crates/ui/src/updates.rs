@@ -810,6 +810,14 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.10",
+		"2026-12-10 · Patches 0140–0141",
+		&[
+			"Smoother screen sharing of fullscreen games (0140): frame timing is back to upstream Serein's, and frame copies run at high priority on the graphics card while you share.",
+			"Fullscreen game capture (0141): whole-screen shares switch to Windows Desktop Duplication while a fullscreen program is in front. A new switch in the screen share options makes it always on.",
+		],
+	),
+	(
 		"1.2.9",
 		"2026-12-10 · Patches 0138–0139",
 		&[
