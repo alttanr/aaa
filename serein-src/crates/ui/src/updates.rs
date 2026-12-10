@@ -788,6 +788,24 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.1.2",
+		"2026-12-09 · Patches 0109–0112",
+		&[
+			"Double-click + to upload (0109, #1415): double-clicking the composer + button opens the file picker.",
+			"Faster Windows process detection (0110, #1417): enumerates Windows processes natively without spawning tasklist.exe.",
+			"Server banner header contrast (0111, #1419): light server-name text and consistent shadows when a server banner is enabled.",
+			"System taskbar theme tray icon (0112, #1403): tray icon follows the system taskbar light/dark theme.",
+		],
+	),
+	(
+		"1.1.1",
+		"2026-12-09 · Patches 0107–0108",
+		&[
+			"Ignore legacy date tags on 1.x.x (0107): prevents v1.1.x from downgrading to legacy v1.20261209.x releases.",
+			"Exact semibold banner measurement (0108): measures the Reconnect banner text and button with the rendered semibold font.",
+		],
+	),
+	(
 		"Pheme 1.1.0",
 		"2026-12-09 · Patches 0100–0105",
 		&[

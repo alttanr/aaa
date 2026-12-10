@@ -92,6 +92,13 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/ui/src/voice.rs`
 - **Bug fixed:** Replaced `FontId::proportional` measurement with `WidgetText::into_galley` on the `design::semibold` `RichText` so the centered banner label and **Reconnect** button width match the rendered font.
 
+### `0109`–`0112` — Upstream `ViceVerse-cz/Serein` Merged Fixes & Features (2026-12-09)
+- `0109-upstream-double-click-upload.patch` (`#1415`): Double-click `+` button opens the file picker.
+- `0110-upstream-windows-processes-no-tasklist.patch` (`#1417`): Native Windows process enumeration without spawning `tasklist.exe`.
+- `0111-upstream-banner-server-name-color.patch` (`#1419`): Light server name color and consistent shadows with server banners.
+- `0112-upstream-tray-taskbar-theme.patch` (`#1403`): Tray icon follows system taskbar theme.
+- **Bridge release:** Published `v1.20261209.7` (`10.8 MB` delta from `v1.20261209.6`) delivering the `1.1.1` binary so legacy `1.20261209.x` installs migrate automatically onto `1.1.x`.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

@@ -2982,7 +2982,10 @@ impl MessagingUi {
 			.show(ui, |ui| {
 				let rect = ui.max_rect();
 				backdrop = Some((
-					ui.painter().add(egui::Shape::Noop),
+					(
+						ui.painter().add(egui::Shape::Noop),
+						ui.painter().add(egui::Shape::Noop),
+					),
 					rect.expand2(egui::vec2(16.0, 0.0)),
 				));
 				ui.horizontal_centered(|ui| {
@@ -3161,7 +3164,7 @@ impl MessagingUi {
 			});
 		if self.banner_rows > 0
 			&& let Some(art) = art
-			&& let Some((under_name, header)) = backdrop
+			&& let Some(((under_name, under_shade), header)) = backdrop
 			&& let Some((list, offset)) = self.channel_list_view
 		{
 			let top = list.top() - offset;
@@ -3185,8 +3188,8 @@ impl MessagingUi {
 					let fade = 1.0 - bar(offset.max(0.0));
 					let seen = header.intersect(frame);
 					if fade > 0.0 && seen.is_positive() {
-						// One mesh carries the image, its shade and the rounded corner of the
-						// surface the lists sit on, which a plain image would square off.
+						// The image mesh keeps the rounded corner of the surface the lists
+						// sit on; the shade is a separate layer so transparent texels are covered too.
 						let radius = if design::has_window_background(ui) {
 							0.0
 						} else {
@@ -3203,30 +3206,42 @@ impl MessagingUi {
 						}
 						outline.extend([seen.right_top(), seen.right_bottom(), seen.left_bottom()]);
 						let mut mesh = egui::Mesh::with_texture(texture.id());
+						let mut scrim = egui::Mesh::default();
+						let level = (255.0 * fade) as u8;
 						for pos in std::iter::once(seen.center()).chain(outline) {
 							let at = (pos - frame.min) / frame.size();
 							let shade = 150.0 / 255.0
 								* fade
 								* (1.0 - (pos.y - header.top()) / header.height()).clamp(0.0, 1.0);
-							let level = (255.0 * fade * (1.0 - shade)) as u8;
 							mesh.vertices.push(egui::epaint::Vertex {
 								pos,
 								uv: uv.min + at * uv.size(),
 								color: egui::Color32::from_rgba_premultiplied(
-									level,
-									level,
-									level,
-									(255.0 * fade) as u8,
+									level, level, level, level,
+								),
+							});
+							scrim.vertices.push(egui::epaint::Vertex {
+								pos,
+								uv: egui::Pos2::ZERO,
+								color: egui::Color32::from_rgba_premultiplied(
+									0,
+									0,
+									0,
+									(shade * 255.0) as u8,
 								),
 							});
 						}
 						let rim = mesh.vertices.len() as u32 - 1;
 						for point in 1..=rim {
 							mesh.add_triangle(0, point, point % rim + 1);
+							scrim.add_triangle(0, point, point % rim + 1);
 						}
 						ui.painter()
 							.with_clip_rect(header)
 							.set(under_name, egui::Shape::mesh(mesh));
+						ui.painter()
+							.with_clip_rect(header)
+							.set(under_shade, egui::Shape::mesh(scrim));
 					}
 				}
 				Err(_) => listed.set(
@@ -4981,12 +4996,15 @@ impl MessagingUi {
                         let direct = can_attach
                             && self.interface_tweak_on(extensions::InterfaceTweak::DirectUploadButton);
                         let pointer_upload = direct && attach.clicked_by(egui::PointerButton::Primary);
-                        if pointer_upload {
+                        let double_upload = !direct
+                            && can_attach
+                            && attach.double_clicked();
+                        if pointer_upload || double_upload {
                             self.attach_requested = true;
                         }
-                        let menu = if direct {
+                        let menu = if direct || double_upload {
                             egui::Popup::menu(&attach).open_memory(
-                                if pointer_upload {
+                                if pointer_upload || double_upload {
                                     Some(egui::SetOpenCommand::Bool(false))
                                 } else if attach.secondary_clicked() || attach.clicked() {
                                     Some(egui::SetOpenCommand::Bool(true))
@@ -12461,12 +12479,14 @@ mod composer_tests {
 	#[test]
 	fn direct_upload_button_chooses_files_and_preserves_the_add_menu() {
 		use egui::PointerButton::{Primary, Secondary};
-		for (direct, button, key, expected) in [
-			(false, Some(Primary), None, (false, true)),
-			(true, Some(Primary), None, (true, false)),
-			(true, Some(Secondary), None, (false, true)),
-			(true, None, Some(egui::Key::Enter), (false, true)),
-			(true, None, Some(egui::Key::Space), (false, true)),
+		for (direct, clicks, button, key, expected) in [
+			(false, 1, Some(Primary), None, (false, true)),
+			(false, 2, Some(Primary), None, (true, false)),
+			(true, 1, Some(Primary), None, (true, false)),
+			(true, 2, Some(Primary), None, (true, false)),
+			(true, 1, Some(Secondary), None, (false, true)),
+			(true, 1, None, Some(egui::Key::Enter), (false, true)),
+			(true, 1, None, Some(egui::Key::Space), (false, true)),
 		] {
 			let ctx = egui::Context::default();
 			ctx.enable_accesskit();
@@ -12507,17 +12527,19 @@ mod composer_tests {
 				((bounds.y0 + bounds.y1) / 2.0) as f32,
 			);
 			if let Some(button) = button {
-				for pressed in [true, false] {
-					frame(vec![
-						egui::Event::PointerMoved(pos),
-						egui::Event::PointerButton {
-							pos,
-							button,
-							pressed,
-							modifiers: egui::Modifiers::NONE,
-						},
-					])
-					.drop_without_applying_deltas();
+				for _ in 0..clicks {
+					for pressed in [true, false] {
+						frame(vec![
+							egui::Event::PointerMoved(pos),
+							egui::Event::PointerButton {
+								pos,
+								button,
+								pressed,
+								modifiers: egui::Modifiers::NONE,
+							},
+						])
+						.drop_without_applying_deltas();
+					}
 				}
 			} else {
 				use egui::accesskit::{Action, ActionRequest, TreeId};
@@ -12550,7 +12572,7 @@ mod composer_tests {
 			assert_eq!(
 				(view.attach_requested, egui::Popup::is_any_open(&ctx)),
 				expected,
-				"tweak enabled: {direct}, button: {button:?}, key: {key:?}",
+				"tweak enabled: {direct}, clicks: {clicks}, button: {button:?}, key: {key:?}",
 			);
 		}
 	}

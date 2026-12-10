@@ -7,6 +7,12 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.1.2 (Patches 0109–0112)
+- **Double-click `+` to upload (Patch 0109, #1415):** Double-clicking the composer `+` button opens the file picker directly.
+- **Faster Windows process detection (Patch 0110, #1417):** Enumerates Windows processes natively without spawning `tasklist.exe`.
+- **Server banner header contrast (Patch 0111, #1419):** Uses light server-name text and consistent shadows when a server banner is enabled.
+- **System taskbar theme tray icon (Patch 0112, #1403):** Tray icon now follows the system taskbar light/dark theme.
+
 ### 1.1.1 (Patches 0107–0108)
 - **Ignore legacy date tags on 1.x.x (Patch 0107):** `select_release` now ignores legacy `1.YYYYMMDD.N` releases when running a `1.x.x` build so `v1.1.0+` never tries to downgrade to `v1.20261209.6`.
 - **Exact semibold banner measurement (Patch 0108):** Measures the Reconnect to Last VC banner label and button using the actual `design::semibold` font so text is centered accurately without clipping.
