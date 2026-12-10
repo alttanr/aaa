@@ -1,0 +1,214 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index e626884..6c18371 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream
+ 
+ ## 2026-12-09
+ 
++### 1.2.4 (Patch 0130)
++- **Compact in-app changelog (Patch 0130):** The Updates page now shows only the newest 3 versions by default, with a toggle button to view the full changelog history.
++- **Lower fullscreen CPU usage (Patch 0130):** Routes `steady_refresh_rate` repaints through `paint_only_requester` instead of full UI layout/tessellation passes, disables desktop transparency and blur while fullscreen to allow Windows direct scanout, and skips hidden `paint_backdrop` passes in fullscreen.
++- **Smoother window motion on captured screens (Patch 0130):** Widened WGC `on_frame_arrived` early-arrival tolerance to `interval / 4` when `MinimumUpdateIntervalSettings` is active so paced frames at 15–60 FPS are not dropped to half frame rate.
++
+ ### 1.2.3 (Patch 0129)
+ - **Voice message input/output device fix (Patch 0129):** Wired Voice & Video's selected `voice_input` and `voice_output` devices into voice message recording (`mods_net.rs`) and audio playback (`audio/streaming.rs`) instead of always opening the OS default device.
+ 
+diff --git a/pheme-src/apps/desktop/src/main.rs b/pheme-src/apps/desktop/src/main.rs
+index 91d9a25..088306a 100644
+--- a/pheme-src/apps/desktop/src/main.rs
++++ b/pheme-src/apps/desktop/src/main.rs
+@@ -6467,7 +6467,8 @@ impl Desktop {
+ 	}
+ 	fn sync_window_effects(&mut self, ctx: &egui::Context) {
+ 		let effects = ui::design::window_effects();
+-		let user_transparent = self.transparency_available && effects_transparent();
++		let is_fullscreen = self.window.fullscreen().is_some();
++		let user_transparent = !is_fullscreen && self.transparency_available && effects_transparent();
+ 		// The custom Linux title bar keeps alpha only while floating so its rounded corners clip
+ 		// cleanly; maximized/fullscreen/native-decoration windows stay opaque for direct scanout.
+ 		let custom_alpha = {
+@@ -6506,7 +6507,7 @@ impl Desktop {
+ 				window_blur.set_rounded_shape(shape);
+ 			}
+ 			// Only the user's own effect settings enable blur, not the custom title bar's alpha.
+-			window_blur.set_enabled(effects_transparent() && effects.2 > 0);
++			window_blur.set_enabled(!is_fullscreen && effects_transparent() && effects.2 > 0);
+ 		}
+ 	}
+ 	/// Frame period of the display the window is on; egui otherwise assumes 60 Hz.
+@@ -6807,6 +6808,17 @@ impl eframe::App for Desktop {
+ 		if !ok {
+ 			return false;
+ 		}
++		let steady_delay = (self.messaging.steady_refresh_rate
++			&& ctx.input(|input| {
++				input.focused
++					&& input.viewport().minimized != Some(true)
++					&& input.viewport().occluded != Some(true)
++			}))
++		.then(|| self.frame_period().unwrap_or(Duration::from_millis(16)) / 2);
++		let next = match (next, steady_delay) {
++			(Some(a), Some(b)) => Some(a.min(b)),
++			(a, b) => a.or(b),
++		};
+ 		if let Some(delay) = next
+ 			&& let Some(presenter) = paint_only_requester(frame)
+ 		{
+@@ -7262,19 +7274,24 @@ impl eframe::App for Desktop {
+ 		}
+ 		// Variable refresh rate displays follow the focused window's presents, so redrawing only on
+ 		// change swings them between their limits and flickers (#889). The opt-in steady rate asks
+-		// for the next frame within half a refresh: a Fifo present blocks until the next refresh
+-		// anyway, and a surface that stops blocking (locked or occluded) cannot spin a core.
++		// for the next frame within half a refresh in `ui` (via `paint_only_requester` where
++		// available) so idle steady-refresh frames do not re-run layout and tessellation.
++	}
++	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
++		let ctx = ui.ctx().clone();
+ 		if self.messaging.steady_refresh_rate
+ 			&& ctx.input(|input| {
+ 				input.focused
+ 					&& input.viewport().minimized != Some(true)
+ 					&& input.viewport().occluded != Some(true)
+ 			}) {
+-			ctx.request_repaint_after(self.frame_period().unwrap_or(Duration::from_millis(16)) / 2);
++			let delay = self.frame_period().unwrap_or(Duration::from_millis(16)) / 2;
++			if let Some(presenter) = paint_only_requester(frame) {
++				presenter.request_after(delay);
++			} else {
++				ctx.request_repaint_after(delay);
++			}
+ 		}
+-	}
+-	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+-		let ctx = ui.ctx().clone();
+ 		self.messaging.begin_animation_pass(
+ 			ctx.cumulative_pass_nr(),
+ 			paint_only_requester(frame).is_some(),
+@@ -7296,7 +7313,9 @@ impl eframe::App for Desktop {
+ 				std::mem::take(&mut input.raw.dropped_files),
+ 			)
+ 		});
+-		ui::design::paint_backdrop(&ctx);
++		if self.window.fullscreen().is_none() {
++			ui::design::paint_backdrop(&ctx);
++		}
+ 		// A history page loading while browsing must not refuse a paste or drop.
+ 		let upload_allowed = self.state.user.is_some()
+ 			&& self.state.gateway_connected
+diff --git a/pheme-src/crates/discord-voice/src/screen/capture_windows.rs b/pheme-src/crates/discord-voice/src/screen/capture_windows.rs
+index ae871b2..96b1880 100644
+--- a/pheme-src/crates/discord-voice/src/screen/capture_windows.rs
++++ b/pheme-src/crates/discord-voice/src/screen/capture_windows.rs
+@@ -101,6 +101,7 @@ struct Flags {
+ 	pending: Arc<AtomicBool>,
+ 	next_frame: Instant,
+ 	interval: Duration,
++	minimum_update_supported: bool,
+ 	/// The selected quality: a source over the sharing budget is fitted into it.
+ 	quality: tokio::sync::watch::Receiver<CaptureSettings>,
+ }
+@@ -131,7 +132,12 @@ impl GraphicsCaptureApiHandler for Handler {
+ 			self.0.interval = interval;
+ 			self.0.next_frame = now;
+ 		}
+-		if now + Duration::from_millis(2) < self.0.next_frame
++		let early_tolerance = if self.0.minimum_update_supported {
++			self.0.interval / 4
++		} else {
++			Duration::from_millis(2)
++		};
++		if now + early_tolerance < self.0.next_frame
+ 			|| self.0.pending.swap(true, Ordering::AcqRel)
+ 		{
+ 			return Ok(());
+@@ -478,12 +484,15 @@ where
+ 	request_access(&cancel)?;
+ 	// The item conversion can still refuse the source (a protected window, for example).
+ 	item.probe()?;
++	let minimum_update_supported =
++		GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false);
+ 	let flags = Flags {
+ 		frames,
+ 		stop,
+ 		pending,
+ 		next_frame: Instant::now(),
+ 		interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
++		minimum_update_supported,
+ 		quality,
+ 	};
+ 	let cursor =
+@@ -497,12 +506,11 @@ where
+ 	// Pace WGC callbacks to at most ~2 fps above the target share FPS so DWM does not
+ 	// compose and deliver capture frames at full monitor refresh rate.
+ 	let min_interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps.saturating_add(2).max(1)));
+-	let minimum_update =
+-		if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
+-			MinimumUpdateIntervalSettings::Custom(min_interval)
+-		} else {
+-			MinimumUpdateIntervalSettings::Default
+-		};
++	let minimum_update = if minimum_update_supported {
++		MinimumUpdateIntervalSettings::Custom(min_interval)
++	} else {
++		MinimumUpdateIntervalSettings::Default
++	};
+ 	let native = Settings::new(
+ 		item,
+ 		cursor,
+diff --git a/pheme-src/crates/ui/src/updates.rs b/pheme-src/crates/ui/src/updates.rs
+index eb8d66f..4cbc2bb 100644
+--- a/pheme-src/crates/ui/src/updates.rs
++++ b/pheme-src/crates/ui/src/updates.rs
+@@ -756,8 +756,13 @@ impl MessagingUi {
+ 			return;
+ 		}
+ 		let colors = design::palette(ui);
++		let show_all_id = ui.scope_id().with("aaa-changelog-show-all");
++		let mut show_all = ui
++			.ctx()
++			.data_mut(|d| d.get_temp::<bool>(show_all_id).unwrap_or(false));
++		let limit = if show_all { AAA_CHANGELOG.len() } else { 3 };
+ 		design::group(ui, "Changelog", |ui| {
+-			for (index, (version, date, items)) in AAA_CHANGELOG.iter().enumerate() {
++			for (index, (version, date, items)) in AAA_CHANGELOG.iter().take(limit).enumerate() {
+ 				if index > 0 {
+ 					design::card_divider(ui);
+ 				}
+@@ -784,11 +789,35 @@ impl MessagingUi {
+ 					}
+ 				});
+ 			}
++			if AAA_CHANGELOG.len() > 3 {
++				design::card_divider(ui);
++				let label = if show_all {
++					"Show recent 3 versions only".to_owned()
++				} else {
++					format!(
++						"Show full changelog ({} older versions)",
++						AAA_CHANGELOG.len() - 3
++					)
++				};
++				if design::text_action(ui, &label).clicked() {
++					show_all = !show_all;
++					ui.ctx().data_mut(|d| d.insert_temp(show_all_id, show_all));
++				}
++			}
+ 		});
+ 	}
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.4",
++		"2026-12-09 · Patch 0130",
++		&[
++			"Compact in-app changelog (0130): shows only the newest 3 versions by default on the Updates page, with a button to expand the full changelog.",
++			"Lower fullscreen CPU usage (0130): routes steady-refresh repaints through paint-only frames instead of full UI layout/tessellation, disables window transparency/blur while fullscreen for direct scanout, and skips hidden fullscreen backdrop painting.",
++			"Smoother window motion on captured screens (0130): widened WGC callback arrival tolerance to 25% of the frame interval so paced capture frames are no longer dropped at half FPS.",
++		],
++	),
+ 	(
+ 		"1.2.3",
+ 		"2026-12-09 · Patch 0129",

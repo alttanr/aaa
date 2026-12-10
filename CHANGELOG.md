@@ -7,6 +7,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.2.4 (Patch 0130)
+- **Compact in-app changelog (Patch 0130):** The Updates page now shows only the newest 3 versions by default, with a toggle button to view the full changelog history.
+- **Lower fullscreen CPU usage (Patch 0130):** Routes `steady_refresh_rate` repaints through `paint_only_requester` instead of full UI layout/tessellation passes, disables desktop transparency and blur while fullscreen to allow Windows direct scanout, and skips hidden `paint_backdrop` passes in fullscreen.
+- **Smoother window motion on captured screens (Patch 0130):** Widened WGC `on_frame_arrived` early-arrival tolerance to `interval / 4` when `MinimumUpdateIntervalSettings` is active so paced frames at 15–60 FPS are not dropped to half frame rate.
+
 ### 1.2.3 (Patch 0129)
 - **Voice message input/output device fix (Patch 0129):** Wired Voice & Video's selected `voice_input` and `voice_output` devices into voice message recording (`mods_net.rs`) and audio playback (`audio/streaming.rs`) instead of always opening the OS default device.
 

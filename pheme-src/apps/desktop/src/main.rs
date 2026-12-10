@@ -6467,7 +6467,8 @@ impl Desktop {
 	}
 	fn sync_window_effects(&mut self, ctx: &egui::Context) {
 		let effects = ui::design::window_effects();
-		let user_transparent = self.transparency_available && effects_transparent();
+		let is_fullscreen = self.window.fullscreen().is_some();
+		let user_transparent = !is_fullscreen && self.transparency_available && effects_transparent();
 		// The custom Linux title bar keeps alpha only while floating so its rounded corners clip
 		// cleanly; maximized/fullscreen/native-decoration windows stay opaque for direct scanout.
 		let custom_alpha = {
@@ -6506,7 +6507,7 @@ impl Desktop {
 				window_blur.set_rounded_shape(shape);
 			}
 			// Only the user's own effect settings enable blur, not the custom title bar's alpha.
-			window_blur.set_enabled(effects_transparent() && effects.2 > 0);
+			window_blur.set_enabled(!is_fullscreen && effects_transparent() && effects.2 > 0);
 		}
 	}
 	/// Frame period of the display the window is on; egui otherwise assumes 60 Hz.
@@ -6807,6 +6808,17 @@ impl eframe::App for Desktop {
 		if !ok {
 			return false;
 		}
+		let steady_delay = (self.messaging.steady_refresh_rate
+			&& ctx.input(|input| {
+				input.focused
+					&& input.viewport().minimized != Some(true)
+					&& input.viewport().occluded != Some(true)
+			}))
+		.then(|| self.frame_period().unwrap_or(Duration::from_millis(16)) / 2);
+		let next = match (next, steady_delay) {
+			(Some(a), Some(b)) => Some(a.min(b)),
+			(a, b) => a.or(b),
+		};
 		if let Some(delay) = next
 			&& let Some(presenter) = paint_only_requester(frame)
 		{
@@ -7262,19 +7274,24 @@ impl eframe::App for Desktop {
 		}
 		// Variable refresh rate displays follow the focused window's presents, so redrawing only on
 		// change swings them between their limits and flickers (#889). The opt-in steady rate asks
-		// for the next frame within half a refresh: a Fifo present blocks until the next refresh
-		// anyway, and a surface that stops blocking (locked or occluded) cannot spin a core.
+		// for the next frame within half a refresh in `ui` (via `paint_only_requester` where
+		// available) so idle steady-refresh frames do not re-run layout and tessellation.
+	}
+	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+		let ctx = ui.ctx().clone();
 		if self.messaging.steady_refresh_rate
 			&& ctx.input(|input| {
 				input.focused
 					&& input.viewport().minimized != Some(true)
 					&& input.viewport().occluded != Some(true)
 			}) {
-			ctx.request_repaint_after(self.frame_period().unwrap_or(Duration::from_millis(16)) / 2);
+			let delay = self.frame_period().unwrap_or(Duration::from_millis(16)) / 2;
+			if let Some(presenter) = paint_only_requester(frame) {
+				presenter.request_after(delay);
+			} else {
+				ctx.request_repaint_after(delay);
+			}
 		}
-	}
-	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-		let ctx = ui.ctx().clone();
 		self.messaging.begin_animation_pass(
 			ctx.cumulative_pass_nr(),
 			paint_only_requester(frame).is_some(),
@@ -7296,7 +7313,9 @@ impl eframe::App for Desktop {
 				std::mem::take(&mut input.raw.dropped_files),
 			)
 		});
-		ui::design::paint_backdrop(&ctx);
+		if self.window.fullscreen().is_none() {
+			ui::design::paint_backdrop(&ctx);
+		}
 		// A history page loading while browsing must not refuse a paste or drop.
 		let upload_allowed = self.state.user.is_some()
 			&& self.state.gateway_connected

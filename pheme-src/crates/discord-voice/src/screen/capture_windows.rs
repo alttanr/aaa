@@ -101,6 +101,7 @@ struct Flags {
 	pending: Arc<AtomicBool>,
 	next_frame: Instant,
 	interval: Duration,
+	minimum_update_supported: bool,
 	/// The selected quality: a source over the sharing budget is fitted into it.
 	quality: tokio::sync::watch::Receiver<CaptureSettings>,
 }
@@ -131,7 +132,12 @@ impl GraphicsCaptureApiHandler for Handler {
 			self.0.interval = interval;
 			self.0.next_frame = now;
 		}
-		if now + Duration::from_millis(2) < self.0.next_frame
+		let early_tolerance = if self.0.minimum_update_supported {
+			self.0.interval / 4
+		} else {
+			Duration::from_millis(2)
+		};
+		if now + early_tolerance < self.0.next_frame
 			|| self.0.pending.swap(true, Ordering::AcqRel)
 		{
 			return Ok(());
@@ -478,12 +484,15 @@ where
 	request_access(&cancel)?;
 	// The item conversion can still refuse the source (a protected window, for example).
 	item.probe()?;
+	let minimum_update_supported =
+		GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false);
 	let flags = Flags {
 		frames,
 		stop,
 		pending,
 		next_frame: Instant::now(),
 		interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
+		minimum_update_supported,
 		quality,
 	};
 	let cursor =
@@ -497,12 +506,11 @@ where
 	// Pace WGC callbacks to at most ~2 fps above the target share FPS so DWM does not
 	// compose and deliver capture frames at full monitor refresh rate.
 	let min_interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps.saturating_add(2).max(1)));
-	let minimum_update =
-		if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
-			MinimumUpdateIntervalSettings::Custom(min_interval)
-		} else {
-			MinimumUpdateIntervalSettings::Default
-		};
+	let minimum_update = if minimum_update_supported {
+		MinimumUpdateIntervalSettings::Custom(min_interval)
+	} else {
+		MinimumUpdateIntervalSettings::Default
+	};
 	let native = Settings::new(
 		item,
 		cursor,

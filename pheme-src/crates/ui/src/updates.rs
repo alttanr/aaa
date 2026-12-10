@@ -756,8 +756,13 @@ impl MessagingUi {
 			return;
 		}
 		let colors = design::palette(ui);
+		let show_all_id = ui.scope_id().with("aaa-changelog-show-all");
+		let mut show_all = ui
+			.ctx()
+			.data_mut(|d| d.get_temp::<bool>(show_all_id).unwrap_or(false));
+		let limit = if show_all { AAA_CHANGELOG.len() } else { 3 };
 		design::group(ui, "Changelog", |ui| {
-			for (index, (version, date, items)) in AAA_CHANGELOG.iter().enumerate() {
+			for (index, (version, date, items)) in AAA_CHANGELOG.iter().take(limit).enumerate() {
 				if index > 0 {
 					design::card_divider(ui);
 				}
@@ -784,11 +789,35 @@ impl MessagingUi {
 					}
 				});
 			}
+			if AAA_CHANGELOG.len() > 3 {
+				design::card_divider(ui);
+				let label = if show_all {
+					"Show recent 3 versions only".to_owned()
+				} else {
+					format!(
+						"Show full changelog ({} older versions)",
+						AAA_CHANGELOG.len() - 3
+					)
+				};
+				if design::text_action(ui, &label).clicked() {
+					show_all = !show_all;
+					ui.ctx().data_mut(|d| d.insert_temp(show_all_id, show_all));
+				}
+			}
 		});
 	}
 }
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
+	(
+		"1.2.4",
+		"2026-12-09 · Patch 0130",
+		&[
+			"Compact in-app changelog (0130): shows only the newest 3 versions by default on the Updates page, with a button to expand the full changelog.",
+			"Lower fullscreen CPU usage (0130): routes steady-refresh repaints through paint-only frames instead of full UI layout/tessellation, disables window transparency/blur while fullscreen for direct scanout, and skips hidden fullscreen backdrop painting.",
+			"Smoother window motion on captured screens (0130): widened WGC callback arrival tolerance to 25% of the frame interval so paced capture frames are no longer dropped at half FPS.",
+		],
+	),
 	(
 		"1.2.3",
 		"2026-12-09 · Patch 0129",
