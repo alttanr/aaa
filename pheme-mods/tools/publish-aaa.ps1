@@ -109,9 +109,23 @@ $zipName = "pheme-$version.zip"
 $zip = Join-Path $out $zipName
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $stage 'pheme.exe') -DestinationPath $zip -CompressionLevel Optimal
+$compatStage = Join-Path $out 'stage-compat'
+New-Item -ItemType Directory -Force $compatStage | Out-Null
+Copy-Item $built (Join-Path $compatStage 'aaa.exe') -Force
+$compatZipName = "aaa-$tag-Windows-X64.zip"
+$compatZip = Join-Path $out $compatZipName
+if (Test-Path $compatZip) { Remove-Item $compatZip -Force }
+Compress-Archive -Path (Join-Path $compatStage 'aaa.exe') -DestinationPath $compatZip -CompressionLevel Optimal
+Remove-Item $compatStage -Recurse -Force
 Remove-Item $stage -Recurse -Force
 $sha = { param($path) (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant() }
-$lines = @("$(& $sha $zip)  $zipName", "$(& $sha $built)  pheme-$tag-Windows-X64.exe")
+$builtHash = & $sha $built
+$lines = @(
+	"$(& $sha $zip)  $zipName",
+	"$(& $sha $compatZip)  $compatZipName",
+	"$builtHash  pheme-$tag-Windows-X64.exe",
+	"$builtHash  aaa-$tag-Windows-X64.exe"
+)
 $mb = (Get-Item $zip).Length / 1MB
 Say ("Packed {0} ({1:N1} MB)" -f $zipName, $mb)
 if ((Get-Item $zip).Length -ge 95MB) { throw 'The zip is too close to GitHub''s 100 MB push limit. Rebuild with -Small.' }
@@ -121,7 +135,7 @@ $kept = Join-Path $Archive $tag
 New-Item -ItemType Directory -Force $kept | Out-Null
 Copy-Item $built (Join-Path $kept 'pheme.exe') -Force
 # Patch from the newest earlier release, when its exe is still here.
-$patch = $null
+$patches = @()
 $previous = @(git ls-remote --tags $remote 'v1.*' 2>$null | ForEach-Object { ($_ -split 'refs/tags/')[-1] } |
 	Where-Object { $_ -match '^v1\.\d+\.\d+$' -and $_ -ne $tag } |
 	Sort-Object { if ([int](($_ -split '\.')[1]) -lt 10000) { 1 } else { 0 } }, { [version]($_.Substring(1)) } -Descending) | Select-Object -First 1
@@ -135,27 +149,32 @@ if ($previousExe -and (Test-Path $previousExe)) {
 	Say "Making a patch from $previous"
 	& $Delta make $previousExe $built $patch
 	if ($LASTEXITCODE -ne 0) { throw 'Making the patch failed.' }
-	if ((Get-Item $patch).Length -ge (Get-Item $zip).Length) {
-		Say 'The patch is no smaller than the zip; publishing the zip only.'
-		Remove-Item $patch
-		$patch = $null
-	} else {
+	if ((Get-Item $patch).Length -lt (Get-Item $zip).Length) {
+		$patches += $patch
 		$lines += "$(& $sha $patch)  $patchName"
+		$compatPatchName = "aaa-$tag-from-$previous.patch"
+		$compatPatch = Join-Path $out $compatPatchName
+		Copy-Item $patch $compatPatch -Force
+		$patches += $compatPatch
+		$lines += "$(& $sha $compatPatch)  $compatPatchName"
+	} else {
+		Say 'The patch is no smaller than the zip; publishing the zips only.'
+		Remove-Item $patch
 	}
 } elseif ($previous) {
-	Say "No local copy of $previous (looked in $Archive); publishing the zip only."
+	Say "No local copy of $previous (looked in $Archive); publishing the zips only."
 }
 $sums = Join-Path $out 'SHA256SUMS.txt'
 [IO.File]::WriteAllText($sums, ($lines -join "`n") + "`n")
 
 # --- 5. Publish -------------------------------------------------------------------------------
 if ($NoPublish) { Say "Not published (-NoPublish). Files: $out"; return }
-$body = if ($Notes) { $Notes } else { "- aaa $version" }
+$body = if ($Notes) { $Notes } else { "- pheme $version" }
 $upload = Join-Path $out 'upload'
 if (Test-Path $upload) { Remove-Item $upload -Recurse -Force }
 New-Item -ItemType Directory -Force $upload | Out-Null
-Copy-Item $zip, $sums $upload
-if ($patch) { Copy-Item $patch $upload }
+Copy-Item $zip, $compatZip, $sums $upload
+foreach ($p in $patches) { Copy-Item $p $upload }
 # GitHub runs a pushed branch's own workflow files, so the upload carries the release workflow.
 $workflows = Join-Path $upload '.github\workflows'
 New-Item -ItemType Directory -Force $workflows | Out-Null

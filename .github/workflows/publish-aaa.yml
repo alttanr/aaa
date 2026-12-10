@@ -43,18 +43,23 @@ jobs:
           fi
           ver="${tag#v}"
           zip="pheme-${ver}.zip"
+          compat_zip="aaa-${tag}-Windows-X64.zip"
           test -f "$zip"
-          # An optional patch from the previous release: pheme-<tag>-from-<previous tag>.patch.
-          patch="$(ls | grep -E "^(pheme|aaa)-${tag//./\\.}-from-v1\.[0-9]+\.[0-9]+\.patch$" || true)"
-          expected="SHA256SUMS.txt ${zip} notes.md${patch:+ $patch} tag.txt "
-          test "$(ls | LC_ALL=C sort | tr '\n' ' ')" = "$(echo $expected | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')"
-          # The pheme-<tag>-Windows-X64.exe line is for checking a patched result; that file is not uploaded.
+          test -f "$compat_zip"
           sha256sum -c --ignore-missing SHA256SUMS.txt
           grep -q " ${zip}\$" SHA256SUMS.txt
-          if [ -n "$patch" ]; then grep -q " ${patch}\$" SHA256SUMS.txt; fi
+          grep -q " ${compat_zip}\$" SHA256SUMS.txt
           unzip -Z1 "$zip" | grep -qx 'pheme.exe'
           test "$(unzip -Z1 "$zip" | wc -l)" -eq 1
-          gh release create "$tag" "$zip" SHA256SUMS.txt ${patch:+"$patch"} \
+          unzip -Z1 "$compat_zip" | grep -qx 'aaa.exe'
+          test "$(unzip -Z1 "$compat_zip" | wc -l)" -eq 1
+          patches=()
+          for p in *.patch; do
+            [ -e "$p" ] || continue
+            grep -q " ${p}\$" SHA256SUMS.txt
+            patches+=("$p")
+          done
+          gh release create "$tag" "$zip" "$compat_zip" SHA256SUMS.txt "${patches[@]}" \
             --repo "$GITHUB_REPOSITORY" --title "Pheme ${ver}" --notes-file notes.md --target main
 
       - name: Remove the upload branch

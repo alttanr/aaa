@@ -36,20 +36,27 @@ enum PreviewImage {
 const SHORTCODE_MAX: usize = 80;
 
 fn shortcode_emoji(name: &str) -> Option<&'static str> {
-	static TABLE: std::sync::OnceLock<HashMap<String, &'static str>> = std::sync::OnceLock::new();
+	use std::borrow::Cow;
+	static TABLE: std::sync::OnceLock<HashMap<Cow<'static, str>, &'static str>> =
+		std::sync::OnceLock::new();
 	let table = TABLE.get_or_init(|| {
 		let mut table = HashMap::new();
 		for (emoji, primary, aliases) in crate::emoji_picker::discord_names() {
 			for name in std::iter::once(*primary).chain(aliases.split(',')) {
 				if !name.is_empty() {
-					table.entry(name.to_ascii_lowercase()).or_insert(*emoji);
+					let key = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+						Cow::Owned(name.to_ascii_lowercase())
+					} else {
+						Cow::Borrowed(name)
+					};
+					table.entry(key).or_insert(*emoji);
 				}
 			}
 		}
 		table
 	});
 	if name.bytes().any(|b| b.is_ascii_uppercase()) {
-		table.get(&name.to_ascii_lowercase()).copied()
+		table.get(name.to_ascii_lowercase().as_str()).copied()
 	} else {
 		table.get(name).copied()
 	}

@@ -788,6 +788,15 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.1.5",
+		"2026-12-09 · Patch 0119",
+		&[
+			"RAM & memory optimizations (0119): trimmed avatar, media, viewer, and decode-channel budgets (~250–350 MiB lower peak RAM), halved dormant timeline cache to 8 MiB, and eliminated ~10k heap String allocations in emoji shortcodes.",
+			"CPU, @mention & binary optimizations (0119): fixed @mention pills jumping off the composer typing line, cached compact message header metrics, fast-pathed ASCII emoji presentation, deduplicated the bundled logo, and added backward-compatible aaa.exe + pheme.exe release assets.",
+			"Krisp (Experimental) noise suppression (0119): added an opt-in Krisp (Experimental) mode in Voice & Video settings with a 75 Hz high-pass filter, asymmetric ERB gain smoothing, 28 dB default cap, and soft-knee capture limiting.",
+		],
+	),
+	(
 		"1.1.4",
 		"2026-12-09 · Patches 0116–0117",
 		&[

@@ -13,11 +13,39 @@ const RECENT: usize = 8;
 /// DeepFilterNet's output trails its input by three hops and RNNoise's by one.
 const BEHIND: usize = 2;
 
+/// 2nd-order Butterworth 75 Hz high-pass filter at 48 kHz (strips DC, thumps, and hum).
+#[derive(Default)]
+struct BiquadHpf {
+	x1: f32,
+	x2: f32,
+	y1: f32,
+	y2: f32,
+}
+impl BiquadHpf {
+	const B0: f32 = 0.993_082_04;
+	const B1: f32 = -1.986_164_1;
+	const B2: f32 = 0.993_082_04;
+	const A1: f32 = -1.986_116_2;
+	const A2: f32 = 0.986_211_9;
+
+	#[inline]
+	fn process(&mut self, x: f32) -> f32 {
+		let y = Self::B0 * x + Self::B1 * self.x1 + Self::B2 * self.x2
+			- Self::A1 * self.y1 - Self::A2 * self.y2;
+		self.x2 = self.x1;
+		self.x1 = x;
+		self.y2 = self.y1;
+		self.y1 = y;
+		y
+	}
+}
+
 pub struct Echo {
 	processor: AudioProcessing,
 	gain: Option<AudioProcessing>,
 	noise: Option<Box<DenoiseState<'static>>>,
 	deep: Option<Box<DeepFilterNet>>,
+	hpf: BiquadHpf,
 	budget: Budget,
 	/// The last denoiser inputs while automatic selection runs DeepFilterNet, oldest first.
 	recent: Box<[[f32; 480]; RECENT]>,
@@ -106,6 +134,7 @@ impl Echo {
 			gain: None,
 			noise: None,
 			deep: None,
+			hpf: BiquadHpf::default(),
 			budget: Budget::new(),
 			recent: Box::new([[0.0; 480]; RECENT]),
 			queued: None,
@@ -126,7 +155,7 @@ impl Echo {
 		}
 		let (rnnoise, deep) = match settings.suppression {
 			NoiseSuppression::RnNoise => (true, false),
-			NoiseSuppression::DeepFilterNet => (false, true),
+			NoiseSuppression::DeepFilterNet | NoiseSuppression::KrispExperimental => (false, true),
 			NoiseSuppression::Auto => (self.budget.exceeded, !self.budget.exceeded),
 			NoiseSuppression::Off | NoiseSuppression::WebRtc => (false, false),
 		};
@@ -143,12 +172,14 @@ impl Echo {
 			// Low and Moderate cap the attenuation so some room sound remains; High runs the
 			// full model; Very high adds its post-filter, which attenuates very noisy
 			// sections further.
+			let experimental = settings.suppression == NoiseSuppression::KrispExperimental;
 			let (limit_db, post_filter) = match settings.suppression_level {
 				0 => (12.0, 0.0),
-				1 => (24.0, 0.0),
-				2 => (100.0, 0.0),
+				1 => (if experimental { 22.0 } else { 24.0 }, 0.0),
+				2 => (if experimental { 28.0 } else { 100.0 }, 0.0),
 				_ => (100.0, 0.02),
 			};
+			deep.set_experimental(experimental);
 			deep.set_attenuation_limit(limit_db);
 			deep.set_post_filter(post_filter);
 		} else {
@@ -236,9 +267,15 @@ impl Echo {
 		frame: &mut [f32; 960],
 		time_noise: bool,
 	) -> Result<Duration, &'static str> {
+		let experimental = self.settings.suppression == NoiseSuppression::KrispExperimental;
 		for sample in frame.iter_mut() {
 			*sample = if sample.is_finite() {
-				sample.clamp(-1.0, 1.0)
+				let clamped = sample.clamp(-1.0, 1.0);
+				if experimental {
+					self.hpf.process(clamped)
+				} else {
+					clamped
+				}
 			} else {
 				0.0
 			};
@@ -304,7 +341,17 @@ impl Echo {
 		}
 		for sample in frame {
 			*sample = if sample.is_finite() {
-				sample.clamp(-1.0, 1.0)
+				if experimental {
+					let s = *sample;
+					let a = s.abs();
+					if a > 0.9 {
+						s.signum() * (0.9 + 0.1 * ((a - 0.9) * 10.0).tanh())
+					} else {
+						s
+					}
+				} else {
+					sample.clamp(-1.0, 1.0)
+				}
 			} else {
 				0.0
 			};

@@ -19,11 +19,11 @@ pub const MAX_FRAMES: usize = 240;
 const SIZING: [&str; 7] = [
 	"width", "height", "size", "format", "quality", "animated", "fit",
 ];
-const INLINE_STILL_BYTES: usize = 64 * 1024 * 1024;
-const INLINE_STILLS: usize = 384;
-const INLINE_FRAME_BYTES: usize = 64 * 1024 * 1024;
-const INLINE_ANIMATIONS: usize = 96;
-const VIEWER_BYTES: usize = 128 * 1024 * 1024;
+const INLINE_STILL_BYTES: usize = 24 * 1024 * 1024;
+const INLINE_STILLS: usize = 192;
+const INLINE_FRAME_BYTES: usize = 24 * 1024 * 1024;
+const INLINE_ANIMATIONS: usize = 48;
+const VIEWER_BYTES: usize = 48 * 1024 * 1024;
 const SLOTS: usize = 2048;
 const CANONICAL: usize = 4096;
 const HELD: usize = 4;
@@ -33,7 +33,7 @@ const CROWDED_RETRY: Duration = Duration::from_secs(30);
 const DIM: f32 = 48.0;
 const SPOILER_BLUR_EDGE: usize = 24;
 // Keep recent scroll-back cheap without retaining a day's inline image textures.
-const IDLE_TEXTURES: Duration = Duration::from_secs(60);
+const IDLE_TEXTURES: Duration = Duration::from_secs(25);
 
 /// Downscales an image to a tiny bounded grid and runs two separable box-blur passes so
 /// GPU bilinear filtering presents a smooth, unrecognizable blurred spoiler preview.

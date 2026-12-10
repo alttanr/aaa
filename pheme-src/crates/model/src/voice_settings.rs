@@ -57,6 +57,8 @@ pub enum NoiseSuppression {
 	RnNoise,
 	WebRtc,
 	DeepFilterNet,
+	/// Experimental Krisp-style DSP: 75 Hz HPF, asymmetric ERB gain smoothing, and soft-knee limiting.
+	KrispExperimental,
 	/// DeepFilterNet while this device keeps up with it, RNNoise once it does not.
 	#[default]
 	Auto,
@@ -66,7 +68,7 @@ impl NoiseSuppression {
 	/// keeps transmitting this long past its release delay, so the end of a word gets out.
 	pub const fn extra_delay(self) -> std::time::Duration {
 		std::time::Duration::from_millis(match self {
-			Self::DeepFilterNet | Self::Auto => 20,
+			Self::DeepFilterNet | Self::KrispExperimental | Self::Auto => 20,
 			Self::Off | Self::RnNoise | Self::WebRtc => 0,
 		})
 	}

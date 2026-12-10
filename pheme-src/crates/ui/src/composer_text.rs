@@ -385,8 +385,19 @@ impl Layout {
 					g.size().x + 6.0 + if icon.is_some() { size } else { 0.0 }
 				});
 				// One blank glyph forms an unbroken inline object, even at a row break.
-				// Expand its character slots below, so native selection/copy/undo use wire text.
-				job.append(" ", 0.0, emoji::inline_format(ui, slot, size));
+				// Keep Body font metrics for text pills via extra_letter_spacing so @mentions stay on the typing baseline.
+				let placeholder_format = if label.is_some() {
+					let space_w = ui.fonts_mut(|f| f.glyph_width(&font, ' '));
+					egui::TextFormat {
+						font_id: font.clone(),
+						color: Color32::TRANSPARENT,
+						extra_letter_spacing: (slot - space_w).max(0.0),
+						..Default::default()
+					}
+				} else {
+					emoji::inline_format(ui, slot, size)
+				};
+				job.append(" ", 0.0, placeholder_format);
 				self.inlines.push(Inline {
 					source: source..source + count,
 					projected,

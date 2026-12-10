@@ -21,6 +21,8 @@ pub struct DeepFilterNet {
 	/// Share of the noisy signal mixed back in, which caps the attenuation.
 	noisy_share: f32,
 	post_filter: f32,
+	experimental: bool,
+	prev_gains: [f32; BANDS],
 }
 impl Default for DeepFilterNet {
 	fn default() -> Self {
@@ -36,7 +38,13 @@ impl DeepFilterNet {
 			spectra: Box::new([[Complex32::ZERO; dsp::SPECTRUM]; TAPS]),
 			noisy_share: 0.0,
 			post_filter: 0.0,
+			experimental: false,
+			prev_gains: [1.0; BANDS],
 		}
+	}
+
+	pub fn set_experimental(&mut self, enabled: bool) {
+		self.experimental = enabled;
 	}
 
 	/// Caps noise attenuation at `decibels`, leaving some room sound; 100 or more removes
@@ -61,6 +69,7 @@ impl DeepFilterNet {
 		self.features = Features::new();
 		self.network.reset();
 		self.spectra.fill([Complex32::ZERO; dsp::SPECTRUM]);
+		self.prev_gains = [1.0; BANDS];
 	}
 
 	/// Replaces `frame` with the suppressed audio of the frame 30 ms earlier.
@@ -73,6 +82,17 @@ impl DeepFilterNet {
 		let (mut gains, mut filters) = ([0.0; BANDS], [[0.0; COEFFICIENTS]; FILTERED]);
 		self.network
 			.forward(&bands, &bins, &mut gains, &mut filters);
+
+		if self.experimental {
+			// Asymmetric gain smoothing (fast attack, smooth release) + per-band gain floor
+			// prevents metallic consonant chop and musical noise.
+			for (g, prev) in gains.iter_mut().zip(&mut self.prev_gains) {
+				let target = g.max(self.noisy_share);
+				let alpha = if target > *prev { 0.65 } else { 0.25 };
+				*prev += alpha * (target - *prev);
+				*g = *prev;
+			}
+		}
 
 		let noisy = &self.spectra[TAPS - 1 - LOOKAHEAD];
 		let mut enhanced = *noisy;
@@ -89,7 +109,7 @@ impl DeepFilterNet {
 		if self.post_filter > 0.0 {
 			post_filter(noisy, &mut enhanced, self.post_filter);
 		}
-		if self.noisy_share > 0.0 {
+		if !self.experimental && self.noisy_share > 0.0 {
 			for (enhanced, noisy) in enhanced.iter_mut().zip(noisy) {
 				*enhanced = *enhanced * (1.0 - self.noisy_share) + noisy * self.noisy_share;
 			}

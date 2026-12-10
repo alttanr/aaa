@@ -191,22 +191,35 @@ pub(crate) fn lookup(text: &str) -> Option<usize> {
 /// colours them in plain-text names as messages do. Emoji-default and explicit text forms stay.
 pub(crate) fn presentation(text: &str) -> std::borrow::Cow<'_, str> {
 	use unicode_segmentation::UnicodeSegmentation as _;
+	if text.is_ascii() {
+		return std::borrow::Cow::Borrowed(text);
+	}
 	let bare = |grapheme: &str| {
 		grapheme.chars().nth(1).is_none()
 			&& !egui::epaint::text::has_emoji_presentation(grapheme)
 			&& lookup(grapheme).is_some()
 	};
-	if text.is_ascii() || !text.graphemes(true).any(bare) {
-		return std::borrow::Cow::Borrowed(text);
-	}
-	let mut marked = String::with_capacity(text.len() + 3);
-	for grapheme in text.graphemes(true) {
-		marked.push_str(grapheme);
+	let mut marked: Option<String> = None;
+	let mut prefix_end = 0usize;
+	for (idx, grapheme) in text.grapheme_indices(true) {
 		if bare(grapheme) {
-			marked.push('\u{fe0f}');
+			let out = marked.get_or_insert_with(|| {
+				let mut s = String::with_capacity(text.len() + 3);
+				s.push_str(&text[..prefix_end]);
+				s
+			});
+			out.push_str(grapheme);
+			out.push('\u{fe0f}');
+		} else if let Some(out) = marked.as_mut() {
+			out.push_str(grapheme);
+		} else {
+			prefix_end = idx + grapheme.len();
 		}
 	}
-	std::borrow::Cow::Owned(marked)
+	match marked {
+		Some(out) => std::borrow::Cow::Owned(out),
+		None => std::borrow::Cow::Borrowed(text),
+	}
 }
 
 pub(crate) fn image(ctx: &Context, text: &str, size: f32) -> Option<Image<'static>> {

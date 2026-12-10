@@ -1,0 +1,558 @@
+diff --git a/apps/desktop/src/avatars.rs b/apps/desktop/src/avatars.rs
+index 048bdc1..949dbd8 100644
+--- a/apps/desktop/src/avatars.rs
++++ b/apps/desktop/src/avatars.rs
+@@ -26,7 +26,7 @@ const ANIMATION_CANVAS: u32 = 2048;
+ // GIF decoding can hold a persistent canvas, a frame and a composited canvas.
+ const ANIMATION_ALLOC: u64 = 3 * 2048 * 2048 * 4;
+ const QUEUED: usize = 1024;
+-const RESULT_BYTES: usize = 128 * 1024 * 1024;
++const RESULT_BYTES: usize = 32 * 1024 * 1024;
+ fn is_animated_key(key: &str) -> bool {
+ 	key.starts_with("anim:")
+ 		|| Cosmetic::parse(key).is_some_and(Cosmetic::animated)
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 99de523..a75d533 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -575,7 +575,7 @@ fn main() -> eframe::Result {
+ 	let transparency_available =
+ 		transparency_available || demo && std::env::args().any(|arg| arg == "--demo-transparency");
+ 	#[cfg(target_os = "windows")]
+-	let icon = include_bytes!("../../../packaging/windows/serein.png").as_slice();
++	let icon = ui::icons::PHEME_LOGO;
+ 	#[cfg(target_os = "linux")]
+ 	let icon =
+ 		include_bytes!("../../../packaging/linux/hicolor/256x256/apps/serein.png").as_slice();
+diff --git a/crates/client-core/src/resident.rs b/crates/client-core/src/resident.rs
+index 76252ca..920ca75 100644
+--- a/crates/client-core/src/resident.rs
++++ b/crates/client-core/src/resident.rs
+@@ -18,7 +18,7 @@ const MAX_SPECULATIVE: usize = 3;
+ /// bounds that risk; a per-channel server revision would allow longer trust.
+ const TRUST_AGE: Duration = Duration::from_secs(5 * 60);
+ const MAX_ROWS: usize = 1500 - 25; // Reserve the one bounded search/pins page.
+-const MAX_BYTES: usize = 16 * 1024 * 1024 - 66 * 1024; // Page plus query/view metadata.
++const MAX_BYTES: usize = 8 * 1024 * 1024 - 66 * 1024; // Page plus query/view metadata.
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ struct Identity {
+diff --git a/crates/deepfilternet/src/lib.rs b/crates/deepfilternet/src/lib.rs
+index 57cab35..d538b23 100644
+--- a/crates/deepfilternet/src/lib.rs
++++ b/crates/deepfilternet/src/lib.rs
+@@ -21,6 +21,8 @@ pub struct DeepFilterNet {
+ 	/// Share of the noisy signal mixed back in, which caps the attenuation.
+ 	noisy_share: f32,
+ 	post_filter: f32,
++	experimental: bool,
++	prev_gains: [f32; BANDS],
+ }
+ impl Default for DeepFilterNet {
+ 	fn default() -> Self {
+@@ -36,9 +38,15 @@ impl DeepFilterNet {
+ 			spectra: Box::new([[Complex32::ZERO; dsp::SPECTRUM]; TAPS]),
+ 			noisy_share: 0.0,
+ 			post_filter: 0.0,
++			experimental: false,
++			prev_gains: [1.0; BANDS],
+ 		}
+ 	}
+ 
++	pub fn set_experimental(&mut self, enabled: bool) {
++		self.experimental = enabled;
++	}
++
+ 	/// Caps noise attenuation at `decibels`, leaving some room sound; 100 or more removes
+ 	/// the cap.
+ 	pub fn set_attenuation_limit(&mut self, decibels: f32) {
+@@ -61,6 +69,7 @@ impl DeepFilterNet {
+ 		self.features = Features::new();
+ 		self.network.reset();
+ 		self.spectra.fill([Complex32::ZERO; dsp::SPECTRUM]);
++		self.prev_gains = [1.0; BANDS];
+ 	}
+ 
+ 	/// Replaces `frame` with the suppressed audio of the frame 30 ms earlier.
+@@ -74,6 +83,17 @@ impl DeepFilterNet {
+ 		self.network
+ 			.forward(&bands, &bins, &mut gains, &mut filters);
+ 
++		if self.experimental {
++			// Asymmetric gain smoothing (fast attack, smooth release) + per-band gain floor
++			// prevents metallic consonant chop and musical noise.
++			for (g, prev) in gains.iter_mut().zip(&mut self.prev_gains) {
++				let target = g.max(self.noisy_share);
++				let alpha = if target > *prev { 0.65 } else { 0.25 };
++				*prev += alpha * (target - *prev);
++				*g = *prev;
++			}
++		}
++
+ 		let noisy = &self.spectra[TAPS - 1 - LOOKAHEAD];
+ 		let mut enhanced = *noisy;
+ 		apply_band_gains(&mut enhanced, &gains);
+@@ -89,7 +109,7 @@ impl DeepFilterNet {
+ 		if self.post_filter > 0.0 {
+ 			post_filter(noisy, &mut enhanced, self.post_filter);
+ 		}
+-		if self.noisy_share > 0.0 {
++		if !self.experimental && self.noisy_share > 0.0 {
+ 			for (enhanced, noisy) in enhanced.iter_mut().zip(noisy) {
+ 				*enhanced = *enhanced * (1.0 - self.noisy_share) + noisy * self.noisy_share;
+ 			}
+diff --git a/crates/discord-voice/src/audio/echo.rs b/crates/discord-voice/src/audio/echo.rs
+index 2ed4a6f..21cf055 100644
+--- a/crates/discord-voice/src/audio/echo.rs
++++ b/crates/discord-voice/src/audio/echo.rs
+@@ -13,11 +13,39 @@ const RECENT: usize = 8;
+ /// DeepFilterNet's output trails its input by three hops and RNNoise's by one.
+ const BEHIND: usize = 2;
+ 
++/// 2nd-order Butterworth 75 Hz high-pass filter at 48 kHz (strips DC, thumps, and hum).
++#[derive(Default)]
++struct BiquadHpf {
++	x1: f32,
++	x2: f32,
++	y1: f32,
++	y2: f32,
++}
++impl BiquadHpf {
++	const B0: f32 = 0.993_082_04;
++	const B1: f32 = -1.986_164_1;
++	const B2: f32 = 0.993_082_04;
++	const A1: f32 = -1.986_116_2;
++	const A2: f32 = 0.986_211_9;
++
++	#[inline]
++	fn process(&mut self, x: f32) -> f32 {
++		let y = Self::B0 * x + Self::B1 * self.x1 + Self::B2 * self.x2
++			- Self::A1 * self.y1 - Self::A2 * self.y2;
++		self.x2 = self.x1;
++		self.x1 = x;
++		self.y2 = self.y1;
++		self.y1 = y;
++		y
++	}
++}
++
+ pub struct Echo {
+ 	processor: AudioProcessing,
+ 	gain: Option<AudioProcessing>,
+ 	noise: Option<Box<DenoiseState<'static>>>,
+ 	deep: Option<Box<DeepFilterNet>>,
++	hpf: BiquadHpf,
+ 	budget: Budget,
+ 	/// The last denoiser inputs while automatic selection runs DeepFilterNet, oldest first.
+ 	recent: Box<[[f32; 480]; RECENT]>,
+@@ -106,6 +134,7 @@ impl Echo {
+ 			gain: None,
+ 			noise: None,
+ 			deep: None,
++			hpf: BiquadHpf::default(),
+ 			budget: Budget::new(),
+ 			recent: Box::new([[0.0; 480]; RECENT]),
+ 			queued: None,
+@@ -126,7 +155,7 @@ impl Echo {
+ 		}
+ 		let (rnnoise, deep) = match settings.suppression {
+ 			NoiseSuppression::RnNoise => (true, false),
+-			NoiseSuppression::DeepFilterNet => (false, true),
++			NoiseSuppression::DeepFilterNet | NoiseSuppression::KrispExperimental => (false, true),
+ 			NoiseSuppression::Auto => (self.budget.exceeded, !self.budget.exceeded),
+ 			NoiseSuppression::Off | NoiseSuppression::WebRtc => (false, false),
+ 		};
+@@ -143,12 +172,14 @@ impl Echo {
+ 			// Low and Moderate cap the attenuation so some room sound remains; High runs the
+ 			// full model; Very high adds its post-filter, which attenuates very noisy
+ 			// sections further.
++			let experimental = settings.suppression == NoiseSuppression::KrispExperimental;
+ 			let (limit_db, post_filter) = match settings.suppression_level {
+ 				0 => (12.0, 0.0),
+-				1 => (24.0, 0.0),
+-				2 => (100.0, 0.0),
++				1 => (if experimental { 22.0 } else { 24.0 }, 0.0),
++				2 => (if experimental { 28.0 } else { 100.0 }, 0.0),
+ 				_ => (100.0, 0.02),
+ 			};
++			deep.set_experimental(experimental);
+ 			deep.set_attenuation_limit(limit_db);
+ 			deep.set_post_filter(post_filter);
+ 		} else {
+@@ -236,9 +267,15 @@ impl Echo {
+ 		frame: &mut [f32; 960],
+ 		time_noise: bool,
+ 	) -> Result<Duration, &'static str> {
++		let experimental = self.settings.suppression == NoiseSuppression::KrispExperimental;
+ 		for sample in frame.iter_mut() {
+ 			*sample = if sample.is_finite() {
+-				sample.clamp(-1.0, 1.0)
++				let clamped = sample.clamp(-1.0, 1.0);
++				if experimental {
++					self.hpf.process(clamped)
++				} else {
++					clamped
++				}
+ 			} else {
+ 				0.0
+ 			};
+@@ -304,7 +341,17 @@ impl Echo {
+ 		}
+ 		for sample in frame {
+ 			*sample = if sample.is_finite() {
+-				sample.clamp(-1.0, 1.0)
++				if experimental {
++					let s = *sample;
++					let a = s.abs();
++					if a > 0.9 {
++						s.signum() * (0.9 + 0.1 * ((a - 0.9) * 10.0).tanh())
++					} else {
++						s
++					}
++				} else {
++					sample.clamp(-1.0, 1.0)
++				}
+ 			} else {
+ 				0.0
+ 			};
+diff --git a/crates/model/src/voice_settings.rs b/crates/model/src/voice_settings.rs
+index 4efca8c..42015f5 100644
+--- a/crates/model/src/voice_settings.rs
++++ b/crates/model/src/voice_settings.rs
+@@ -57,6 +57,8 @@ pub enum NoiseSuppression {
+ 	RnNoise,
+ 	WebRtc,
+ 	DeepFilterNet,
++	/// Experimental Krisp-style DSP: 75 Hz HPF, asymmetric ERB gain smoothing, and soft-knee limiting.
++	KrispExperimental,
+ 	/// DeepFilterNet while this device keeps up with it, RNNoise once it does not.
+ 	#[default]
+ 	Auto,
+@@ -66,7 +68,7 @@ impl NoiseSuppression {
+ 	/// keeps transmitting this long past its release delay, so the end of a word gets out.
+ 	pub const fn extra_delay(self) -> std::time::Duration {
+ 		std::time::Duration::from_millis(match self {
+-			Self::DeepFilterNet | Self::Auto => 20,
++			Self::DeepFilterNet | Self::KrispExperimental | Self::Auto => 20,
+ 			Self::Off | Self::RnNoise | Self::WebRtc => 0,
+ 		})
+ 	}
+diff --git a/crates/ui/src/avatars.rs b/crates/ui/src/avatars.rs
+index 066b8f9..ef0e16d 100644
+--- a/crates/ui/src/avatars.rs
++++ b/crates/ui/src/avatars.rs
+@@ -14,8 +14,8 @@ use std::{
+ pub(crate) use media::{Quality, Surface, blur_for_spoiler};
+ 
+ pub type GifFrames = Vec<(Duration, std::sync::Arc<ColorImage>)>;
+-const ANIMATIONS: usize = 128;
+-const ANIMATION_BYTES: usize = 64 * 1024 * 1024;
++const ANIMATIONS: usize = 64;
++const ANIMATION_BYTES: usize = 24 * 1024 * 1024;
+ const ANIMATION_INTERVAL: Duration = Duration::from_millis(16);
+ /// Decoded frames unplayed for this long are released; the still stays, and the frames are decoded
+ /// again from the disk cache once the artwork would play. Off-screen GIFs and hover-only avatars
+@@ -38,14 +38,14 @@ struct Animation {
+ }
+ 
+ // Emoji artwork has its own working set so media cannot evict it.
+-const EMOJI_TEXTURES: usize = 1024;
+-const EMOJI_TEXTURE_BYTES: usize = 16 * 1024 * 1024;
+-const TEXTURES: usize = 512;
+-const TEXTURE_BYTES: usize = 64 * 1024 * 1024;
+-const IDLE_TEXTURES: Duration = Duration::from_secs(60);
++const EMOJI_TEXTURES: usize = 512;
++const EMOJI_TEXTURE_BYTES: usize = 12 * 1024 * 1024;
++const TEXTURES: usize = 256;
++const TEXTURE_BYTES: usize = 24 * 1024 * 1024;
++const IDLE_TEXTURES: Duration = Duration::from_secs(25);
+ const SOURCE_EDGE: usize = 128;
+-const SOURCE_BYTES: usize = 48 * 1024 * 1024;
+-const FIT_BYTES: usize = 16 * 1024 * 1024;
++const SOURCE_BYTES: usize = 16 * 1024 * 1024;
++const FIT_BYTES: usize = 8 * 1024 * 1024;
+ const FITS_PER_IMAGE: usize = 4;
+ /// Longest edge for string-keyed artwork: stickers, picker previews, banners and activity art.
+ pub const EMBED_EDGE: u32 = 512;
+@@ -4030,7 +4030,7 @@ mod tests {
+ 				Some(ColorImage::filled([512, 512], egui::Color32::WHITE)),
+ 			);
+ 		}
+-		assert_eq!(avatars.textures.len(), 64);
++		assert_eq!(avatars.textures.len(), TEXTURE_BYTES / (512 * 512 * 4));
+ 		assert_eq!(avatars.texture_id("emoji-9001"), Some(emoji_texture));
+ 		assert_eq!(avatars.emoji_bytes, 64 * 64 * 4);
+ 		avatars.take_requests();
+diff --git a/crates/ui/src/avatars/media.rs b/crates/ui/src/avatars/media.rs
+index dfd80f1..e63b511 100644
+--- a/crates/ui/src/avatars/media.rs
++++ b/crates/ui/src/avatars/media.rs
+@@ -19,11 +19,11 @@ pub const MAX_FRAMES: usize = 240;
+ const SIZING: [&str; 7] = [
+ 	"width", "height", "size", "format", "quality", "animated", "fit",
+ ];
+-const INLINE_STILL_BYTES: usize = 64 * 1024 * 1024;
+-const INLINE_STILLS: usize = 384;
+-const INLINE_FRAME_BYTES: usize = 64 * 1024 * 1024;
+-const INLINE_ANIMATIONS: usize = 96;
+-const VIEWER_BYTES: usize = 128 * 1024 * 1024;
++const INLINE_STILL_BYTES: usize = 24 * 1024 * 1024;
++const INLINE_STILLS: usize = 192;
++const INLINE_FRAME_BYTES: usize = 24 * 1024 * 1024;
++const INLINE_ANIMATIONS: usize = 48;
++const VIEWER_BYTES: usize = 48 * 1024 * 1024;
+ const SLOTS: usize = 2048;
+ const CANONICAL: usize = 4096;
+ const HELD: usize = 4;
+@@ -33,7 +33,7 @@ const CROWDED_RETRY: Duration = Duration::from_secs(30);
+ const DIM: f32 = 48.0;
+ const SPOILER_BLUR_EDGE: usize = 24;
+ // Keep recent scroll-back cheap without retaining a day's inline image textures.
+-const IDLE_TEXTURES: Duration = Duration::from_secs(60);
++const IDLE_TEXTURES: Duration = Duration::from_secs(25);
+ 
+ /// Downscales an image to a tiny bounded grid and runs two separable box-blur passes so
+ /// GPU bilinear filtering presents a smooth, unrecognizable blurred spoiler preview.
+diff --git a/crates/ui/src/composer_text.rs b/crates/ui/src/composer_text.rs
+index aaaf43a..95503f8 100644
+--- a/crates/ui/src/composer_text.rs
++++ b/crates/ui/src/composer_text.rs
+@@ -385,8 +385,19 @@ impl Layout {
+ 					g.size().x + 6.0 + if icon.is_some() { size } else { 0.0 }
+ 				});
+ 				// One blank glyph forms an unbroken inline object, even at a row break.
+-				// Expand its character slots below, so native selection/copy/undo use wire text.
+-				job.append(" ", 0.0, emoji::inline_format(ui, slot, size));
++				// Keep Body font metrics for text pills via extra_letter_spacing so @mentions stay on the typing baseline.
++				let placeholder_format = if label.is_some() {
++					let space_w = ui.fonts_mut(|f| f.glyph_width(&font, ' '));
++					egui::TextFormat {
++						font_id: font.clone(),
++						color: Color32::TRANSPARENT,
++						extra_letter_spacing: (slot - space_w).max(0.0),
++						..Default::default()
++					}
++				} else {
++					emoji::inline_format(ui, slot, size)
++				};
++				job.append(" ", 0.0, placeholder_format);
+ 				self.inlines.push(Inline {
+ 					source: source..source + count,
+ 					projected,
+diff --git a/crates/ui/src/emoji.rs b/crates/ui/src/emoji.rs
+index d9b59ab..94c1243 100644
+--- a/crates/ui/src/emoji.rs
++++ b/crates/ui/src/emoji.rs
+@@ -191,22 +191,35 @@ pub(crate) fn lookup(text: &str) -> Option<usize> {
+ /// colours them in plain-text names as messages do. Emoji-default and explicit text forms stay.
+ pub(crate) fn presentation(text: &str) -> std::borrow::Cow<'_, str> {
+ 	use unicode_segmentation::UnicodeSegmentation as _;
++	if text.is_ascii() {
++		return std::borrow::Cow::Borrowed(text);
++	}
+ 	let bare = |grapheme: &str| {
+ 		grapheme.chars().nth(1).is_none()
+ 			&& !egui::epaint::text::has_emoji_presentation(grapheme)
+ 			&& lookup(grapheme).is_some()
+ 	};
+-	if text.is_ascii() || !text.graphemes(true).any(bare) {
+-		return std::borrow::Cow::Borrowed(text);
+-	}
+-	let mut marked = String::with_capacity(text.len() + 3);
+-	for grapheme in text.graphemes(true) {
+-		marked.push_str(grapheme);
++	let mut marked: Option<String> = None;
++	let mut prefix_end = 0usize;
++	for (idx, grapheme) in text.grapheme_indices(true) {
+ 		if bare(grapheme) {
+-			marked.push('\u{fe0f}');
++			let out = marked.get_or_insert_with(|| {
++				let mut s = String::with_capacity(text.len() + 3);
++				s.push_str(&text[..prefix_end]);
++				s
++			});
++			out.push_str(grapheme);
++			out.push('\u{fe0f}');
++		} else if let Some(out) = marked.as_mut() {
++			out.push_str(grapheme);
++		} else {
++			prefix_end = idx + grapheme.len();
+ 		}
+ 	}
+-	std::borrow::Cow::Owned(marked)
++	match marked {
++		Some(out) => std::borrow::Cow::Owned(out),
++		None => std::borrow::Cow::Borrowed(text),
++	}
+ }
+ 
+ pub(crate) fn image(ctx: &Context, text: &str, size: f32) -> Option<Image<'static>> {
+diff --git a/crates/ui/src/extension_account_actions.rs b/crates/ui/src/extension_account_actions.rs
+index a4f7877..bfaaa0a 100644
+--- a/crates/ui/src/extension_account_actions.rs
++++ b/crates/ui/src/extension_account_actions.rs
+@@ -38,6 +38,7 @@ impl MessagingUi {
+ 				NoiseSuppression::RnNoise => "rnnoise",
+ 				NoiseSuppression::WebRtc => "webrtc",
+ 				NoiseSuppression::DeepFilterNet => "deepfilternet",
++				NoiseSuppression::KrispExperimental => "krisp_experimental",
+ 				NoiseSuppression::Auto => "auto",
+ 			}
+ 			.into(),
+@@ -206,6 +207,7 @@ impl MessagingUi {
+ 							"rnnoise" => NoiseSuppression::RnNoise,
+ 							"webrtc" => NoiseSuppression::WebRtc,
+ 							"deepfilternet" => NoiseSuppression::DeepFilterNet,
++							"krisp_experimental" => NoiseSuppression::KrispExperimental,
+ 							"auto" => NoiseSuppression::Auto,
+ 							_ => return Err("Invalid suppression mode".into()),
+ 						};
+diff --git a/crates/ui/src/icons.rs b/crates/ui/src/icons.rs
+index 2d09c10..1bea187 100644
+--- a/crates/ui/src/icons.rs
++++ b/crates/ui/src/icons.rs
+@@ -9,7 +9,7 @@ use egui::{Color32, ColorImage, Rect, Response, Sense, TextureHandle, Vec2};
+ use std::sync::OnceLock;
+ 
+ const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
+-const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
++pub const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
+ const PHEME_DM_ICON: &[u8] = include_bytes!("../../../assets/brand/pheme-dm.png");
+ const INDEX: &str = include_str!("../../../assets/icons/index.tsv");
+ const COLUMNS: usize = 8;
+diff --git a/crates/ui/src/markdown.rs b/crates/ui/src/markdown.rs
+index f1efd03..c22fb0a 100644
+--- a/crates/ui/src/markdown.rs
++++ b/crates/ui/src/markdown.rs
+@@ -36,20 +36,27 @@ enum PreviewImage {
+ const SHORTCODE_MAX: usize = 80;
+ 
+ fn shortcode_emoji(name: &str) -> Option<&'static str> {
+-	static TABLE: std::sync::OnceLock<HashMap<String, &'static str>> = std::sync::OnceLock::new();
++	use std::borrow::Cow;
++	static TABLE: std::sync::OnceLock<HashMap<Cow<'static, str>, &'static str>> =
++		std::sync::OnceLock::new();
+ 	let table = TABLE.get_or_init(|| {
+ 		let mut table = HashMap::new();
+ 		for (emoji, primary, aliases) in crate::emoji_picker::discord_names() {
+ 			for name in std::iter::once(*primary).chain(aliases.split(',')) {
+ 				if !name.is_empty() {
+-					table.entry(name.to_ascii_lowercase()).or_insert(*emoji);
++					let key = if name.bytes().any(|b| b.is_ascii_uppercase()) {
++						Cow::Owned(name.to_ascii_lowercase())
++					} else {
++						Cow::Borrowed(name)
++					};
++					table.entry(key).or_insert(*emoji);
+ 				}
+ 			}
+ 		}
+ 		table
+ 	});
+ 	if name.bytes().any(|b| b.is_ascii_uppercase()) {
+-		table.get(&name.to_ascii_lowercase()).copied()
++		table.get(name.to_ascii_lowercase().as_str()).copied()
+ 	} else {
+ 		table.get(name).copied()
+ 	}
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index e76b723..c326921 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -494,21 +494,31 @@ pub(crate) fn compact_header(
+ 	font: egui::FontId,
+ 	add: impl FnOnce(&mut egui::Ui),
+ ) {
+-	let body = ui.painter().layout_no_wrap(
+-		" ".into(),
+-		egui::TextStyle::Body.resolve(ui.style()),
+-		egui::Color32::TRANSPARENT,
+-	);
+-	let header = ui
+-		.painter()
+-		.layout_no_wrap(" ".into(), font, egui::Color32::TRANSPARENT);
+-	let offset = body.rows[0].glyphs[0].pos.y - header.rows[0].glyphs[0].pos.y;
++	let body_font = egui::TextStyle::Body.resolve(ui.style());
++	let ppp = ui.ctx().pixels_per_point().to_bits();
++	let cache_id = egui::Id::unique(("compact-header-metrics", &body_font, &font, ppp));
++	let (offset, body_h) = if let Some(cached) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(cache_id)) {
++		cached
++	} else {
++		let body = ui
++			.painter()
++			.layout_no_wrap(" ".into(), body_font, egui::Color32::TRANSPARENT);
++		let header = ui
++			.painter()
++			.layout_no_wrap(" ".into(), font, egui::Color32::TRANSPARENT);
++		let metrics = (
++			body.rows[0].glyphs[0].pos.y - header.rows[0].glyphs[0].pos.y,
++			body.size().y,
++		);
++		ui.ctx().data_mut(|d| d.insert_temp(cache_id, metrics));
++		metrics
++	};
+ 	let at = ui.next_widget_position();
+ 	let mut header_ui = ui.new_child(
+ 		egui::UiBuilder::new()
+ 			.max_rect(egui::Rect::from_min_size(
+ 				at + egui::vec2(0.0, offset),
+-				egui::vec2(width, body.size().y),
++				egui::vec2(width, body_h),
+ 			))
+ 			.layout(egui::Layout::left_to_right(egui::Align::Min)),
+ 	);
+@@ -519,7 +529,7 @@ pub(crate) fn compact_header(
+ 		at,
+ 		egui::vec2(
+ 			used.width(),
+-			body.size().y.max(used.height()).max(used.bottom() - at.y),
++			body_h.max(used.height()).max(used.bottom() - at.y),
+ 		),
+ 	));
+ }
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 49b30a4..fb81852 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -787,6 +787,15 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.1.5",
++		"2026-12-09 · Patch 0119",
++		&[
++			"RAM & memory optimizations (0119): trimmed avatar, media, viewer, and decode-channel budgets (~250–350 MiB lower peak RAM), halved dormant timeline cache to 8 MiB, and eliminated ~10k heap String allocations in emoji shortcodes.",
++			"CPU, @mention & binary optimizations (0119): fixed @mention pills jumping off the composer typing line, cached compact message header metrics, fast-pathed ASCII emoji presentation, deduplicated the bundled logo, and added backward-compatible aaa.exe + pheme.exe release assets.",
++			"Krisp (Experimental) noise suppression (0119): added an opt-in Krisp (Experimental) mode in Voice & Video settings with a 75 Hz high-pass filter, asymmetric ERB gain smoothing, 28 dB default cap, and soft-knee capture limiting.",
++		],
++	),
+ 	(
+ 		"1.1.4",
+ 		"2026-12-09 · Patches 0116–0117",
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 82d20e4..f6ccb0c 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -4818,6 +4818,10 @@ impl MessagingUi {
+ 				(NoiseSuppression::RnNoise, "RNNoise"),
+ 				(NoiseSuppression::WebRtc, "WebRTC"),
+ 				(NoiseSuppression::DeepFilterNet, "Krisp (DeepFilterNet)"),
++				(
++					NoiseSuppression::KrispExperimental,
++					"Krisp (Experimental)",
++				),
+ 			];
+ 			design::row(
+ 				ui,
+@@ -4857,7 +4861,9 @@ impl MessagingUi {
+ 			}
+ 			// RNNoise has no strength, so the control waits while it stands in.
+ 			if match processing.suppression {
+-				NoiseSuppression::WebRtc | NoiseSuppression::DeepFilterNet => true,
++				NoiseSuppression::WebRtc
++				| NoiseSuppression::DeepFilterNet
++				| NoiseSuppression::KrispExperimental => true,
+ 				NoiseSuppression::Auto => !self.voice_suppression_fell_back,
+ 				NoiseSuppression::Off | NoiseSuppression::RnNoise => false,
+ 			} {

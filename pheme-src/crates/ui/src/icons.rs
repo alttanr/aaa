@@ -9,7 +9,7 @@ use egui::{Color32, ColorImage, Rect, Response, Sense, TextureHandle, Vec2};
 use std::sync::OnceLock;
 
 const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
-const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
+pub const PHEME_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
 const PHEME_DM_ICON: &[u8] = include_bytes!("../../../assets/brand/pheme-dm.png");
 const INDEX: &str = include_str!("../../../assets/icons/index.tsv");
 const COLUMNS: usize = 8;

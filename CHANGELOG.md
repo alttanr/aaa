@@ -7,6 +7,12 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.1.5 (Patch 0119)
+- **RAM, CPU & binary optimizations (Patch 0119):** Trimmed avatar/media/viewer/decode-channel budgets (`RESULT_BYTES` 128→32 MiB, `SOURCE_BYTES` 48→16 MiB, `VIEWER_BYTES` 128→48 MiB, `INLINE_*`/`TEXTURE_*`/`ANIMATION_*` 64→24 MiB), halved `resident::Windows` (`16→8 MiB`), replaced `HashMap<String, _>` in `shortcode_emoji` with `Cow<'static, str>`, cached `compact_header` baseline metrics, fast-pathed ASCII `emoji::presentation`, and deduplicated the bundled `serein.png` logo.
+- **Composer `@mention` alignment fix (Patch 0119):** Text pills (`@user`, `#channel`, `@role`) now use `TextStyle::Body` with `extra_letter_spacing` instead of `emoji::inline_format`, keeping `@mentions` cleanly on the typing baseline.
+- **`Krisp (Experimental)` noise suppression (Patch 0119):** Added an opt-in **Krisp (Experimental)** mode in Voice & Video settings featuring a 75 Hz Butterworth high-pass filter, asymmetric ERB gain smoothing + per-band gain floor, `28 dB` default cap, and soft-knee capture limiting.
+- **Legacy updater compatibility (Patch 0119):** Release pipeline now ships both `pheme-<ver>.zip` (`pheme.exe`) and `aaa-<tag>-Windows-X64.zip` (`aaa.exe`) + `.patch` files so older `aaa.exe` installs auto-update cleanly.
+
 ### 1.1.4 (Patches 0116–0117)
 - **Improved Direct Message icon (Patch 0116):** Switched both the server-rail DM tile and compact header DM button to the isolated transparent Pheme glitch speech bubble (`pheme-dm.png`) with animated hover, click/press, and active-DM glow.
 - **Faster DMs, screenshares & codebase polish (Patch 0116):** Stopped invalidating `ChannelCache` on DM selection, cached the Friends `Pending` tab, cut initial screenshare audio-wait from `200ms` to `50ms`, flushed RTCP PLI immediately on `op: 12`, removed per-frame `egui::Style` clones, and moved `Recording::finish()` into `spawn_blocking`.

@@ -494,21 +494,31 @@ pub(crate) fn compact_header(
 	font: egui::FontId,
 	add: impl FnOnce(&mut egui::Ui),
 ) {
-	let body = ui.painter().layout_no_wrap(
-		" ".into(),
-		egui::TextStyle::Body.resolve(ui.style()),
-		egui::Color32::TRANSPARENT,
-	);
-	let header = ui
-		.painter()
-		.layout_no_wrap(" ".into(), font, egui::Color32::TRANSPARENT);
-	let offset = body.rows[0].glyphs[0].pos.y - header.rows[0].glyphs[0].pos.y;
+	let body_font = egui::TextStyle::Body.resolve(ui.style());
+	let ppp = ui.ctx().pixels_per_point().to_bits();
+	let cache_id = egui::Id::unique(("compact-header-metrics", &body_font, &font, ppp));
+	let (offset, body_h) = if let Some(cached) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(cache_id)) {
+		cached
+	} else {
+		let body = ui
+			.painter()
+			.layout_no_wrap(" ".into(), body_font, egui::Color32::TRANSPARENT);
+		let header = ui
+			.painter()
+			.layout_no_wrap(" ".into(), font, egui::Color32::TRANSPARENT);
+		let metrics = (
+			body.rows[0].glyphs[0].pos.y - header.rows[0].glyphs[0].pos.y,
+			body.size().y,
+		);
+		ui.ctx().data_mut(|d| d.insert_temp(cache_id, metrics));
+		metrics
+	};
 	let at = ui.next_widget_position();
 	let mut header_ui = ui.new_child(
 		egui::UiBuilder::new()
 			.max_rect(egui::Rect::from_min_size(
 				at + egui::vec2(0.0, offset),
-				egui::vec2(width, body.size().y),
+				egui::vec2(width, body_h),
 			))
 			.layout(egui::Layout::left_to_right(egui::Align::Min)),
 	);
@@ -519,7 +529,7 @@ pub(crate) fn compact_header(
 		at,
 		egui::vec2(
 			used.width(),
-			body.size().y.max(used.height()).max(used.bottom() - at.y),
+			body_h.max(used.height()).max(used.bottom() - at.y),
 		),
 	));
 }

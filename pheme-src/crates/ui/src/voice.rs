@@ -4818,6 +4818,10 @@ impl MessagingUi {
 				(NoiseSuppression::RnNoise, "RNNoise"),
 				(NoiseSuppression::WebRtc, "WebRTC"),
 				(NoiseSuppression::DeepFilterNet, "Krisp (DeepFilterNet)"),
+				(
+					NoiseSuppression::KrispExperimental,
+					"Krisp (Experimental)",
+				),
 			];
 			design::row(
 				ui,
@@ -4857,7 +4861,9 @@ impl MessagingUi {
 			}
 			// RNNoise has no strength, so the control waits while it stands in.
 			if match processing.suppression {
-				NoiseSuppression::WebRtc | NoiseSuppression::DeepFilterNet => true,
+				NoiseSuppression::WebRtc
+				| NoiseSuppression::DeepFilterNet
+				| NoiseSuppression::KrispExperimental => true,
 				NoiseSuppression::Auto => !self.voice_suppression_fell_back,
 				NoiseSuppression::Off | NoiseSuppression::RnNoise => false,
 			} {

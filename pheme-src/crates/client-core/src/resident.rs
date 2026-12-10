@@ -18,7 +18,7 @@ const MAX_SPECULATIVE: usize = 3;
 /// bounds that risk; a per-channel server revision would allow longer trust.
 const TRUST_AGE: Duration = Duration::from_secs(5 * 60);
 const MAX_ROWS: usize = 1500 - 25; // Reserve the one bounded search/pins page.
-const MAX_BYTES: usize = 16 * 1024 * 1024 - 66 * 1024; // Page plus query/view metadata.
+const MAX_BYTES: usize = 8 * 1024 * 1024 - 66 * 1024; // Page plus query/view metadata.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity {

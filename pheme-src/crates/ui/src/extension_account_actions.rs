@@ -38,6 +38,7 @@ impl MessagingUi {
 				NoiseSuppression::RnNoise => "rnnoise",
 				NoiseSuppression::WebRtc => "webrtc",
 				NoiseSuppression::DeepFilterNet => "deepfilternet",
+				NoiseSuppression::KrispExperimental => "krisp_experimental",
 				NoiseSuppression::Auto => "auto",
 			}
 			.into(),
@@ -206,6 +207,7 @@ impl MessagingUi {
 							"rnnoise" => NoiseSuppression::RnNoise,
 							"webrtc" => NoiseSuppression::WebRtc,
 							"deepfilternet" => NoiseSuppression::DeepFilterNet,
+							"krisp_experimental" => NoiseSuppression::KrispExperimental,
 							"auto" => NoiseSuppression::Auto,
 							_ => return Err("Invalid suppression mode".into()),
 						};
