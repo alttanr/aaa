@@ -1,0 +1,1694 @@
+diff --git a/apps/desktop/src/gpu.rs b/apps/desktop/src/gpu.rs
+index 2bfb994..b21c73c 100644
+--- a/apps/desktop/src/gpu.rs
++++ b/apps/desktop/src/gpu.rs
+@@ -30,8 +30,9 @@ pub fn setup(
+ 	}
+ 	setup.instance_descriptor.backends = backends;
+ 	#[cfg(target_os = "windows")]
+-	if _transparency && wgpu::Dx12SwapchainKind::from_env().is_none() {
+-		// Only DirectComposition swapchains carry alpha to the Windows desktop.
++	if wgpu::Dx12SwapchainKind::from_env().is_none() {
++		// DirectComposition swapchains support desktop alpha and avoid game-overlay
++		// HWND swapchain hooks (e.g. NVIDIA Overlay / Medal).
+ 		setup
+ 			.instance_descriptor
+ 			.backend_options
+@@ -147,9 +148,13 @@ fn prefer_integrated(preference: GpuPreference) -> bool {
+ 	match preference {
+ 		GpuPreference::PowerSaving => true,
+ 		GpuPreference::HighPerformance => false,
+-		// The diagnostic override only applies when the person did not choose explicitly.
+-		GpuPreference::Automatic => wgpu::PowerPreference::from_env()
+-			.is_some_and(|preference| preference == wgpu::PowerPreference::LowPower),
++		// Prefer integrated graphics by default on Automatic to save power and avoid
++		// discrete-GPU game overlay detection, unless overridden via env.
++		GpuPreference::Automatic => match wgpu::PowerPreference::from_env() {
++			Some(wgpu::PowerPreference::HighPerformance) => false,
++			Some(wgpu::PowerPreference::LowPower) => true,
++			_ => cfg!(target_os = "windows"),
++		},
+ 	}
+ }
+ 
+diff --git a/apps/desktop/src/updater.rs b/apps/desktop/src/updater.rs
+index 9b399cc..712597b 100644
+--- a/apps/desktop/src/updater.rs
++++ b/apps/desktop/src/updater.rs
+@@ -833,7 +833,12 @@ fn select_release(
+ 		}));
+ 	};
+ 	let find = |name: &str| release_asset(&release, name);
+-	let archive = find(&wanted)?;
++	let archive = if AAA {
++		let ver = release.tag_name.trim_start_matches('v');
++		find(&format!("pheme-{ver}.zip")).or_else(|_| find(&wanted))?
++	} else {
++		find(&wanted)?
++	};
+ 	let checksums = find("SHA256SUMS.txt")?;
+ 	let zsync = wanted
+ 		.ends_with(".AppImage")
+@@ -909,22 +914,23 @@ fn patch_chain(
+ 	let mut chain = Vec::new();
+ 	let mut total = 0_u64;
+ 	for (version, release) in newer {
+-		let name = format!("aaa-{}-from-v{from}.patch", release.tag_name);
+-		let (Ok(patch), Ok(sums)) = (
+-			release_asset(release, &name),
+-			release_asset(release, "SHA256SUMS.txt"),
+-		) else {
++		let pheme_patch = format!("pheme-{}-from-v{from}.patch", release.tag_name);
++		let aaa_patch = format!("aaa-{}-from-v{from}.patch", release.tag_name);
++		let (patch, exe) = if let Ok(patch) = release_asset(release, &pheme_patch) {
++			(patch, format!("pheme-{}-Windows-X64.exe", release.tag_name))
++		} else if let Ok(patch) = release_asset(release, &aaa_patch) {
++			(patch, format!("aaa-{}-Windows-X64.exe", release.tag_name))
++		} else {
++			return Vec::new();
++		};
++		let Ok(sums) = release_asset(release, "SHA256SUMS.txt") else {
+ 			return Vec::new();
+ 		};
+ 		if sums.size > 64 * 1024 {
+ 			return Vec::new();
+ 		}
+ 		total = total.saturating_add(patch.size);
+-		chain.push(Step {
+-			patch,
+-			sums,
+-			exe: format!("aaa-{}-Windows-X64.exe", release.tag_name),
+-		});
++		chain.push(Step { patch, sums, exe });
+ 		from = version.clone();
+ 	}
+ 	if total >= full { Vec::new() } else { chain }
+diff --git a/crates/discord-api/src/mods.rs b/crates/discord-api/src/mods.rs
+index cafc418..aeb84a5 100644
+--- a/crates/discord-api/src/mods.rs
++++ b/crates/discord-api/src/mods.rs
+@@ -147,13 +147,24 @@ fn spotify_url(value: &Value) -> Option<String> {
+ }
+ 
+ pub async fn spotify_state(api: &DiscordApi) -> Result<Option<Playback>, String> {
+-	let token = spotify_token(api).await?;
+-	let response = client()?
++	let http = client()?;
++	let mut token = spotify_token(api).await?;
++	let mut response = http
+ 		.get(SPOTIFY)
+ 		.header(AUTHORIZATION, format!("Bearer {token}"))
+ 		.send()
+ 		.await
+ 		.map_err(|_| "Could not reach Spotify".to_owned())?;
++	if response.status() == StatusCode::UNAUTHORIZED {
++		forget_spotify_token();
++		token = spotify_token(api).await?;
++		response = http
++			.get(SPOTIFY)
++			.header(AUTHORIZATION, format!("Bearer {token}"))
++			.send()
++			.await
++			.map_err(|_| "Could not reach Spotify".to_owned())?;
++	}
+ 	match response.status() {
+ 		StatusCode::NO_CONTENT => return Ok(None),
+ 		StatusCode::UNAUTHORIZED => {
+diff --git a/crates/discord-gateway/src/channel_events.rs b/crates/discord-gateway/src/channel_events.rs
+index f413697..c6d57fa 100644
+--- a/crates/discord-gateway/src/channel_events.rs
++++ b/crates/discord-gateway/src/channel_events.rs
+@@ -194,7 +194,7 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
+ 		let named = channel
+ 			.name
+ 			.as_deref()
+-			.is_some_and(|name| !name.trim().is_empty());
++			.is_some_and(|name| !model::is_obfuscated_placeholder_name(name));
+ 		let restored = channel.into_listed_model();
+ 		let mut changed = patch.into_model();
+ 		if !named {
+diff --git a/crates/discord-protocol/src/lib.rs b/crates/discord-protocol/src/lib.rs
+index 1b301bf..84b2194 100644
+--- a/crates/discord-protocol/src/lib.rs
++++ b/crates/discord-protocol/src/lib.rs
+@@ -279,7 +279,12 @@ impl ChannelDto {
+ 	}
+ 	/// Serein Mods: `into_model`, with a stand-in name when Discord hides the real one.
+ 	pub fn into_listed_model(mut self) -> model::Channel {
+-		if self.is_obfuscated() && self.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
++		if self.is_obfuscated()
++			&& self
++				.name
++				.as_deref()
++				.is_none_or(model::is_obfuscated_placeholder_name)
++		{
+ 			self.name = Some(model::HIDDEN_CHANNEL_NAME.into());
+ 		}
+ 		self.into_model()
+diff --git a/crates/extensions/src/css_theme.rs b/crates/extensions/src/css_theme.rs
+new file mode 100644
+index 0000000..4461ceb
+--- /dev/null
++++ b/crates/extensions/src/css_theme.rs
+@@ -0,0 +1,513 @@
++//! BetterDiscord and Vencord `.theme.css` / `.css` theme parser.
++use crate::{API_VERSION, Error, ExtensionKind, Manifest, Package, Theme, ThemePalette, ThemeStyle};
++use std::collections::{BTreeMap, HashMap};
++
++pub(crate) fn parse_css_package(bytes: &[u8]) -> Result<Package, Error> {
++	let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
++	if !looks_like_css_theme(text) {
++		return Err(Error::Invalid);
++	}
++	let meta = parse_metadata(text);
++	let name = meta
++		.get("name")
++		.cloned()
++		.filter(|s| !s.is_empty())
++		.unwrap_or_else(|| "Imported CSS Theme".to_owned());
++	let author = meta
++		.get("author")
++		.cloned()
++		.filter(|s| !s.is_empty())
++		.unwrap_or_else(|| "Community".to_owned());
++	let version = normalize_semver(meta.get("version").map(String::as_str));
++	let source = meta
++		.get("source")
++		.or_else(|| meta.get("website"))
++		.cloned()
++		.filter(|s| s.starts_with("https://") || s.starts_with("http://"))
++		.unwrap_or_else(|| "https://betterdiscord.app/themes".to_owned());
++	let id = slug_id(&name);
++
++	let (root_vars, dark_vars, light_vars) = extract_css_vars(text);
++	let mut merged_dark = root_vars.clone();
++	merged_dark.extend(dark_vars);
++	let mut merged_light = root_vars;
++	merged_light.extend(light_vars.clone());
++
++	let dark = build_palette(&merged_dark);
++	let light = if light_vars.is_empty() {
++		ThemePalette::default()
++	} else {
++		build_palette(&merged_light)
++	};
++	if dark.colors.is_empty() && light.colors.is_empty() {
++		return Err(Error::Invalid);
++	}
++
++	Ok(Package {
++		background_image: Vec::new(),
++		cover_image: Vec::new(),
++		manifest: Manifest {
++			api_version: API_VERSION,
++			id,
++			name: truncate(&name, 64),
++			version,
++			author: truncate(&author, 64),
++			license: "Unknown".to_owned(),
++			source: truncate(&source, 200),
++			kind: ExtensionKind::Theme,
++			capabilities: Vec::new(),
++			actions: Vec::new(),
++		},
++		theme: Some(Theme {
++			light,
++			dark,
++			style: ThemeStyle::default(),
++		}),
++		wasm: Vec::new(),
++	})
++}
++
++fn looks_like_css_theme(text: &str) -> bool {
++	let trimmed = text.trim_start();
++	!trimmed.starts_with('{')
++		&& (text.contains("@name")
++			|| text.contains(":root")
++			|| text.contains(".theme-dark")
++			|| text.contains(".theme-light")
++			|| text.contains("--background-"))
++}
++
++fn parse_metadata(text: &str) -> HashMap<String, String> {
++	let mut out = HashMap::new();
++	let Some(start) = text.find("/**") else {
++		return out;
++	};
++	let Some(rel_end) = text[start..].find("*/") else {
++		return out;
++	};
++	for line in text[start + 3..start + rel_end].lines() {
++		let line = line.trim().trim_start_matches('*').trim();
++		if let Some(rest) = line.strip_prefix('@')
++			&& let Some((key, val)) = rest.split_once(char::is_whitespace)
++		{
++			out.insert(key.trim().to_ascii_lowercase(), val.trim().to_owned());
++		}
++	}
++	out
++}
++
++fn normalize_semver(raw: Option<&str>) -> String {
++	let Some(raw) = raw else {
++		return "1.0.0".to_owned();
++	};
++	let parts: Vec<u32> = raw
++		.trim()
++		.trim_start_matches('v')
++		.split(|c: char| !c.is_ascii_digit())
++		.filter(|s| !s.is_empty())
++		.take(3)
++		.filter_map(|s| s.parse().ok())
++		.collect();
++	match parts.as_slice() {
++		[a, b, c] => format!("{a}.{b}.{c}"),
++		[a, b] => format!("{a}.{b}.0"),
++		[a] => format!("{a}.0.0"),
++		_ => "1.0.0".to_owned(),
++	}
++}
++
++fn slug_id(name: &str) -> String {
++	let mut slug = String::from("css-");
++	let mut prev_dash = true;
++	for ch in name.chars() {
++		if ch.is_ascii_alphanumeric() {
++			slug.push(ch.to_ascii_lowercase());
++			prev_dash = false;
++		} else if !prev_dash {
++			slug.push('-');
++			prev_dash = true;
++		}
++		if slug.len() >= 48 {
++			break;
++		}
++	}
++	while slug.ends_with('-') {
++		slug.pop();
++	}
++	if slug.len() <= 4 {
++		"css-imported-theme".to_owned()
++	} else {
++		slug
++	}
++}
++
++fn truncate(s: &str, max: usize) -> String {
++	s.chars().take(max).collect()
++}
++
++fn strip_css_comments(text: &str) -> String {
++	let mut out = String::with_capacity(text.len());
++	let mut rest = text;
++	while let Some(start) = rest.find("/*") {
++		out.push_str(&rest[..start]);
++		if let Some(end) = rest[start + 2..].find("*/") {
++			rest = &rest[start + 2 + end + 2..];
++		} else {
++			rest = "";
++			break;
++		}
++	}
++	out.push_str(rest);
++	out
++}
++
++fn extract_css_vars(
++	text: &str,
++) -> (
++	HashMap<String, String>,
++	HashMap<String, String>,
++	HashMap<String, String>,
++) {
++	let cleaned = strip_css_comments(text);
++	let mut root = HashMap::new();
++	let mut dark = HashMap::new();
++	let mut light = HashMap::new();
++
++	let bytes = cleaned.as_bytes();
++	let mut i = 0;
++	let mut sel_start = 0;
++	let mut depth = 0usize;
++	let mut active_target: Option<u8> = None; // 0=root, 1=dark, 2=light
++	let mut block_start = 0;
++
++	while i < bytes.len() {
++		match bytes[i] {
++			b'{' => {
++				if depth == 0 {
++					let selector = cleaned[sel_start..i].to_ascii_lowercase();
++					active_target = if selector.contains("theme-light") {
++						Some(2)
++					} else if selector.contains("theme-dark") {
++						Some(1)
++					} else if selector.contains(":root")
++						|| selector.contains("body")
++						|| selector.contains("html")
++					{
++						Some(0)
++					} else {
++						None
++					};
++					block_start = i + 1;
++				}
++				depth += 1;
++			}
++			b'}' if depth > 0 => {
++				depth -= 1;
++				if depth == 0 {
++					if let Some(target) = active_target.take() {
++						let body = &cleaned[block_start..i];
++						let map = match target {
++							1 => &mut dark,
++							2 => &mut light,
++							_ => &mut root,
++						};
++						parse_declarations(body, map);
++					}
++					sel_start = i + 1;
++				}
++			}
++			b';' if depth == 0 => {
++				sel_start = i + 1;
++			}
++			_ => {}
++		}
++		i += 1;
++	}
++	(root, dark, light)
++}
++
++fn parse_declarations(body: &str, map: &mut HashMap<String, String>) {
++	for decl in body.split(';') {
++		let decl = decl.trim();
++		if !decl.starts_with("--") {
++			continue;
++		}
++		if let Some((name, value)) = decl.split_once(':') {
++			let key = name.trim().to_ascii_lowercase();
++			let val = value.trim().trim_end_matches("!important").trim();
++			if !val.is_empty() {
++				map.insert(key, val.to_owned());
++			}
++		}
++	}
++}
++
++fn resolve_var<'a>(vars: &'a HashMap<String, String>, raw: &'a str, depth: u8) -> &'a str {
++	let trimmed = raw.trim();
++	if depth >= 4 {
++		return trimmed;
++	}
++	if let Some(inner) = trimmed.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
++		let (var_name, fallback) = match inner.split_once(',') {
++			Some((a, b)) => (a.trim(), Some(b.trim())),
++			None => (inner.trim(), None),
++		};
++		let key = var_name.to_ascii_lowercase();
++		if let Some(found) = vars.get(&key) {
++			return resolve_var(vars, found, depth + 1);
++		}
++		if let Some(fb) = fallback {
++			return resolve_var(vars, fb, depth + 1);
++		}
++	}
++	trimmed
++}
++
++fn build_palette(vars: &HashMap<String, String>) -> ThemePalette {
++	const MAPPINGS: &[(&str, &[&str])] = &[
++		(
++			"chat",
++			&[
++				"--background-primary",
++				"--bg-overlay-chat",
++				"--channeltextarea-background",
++				"--chat-background-default",
++			],
++		),
++		(
++			"sidebar",
++			&[
++				"--background-secondary",
++				"--background-secondary-alt",
++				"--bg-base-secondary",
++			],
++		),
++		(
++			"base",
++			&[
++				"--background-tertiary",
++				"--bg-base-tertiary",
++				"--background-color",
++				"--bg-base-primary",
++			],
++		),
++		(
++			"raised",
++			&[
++				"--background-floating",
++				"--modal-background",
++				"--bg-surface-raised",
++			],
++		),
++		("hover", &["--background-modifier-hover"]),
++		("selected", &["--background-modifier-selected"]),
++		(
++			"border",
++			&["--background-modifier-accent", "--scrollbar-thin-thumb"],
++		),
++		("text", &["--text-normal", "--interactive-normal"]),
++		(
++			"text_strong",
++			&["--header-primary", "--interactive-active"],
++		),
++		(
++			"muted",
++			&["--text-muted", "--channels-default", "--interactive-muted"],
++		),
++		("link", &["--text-link"]),
++		(
++			"accent",
++			&[
++				"--brand-experiment",
++				"--brand-500",
++				"--main-color",
++				"--accent-color",
++				"--accentcolor",
++				"--control-brand-foreground",
++			],
++		),
++		(
++			"positive",
++			&["--text-positive", "--status-positive", "--status-positive-background"],
++		),
++		("warning", &["--text-warning", "--status-warning"]),
++		("danger", &["--text-danger", "--status-danger"]),
++		("mention_bg", &["--mention-background"]),
++		("mention_text", &["--mention-foreground"]),
++	];
++
++	let mut colors = BTreeMap::new();
++	for &(theme_key, css_keys) in MAPPINGS {
++		for &css_key in css_keys {
++			if let Some(raw) = vars.get(css_key) {
++				let resolved = resolve_var(vars, raw, 0);
++				if let Some(hex) = parse_css_color(resolved) {
++					colors.insert(theme_key.to_owned(), hex);
++					break;
++				}
++			}
++		}
++	}
++	ThemePalette {
++		background: None,
++		colors,
++		backdrop: None,
++	}
++}
++
++fn parse_css_color(raw: &str) -> Option<String> {
++	let s = raw.trim();
++	if let Some(hex) = s.strip_prefix('#') {
++		let digits: Vec<char> = hex.chars().collect();
++		return match digits.as_slice() {
++			[r, g, b] if r.is_ascii_hexdigit() && g.is_ascii_hexdigit() && b.is_ascii_hexdigit() => {
++				Some(format!("#{r}{r}{g}{g}{b}{b}"))
++			}
++			[r, g, b, a]
++				if r.is_ascii_hexdigit()
++					&& g.is_ascii_hexdigit()
++					&& b.is_ascii_hexdigit()
++					&& a.is_ascii_hexdigit() =>
++			{
++				Some(format!("#{r}{r}{g}{g}{b}{b}{a}{a}"))
++			}
++			_ if (digits.len() == 6 || digits.len() == 8)
++				&& digits.iter().all(|c| c.is_ascii_hexdigit()) =>
++			{
++				Some(format!("#{}", hex.to_ascii_lowercase()))
++			}
++			_ => None,
++		};
++	}
++	let lower = s.to_ascii_lowercase();
++	if let Some(inner) = lower
++		.strip_prefix("rgba(")
++		.or_else(|| lower.strip_prefix("rgb("))
++		.and_then(|rest| rest.strip_suffix(')'))
++	{
++		let parts: Vec<&str> = inner
++			.split(|c: char| c == ',' || c == '/' || c.is_whitespace())
++			.filter(|p| !p.is_empty())
++			.collect();
++		if parts.len() >= 3 {
++			let r = parse_u8_chan(parts[0])?;
++			let g = parse_u8_chan(parts[1])?;
++			let b = parse_u8_chan(parts[2])?;
++			if let Some(a_str) = parts.get(3) {
++				let a = parse_alpha(a_str)?;
++				return Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
++			}
++			return Some(format!("#{r:02x}{g:02x}{b:02x}"));
++		}
++	}
++	if let Some(inner) = lower
++		.strip_prefix("hsla(")
++		.or_else(|| lower.strip_prefix("hsl("))
++		.and_then(|rest| rest.strip_suffix(')'))
++	{
++		let parts: Vec<&str> = inner
++			.split(|c: char| c == ',' || c == '/' || c.is_whitespace())
++			.filter(|p| !p.is_empty())
++			.collect();
++		if parts.len() >= 3 {
++			let h: f32 = parts[0].trim_end_matches("deg").parse().ok()?;
++			let s: f32 = parts[1].trim_end_matches('%').parse::<f32>().ok()? / 100.0;
++			let l: f32 = parts[2].trim_end_matches('%').parse::<f32>().ok()? / 100.0;
++			let (r, g, b) = hsl_to_rgb(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
++			if let Some(a_str) = parts.get(3) {
++				let a = parse_alpha(a_str)?;
++				return Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
++			}
++			return Some(format!("#{r:02x}{g:02x}{b:02x}"));
++		}
++	}
++	None
++}
++
++fn parse_u8_chan(s: &str) -> Option<u8> {
++	if let Some(pct) = s.strip_suffix('%') {
++		let p: f32 = pct.parse().ok()?;
++		Some((p.clamp(0.0, 100.0) * 2.55).round() as u8)
++	} else {
++		let v: f32 = s.parse().ok()?;
++		Some(v.clamp(0.0, 255.0).round() as u8)
++	}
++}
++
++fn parse_alpha(s: &str) -> Option<u8> {
++	if let Some(pct) = s.strip_suffix('%') {
++		let p: f32 = pct.parse().ok()?;
++		Some((p.clamp(0.0, 100.0) * 2.55).round() as u8)
++	} else {
++		let v: f32 = s.parse().ok()?;
++		let norm = if v > 1.0 { v / 255.0 } else { v };
++		Some((norm.clamp(0.0, 1.0) * 255.0).round() as u8)
++	}
++}
++
++fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
++	let h = ((h % 360.0) + 360.0) % 360.0 / 360.0;
++	if s == 0.0 {
++		let v = (l * 255.0).round() as u8;
++		return (v, v, v);
++	}
++	let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
++	let p = 2.0 * l - q;
++	let hue_to_rgb = |mut t: f32| {
++		if t < 0.0 {
++			t += 1.0;
++		}
++		if t > 1.0 {
++			t -= 1.0;
++		}
++		if t < 1.0 / 6.0 {
++			p + (q - p) * 6.0 * t
++		} else if t < 0.5 {
++			q
++		} else if t < 2.0 / 3.0 {
++			p + (q - p) * (2.0 / 3.0 - t) * 6.0
++		} else {
++			p
++		}
++	};
++	(
++		(hue_to_rgb(h + 1.0 / 3.0) * 255.0).round() as u8,
++		(hue_to_rgb(h) * 255.0).round() as u8,
++		(hue_to_rgb(h - 1.0 / 3.0) * 255.0).round() as u8,
++	)
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn parses_betterdiscord_and_vencord_css_themes() {
++		let css = br#"/**
++ * @name Midnight Pulse
++ * @author Tester
++ * @version 2.1
++ * @source https://betterdiscord.app/theme/MidnightPulse
++ */
++:root {
++  --main-color: #ec4899;
++}
++.theme-dark {
++  --background-primary: #121218;
++  --background-secondary: rgb(24, 24, 32);
++  --background-tertiary: #0b0b10;
++  --text-normal: #f4f4f5;
++  --brand-experiment: var(--main-color);
++}
++"#;
++		let pkg = parse_css_package(css).unwrap();
++		assert_eq!(pkg.manifest.name, "Midnight Pulse");
++		assert_eq!(pkg.manifest.author, "Tester");
++		assert_eq!(pkg.manifest.version, "2.1.0");
++		assert_eq!(pkg.manifest.kind, ExtensionKind::Theme);
++		let dark = &pkg.theme.as_ref().unwrap().dark;
++		assert_eq!(dark.colors.get("chat").map(String::as_str), Some("#121218"));
++		assert_eq!(dark.colors.get("sidebar").map(String::as_str), Some("#181820"));
++		assert_eq!(dark.colors.get("accent").map(String::as_str), Some("#ec4899"));
++	}
++}
+diff --git a/crates/extensions/src/lib.rs b/crates/extensions/src/lib.rs
+index 5547db2..0c363a8 100644
+--- a/crates/extensions/src/lib.rs
++++ b/crates/extensions/src/lib.rs
+@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
+ 
+ mod runtime;
+ pub use runtime::invoke;
++mod css_theme;
+ mod rich_presence;
+ pub use rich_presence::*;
+ mod discovery;
+@@ -1320,7 +1321,10 @@ pub fn parse_package(bytes: &[u8]) -> Result<Package, Error> {
+ 	if bytes.len() > MAX_PACKAGE_BYTES {
+ 		return Err(Error::Limit);
+ 	}
+-	let mut package: Package = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
++	let mut package: Package = match serde_json::from_slice(bytes) {
++		Ok(pkg) => pkg,
++		Err(_) => css_theme::parse_css_package(bytes)?,
++	};
+ 	// Creator theme IDs are case-insensitive; storage still uses validated lowercase IDs.
+ 	// Keep plugin identities unchanged, including their action/capability references.
+ 	if package.manifest.kind == ExtensionKind::Theme {
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index e7545c2..8f17ba7 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -3,6 +3,17 @@ pub mod account;
+ /// Serein Mods: the name a hidden channel is listed under when Discord withholds its real
+ /// name and none is known from before.
+ pub const HIDDEN_CHANNEL_NAME: &str = "hidden-channel";
++
++/// Whether a channel name is empty or a Discord obfuscation placeholder like `__hidden__`.
++pub fn is_obfuscated_placeholder_name(name: &str) -> bool {
++	let trimmed = name.trim();
++	trimmed.is_empty()
++		|| trimmed == HIDDEN_CHANNEL_NAME
++		|| trimmed
++			.strip_prefix("__")
++			.and_then(|s| s.strip_suffix("__"))
++			.is_some_and(|inner| inner.trim_matches('_').eq_ignore_ascii_case("hidden"))
++}
+ pub mod application_commands;
+ mod image_sharing;
+ pub mod polls;
+diff --git a/crates/platform/src/hotkeys.rs b/crates/platform/src/hotkeys.rs
+index fef141f..926339d 100644
+--- a/crates/platform/src/hotkeys.rs
++++ b/crates/platform/src/hotkeys.rs
+@@ -723,11 +723,11 @@ fn portal_id(action: KeybindAction) -> &'static str {
+ #[cfg(target_os = "linux")]
+ fn portal_description(action: KeybindAction) -> &'static str {
+ 	match action {
+-		KeybindAction::PushToTalk => "Serein push to talk",
+-		KeybindAction::PushToMute => "Serein push to mute",
++		KeybindAction::PushToTalk => "Pheme push to talk",
++		KeybindAction::PushToMute => "Pheme push to mute",
+ 		KeybindAction::ToggleMute => "Toggle Serein microphone mute",
+ 		KeybindAction::ToggleDeafen => "Toggle Serein deafen",
+-		_ => "Serein voice shortcut",
++		_ => "Pheme voice shortcut",
+ 	}
+ }
+ 
+diff --git a/crates/platform/src/notifications.rs b/crates/platform/src/notifications.rs
+index 349f7e7..41c38ed 100644
+--- a/crates/platform/src/notifications.rs
++++ b/crates/platform/src/notifications.rs
+@@ -54,7 +54,7 @@ pub enum Status {
+ impl Status {
+ 	pub fn label(self) -> &'static str {
+ 		match self {
+-			Self::Disabled => "System notifications are off in Serein settings.",
++			Self::Disabled => "System notifications are off in Pheme settings.",
+ 			Self::Enabling => "Checking system notification permission…",
+ 			Self::Ready => "",
+ 			Self::Denied => "System notifications are disabled in your OS settings.",
+@@ -193,7 +193,7 @@ impl Notifications {
+ 	/// Queue a privacy-preserving generic alert. False means disabled, unavailable or overloaded.
+ 	pub fn notify(&self) -> bool {
+ 		self.enqueue(Alert {
+-			title: "Serein".into(),
++			title: "Pheme".into(),
+ 			body: GENERIC_BODY.into(),
+ 			image_path: None,
+ 		})
+@@ -543,7 +543,7 @@ fn show(alert: &Alert, activation: Activation) -> Result<NotificationHandle, ()>
+ fn notification(alert: &Alert) -> notify_rust::Notification {
+ 	let mut notification = notify_rust::Notification::new();
+ 	notification
+-		.appname("Serein")
++		.appname("Pheme")
+ 		.summary(&alert.title)
+ 		.body(&alert.body)
+ 		.timeout(5_000);
+@@ -668,7 +668,7 @@ mod tests {
+ 	#[test]
+ 	fn disabled_is_lazy_and_fixed_queue_is_bounded_and_invalidated() {
+ 		let alert = notification(&Alert {
+-			title: "Serein".into(),
++			title: "Pheme".into(),
+ 			body: GENERIC_BODY.into(),
+ 			image_path: None,
+ 		});
+diff --git a/crates/platform/src/save.rs b/crates/platform/src/save.rs
+index 3d1f3fc..a7ad346 100644
+--- a/crates/platform/src/save.rs
++++ b/crates/platform/src/save.rs
+@@ -7,8 +7,12 @@ pub fn extension_source(
+ ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
+ 	let dialog = rfd::AsyncFileDialog::new()
+ 		.set_parent(parent.as_ref())
+-		.set_title("Import Serein extension")
+-		.add_filter("Serein extensions", &["serein-extension", "json"])
++		.set_title("Import Pheme extension or theme")
++		.add_filter(
++			"Pheme extensions & CSS themes",
++			&["serein-extension", "json", "css"],
++		)
++		.add_filter("BetterDiscord / Vencord themes", &["css"])
+ 		.pick_file();
+ 	async move {
+ 		let file = dialog.await?;
+@@ -69,9 +73,9 @@ pub fn theme_destination(
+ ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
+ 	let dialog = rfd::AsyncFileDialog::new()
+ 		.set_parent(parent.as_ref())
+-		.set_title("Export Serein theme")
++		.set_title("Export Pheme theme")
+ 		.set_file_name(safe_filename(filename))
+-		.add_filter("Serein theme", &["serein-extension"])
++		.add_filter("Pheme theme", &["serein-extension"])
+ 		.save_file();
+ 	async move {
+ 		let file = dialog.await?;
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 23e4bb4..54193f5 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -3,7 +3,7 @@
+ language-system = System
+ language-group = Language
+ language-label = Display language
+-language-description = Choose Serein's language. Discord content is never translated.
++language-description = Choose Pheme's language. Discord content is never translated.
+ section-user = User settings
+ section-app = App settings
+ section-customization = Customization
+@@ -25,16 +25,16 @@ page-themes = Themes
+ description-account = The Discord account signed in on this device.
+ description-profile = Choose how you appear across Discord.
+ description-general = Startup, window and graphics behavior on this device.
+-description-network = Proxy and DPI bypass for Serein's own connections on this device.
++description-network = Proxy and DPI bypass for Pheme's own connections on this device.
+ description-appearance = Theme, colours, window effects and layout.
+ description-chat = How messages, media, links and scrolling behave.
+ description-messaging-permissions = Control who can contact you and how messages are filtered.
+ description-notifications = Choose which notifications you receive and how they appear.
+-description-registered-games = Share what you play, and fix or add the games Serein detects.
++description-registered-games = Share what you play, and fix or add the games Pheme detects.
+ description-voice = Microphone, speakers, camera and voice processing.
+ description-keybinds = Keyboard shortcuts for Serein.
+-description-storage = What Serein keeps on this device.
+-description-updates = Keep Serein up to date on this device.
++description-storage = What Pheme keeps on this device.
++description-updates = Keep Pheme up to date on this device.
+ description-extensions = Manage community plugins.
+ description-themes = Choose a community theme.
+ theme-maker = Theme maker
+@@ -47,43 +47,43 @@ log-out = Log out
+ unofficial = Unofficial · not endorsed by Discord
+ offline-preview = Offline preview · changes stay in this session and are never sent.
+ general-startup = Startup
+-general-open-at-startup = Open Serein when your computer starts
+-general-open-at-startup-description = Serein signs in and connects in the background.
++general-open-at-startup = Open Pheme when your computer starts
++general-open-at-startup-description = Pheme signs in and connects in the background.
+ general-start-minimized = Start minimized
+ general-start-minimized-description = Start in the background, out of your way.
+ general-startup-unavailable = Automatic startup is available on Windows and macOS.
+ general-window = Window
+ general-hide-decorations = No title bar
+-general-hide-decorations-description = For tiling window managers: remove every title bar and border, including Serein's own. Move, resize and close Serein with your window manager.
++general-hide-decorations-description = For tiling window managers: remove every title bar and border, including Pheme's own. Move, resize and close Pheme with your window manager.
+ general-custom-title-bar = Custom title bar
+-general-custom-title-bar-description = Replace the system title bar with Serein's own GTK 4 style header bar.
+-general-hide-title-bar = Hide Serein title bar
++general-custom-title-bar-description = Replace the system title bar with Pheme's own GTK 4 style header bar.
++general-hide-title-bar = Hide Pheme title bar
+ general-hide-title-bar-description = Use the system title bar and window buttons instead.
+ general-hide-title-bar-driver-required = Required on Windows with Intel OpenGL so the window contents align with its frame.
+-general-keep-menu-bar = Keep Serein in the menu bar
+-general-keep-system-tray = Keep Serein in the system tray
+-general-menu-bar-description = Closing the window keeps Serein in the menu bar. Quit from its menu to exit.
+-general-linux-tray-description = Closing keeps Serein running. Use the tray to show, minimize or quit.
+-general-windows-tray-description = Closing the window keeps Serein in the notification area. Quit from its menu to exit.
++general-keep-menu-bar = Keep Pheme in the menu bar
++general-keep-system-tray = Keep Pheme in the system tray
++general-menu-bar-description = Closing the window keeps Pheme in the menu bar. Quit from its menu to exit.
++general-linux-tray-description = Closing keeps Pheme running. Use the tray to show, minimize or quit.
++general-windows-tray-description = Closing the window keeps Pheme in the notification area. Quit from its menu to exit.
+ general-tray-unavailable = The tray is unavailable on this platform.
+ general-graphics = Graphics
+ general-render-with = Render with
+ general-graphics-api = Graphics API
+ general-graphics-api-description = Takes effect after restarting Serein. Uses Automatic if the selected API cannot draw this window.
+ general-graphics-api-env-override = WGPU_BACKEND controls the API for this launch. Remove that environment override to use this setting.
+-general-gpu-restart = Takes effect the next time Serein starts.
++general-gpu-restart = Takes effect the next time Pheme starts.
+ general-gpu-current-prefix = Currently drawing with
+ general-steady-refresh-rate = Steady refresh rate
+-general-steady-refresh-rate-description = While Serein is the active window, draw at the display's refresh rate so variable refresh rate (VRR, G-SYNC, FreeSync) displays can hold one rate instead of flickering. Uses more power.
++general-steady-refresh-rate-description = While Pheme is the active window, draw at the display's refresh rate so variable refresh rate (VRR, G-SYNC, FreeSync) displays can hold one rate instead of flickering. Uses more power.
+ steady-refresh-prompt-title = G-SYNC display detected
+-steady-refresh-prompt-body = Serein only redraws when something changes, which can make a G-SYNC display flicker while Serein is the active window. Steady refresh rate avoids that by drawing at the display's refresh rate, and uses more power. Turn it on?
++steady-refresh-prompt-body = Pheme only redraws when something changes, which can make a G-SYNC display flicker while Pheme is the active window. Steady refresh rate avoids that by drawing at the display's refresh rate, and uses more power. Turn it on?
+ steady-refresh-prompt-turn-on = Turn on
+ steady-refresh-prompt-keep-off = No thanks
+ steady-refresh-prompt-settings = Change it later in Settings > { $page } > { $group }.
+ gpu-automatic = Automatic
+ gpu-high-performance = High performance
+ gpu-power-saving = Power saving
+-gpu-automatic-description = Let Serein choose the GPU that can draw this window.
++gpu-automatic-description = Let Pheme choose the GPU that can draw this window.
+ gpu-high-performance-description = Use the discrete graphics card when one is available.
+ gpu-power-saving-description = Use integrated graphics to save battery.
+ direct-messages = Direct Messages
+@@ -233,7 +233,7 @@ account-menu-custom-status-editor-clear-after = Clear after
+ # Context: custom_status_editor
+ account-menu-custom-status-editor-no-custom-status = No custom status
+ # Context: custom_status_editor
+-account-menu-custom-status-editor-serein-clears-it = Serein clears it
++account-menu-custom-status-editor-serein-clears-it = Pheme clears it
+ # Context: custom_status_editor
+ account-menu-custom-status-editor-status-text = Status text
+ # Context: custom_status_editor
+@@ -1708,7 +1708,7 @@ keybinds-show-voice-enable-global-keybinds = Enable global keybinds
+ # Context: show_voice
+ keybinds-show-voice-global-availability = Global availability
+ # Context: show_voice
+-keybinds-show-voice-use-voice-shortcuts-while-another-app-is-focused-when-off = Use voice shortcuts while another app is focused. When off, shortcuts only work while Serein is focused.
++keybinds-show-voice-use-voice-shortcuts-while-another-app-is-focused-when-off = Use voice shortcuts while another app is focused. When off, shortcuts only work while Pheme is focused.
+ 
+ ## crates/ui/src/lib.rs
+ # Context: account_card
+@@ -1786,7 +1786,7 @@ main-restoring-checking-your-saved-login = Checking your saved login
+ # Context: restoring
+ main-restoring-connecting-to-discord = Connecting to Discord
+ # Context: restoring_screen
+-main-restoring-screen-serein = Serein
++main-restoring-screen-serein = Pheme
+ # Context: restoring_screen
+ main-restoring-screen-use-a-different-account = Use a different account
+ # Context: restoring_screen
+@@ -1794,7 +1794,7 @@ main-restoring-screen-welcome-back = Welcome back
+ # Context: sign_in_accounts
+ main-sign-in-accounts-saved-accounts = Saved accounts
+ # Context: sign_in_disclosures
+-main-sign-in-disclosures-about-serein = About Serein
++main-sign-in-disclosures-about-serein = About Pheme
+ # Context: sign_in_disclosures
+ main-sign-in-disclosures-connect-with-this-token = Connect with this token
+ # Context: sign_in_disclosures
+@@ -1808,7 +1808,7 @@ main-sign-in-header-sign-in-with-your-discord-account-to-get-started = Sign in w
+ # Context: sign_in_header
+ main-sign-in-header-welcome-back = Welcome back
+ # Context: sign_in_header
+-main-sign-in-header-welcome-to-serein = Welcome to Serein
++main-sign-in-header-welcome-to-serein = Welcome to Pheme
+ # Context: sign_in_preview
+ main-sign-in-status-copy-failure-details = Copy failure details
+ main-sign-in-preview-explore-the-offline-preview = Explore the offline preview
+@@ -1817,7 +1817,7 @@ main-sign-in-preview-sample-conversations-no-discord-connection = Sample convers
+ # Context: sign_in_screen
+ main-sign-in-screen-independent-and-open-source-not-affiliated-with-discord = Independent and open source · Not affiliated with Discord
+ # Context: sign_in_screen
+-main-sign-in-screen-serein = Serein
++main-sign-in-screen-serein = Pheme
+ # Context: ui
+ main-ui-cancel = Cancel
+ # Context: ui
+@@ -2475,13 +2475,13 @@ screen-body-refresh = Refresh
+ # Context: body
+ screen-body-screen-or-window = Screen or window
+ # Context: body
+-screen-body-send-what-your-mac-plays-along-with-the-screen-serein = Send what your Mac plays along with the screen. Serein's own call audio is left out.
++screen-body-send-what-your-mac-plays-along-with-the-screen-serein = Send what your Mac plays along with the screen. Pheme's own call audio is left out.
+ # Context: body
+-screen-body-share-sound-from-other-apps-even-when-sharing-one-window = Share sound from other apps, even when sharing one window. Serein's own audio is left out.
++screen-body-share-sound-from-other-apps-even-when-sharing-one-window = Share sound from other apps, even when sharing one window. Pheme's own audio is left out.
+ # Context: body
+ screen-body-share-system-audio = Share system audio
+ # Context: body
+-screen-body-share-the-shared-apps-sound-or-other-apps-for-a-screen = Share the shared app's sound, or every other app's sound when sharing a screen. Serein's own audio is left out.
++screen-body-share-the-shared-apps-sound-or-other-apps-for-a-screen = Share the shared app's sound, or every other app's sound when sharing a screen. Pheme's own audio is left out.
+ # Context: body
+ screen-body-show-cursor = Show cursor
+ # Context: body
+@@ -3677,7 +3677,7 @@ settings-activity-added-games = Added Games
+ # Context: activity_settings
+ settings-activity-no-games-added = No games added
+ # Context: activity_settings
+-settings-activity-hidden = Hidden. Serein will not detect this game.
++settings-activity-hidden = Hidden. Pheme will not detect this game.
+ # Context: activity_settings
+ settings-activity-detected = Detected automatically
+ # Context: activity_settings
+@@ -3699,7 +3699,7 @@ settings-activity-click-to-rename = Click to rename
+ # Context: activity_settings
+ settings-activity-add-a-game = Add a game
+ # Context: activity_settings
+-settings-activity-choose-program = Choose a running program. Serein shows it as your game whenever it runs.
++settings-activity-choose-program = Choose a running program. Pheme shows it as your game whenever it runs.
+ # Context: activity_settings
+ settings-activity-search-programs = Search running programs
+ # Context: activity_settings
+@@ -3721,7 +3721,7 @@ settings-appearance-settings-primary-color = Primary color
+ # Context: appearance_settings
+ settings-appearance-settings-reset = Reset
+ # Context: appearance_settings
+-settings-appearance-settings-restart-serein-after-changing-this-themes-can-customize-effects-while = Restart Serein after changing this. Themes can customize effects while enabled.
++settings-appearance-settings-restart-serein-after-changing-this-themes-can-customize-effects-while = Restart Pheme after changing this. Themes can customize effects while enabled.
+ # Context: appearance_settings
+ settings-appearance-settings-the-active-theme-brings-its-own-accent-it-takes-over = The active theme brings its own accent; it takes over while the theme is in use.
+ # Context: appearance_settings
+@@ -3758,20 +3758,20 @@ settings-storage-page-clear-cache = Clear cache
+ # Context: storage_page
+ settings-storage-page-local-storage = Local storage
+ # Context: storage_page
+-settings-storage-page-messages-and-drafts-are-cached-on-this-device-inside-bounded = Messages and drafts are cached on this device inside bounded, account-isolated files. Cache data is not encrypted by Serein; saved login tokens use the OS credential store.
++settings-storage-page-messages-and-drafts-are-cached-on-this-device-inside-bounded = Messages and drafts are cached on this device inside bounded, account-isolated files. Cache data is not encrypted by Pheme; saved login tokens use the OS credential store.
+ # Context: storage_page
+ settings-storage-page-removes-cached-messages-and-media-drafts-and-your-login-stay = Removes cached messages and media. Drafts and your login stay.
+ # Context: storage_page
+-settings-storage-page-serein-does-not-collect-telemetry-or-upload-diagnostics-discord-retains = Serein does not collect telemetry or upload diagnostics. Discord retains service-side data according to its own policies.
++settings-storage-page-serein-does-not-collect-telemetry-or-upload-diagnostics-discord-retains = Pheme does not collect telemetry or upload diagnostics. Discord retains service-side data according to its own policies.
+ # Context: storage_page
+ settings-storage-page-your-privacy = Your privacy
+ settings-storage-page-saved-login = Saved login
+ settings-storage-page-plaintext-login = Save login in plaintext without a keyring
+-settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Serein's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
++settings-storage-page-plaintext-login-description = Used only when no OS keyring (GNOME Keyring, KWallet, Keychain or Credential Manager) works. The token is stored unencrypted in a private file in Pheme's data folder, where anyone with access to your user account can read it. Turning this off deletes those files.
+ # Context: safety_hub
+ settings-safety-hub-title = Account standing (read-only, unofficial)
+ # Context: safety_hub
+-settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Serein requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Serein never infers standing from flags, DMs or your profile.
++settings-safety-hub-read-only-unofficial = Read-only. After you choose Check, Pheme requests Discord's Safety Hub for this signed-in account once. This is an unofficial, unverified normal-session behavior; Discord may change or remove it. Pheme never infers standing from flags, DMs or your profile.
+ # Context: safety_hub
+ settings-safety-hub-standing = Standing
+ # Context: safety_hub
+@@ -4269,7 +4269,7 @@ updates-update-settings-could-not-load-or-save-update-preferences-changes-may-no
+ # Context: update_settings
+ updates-update-settings-download-update = Download update
+ # Context: update_settings
+-updates-update-settings-download-updates-in-the-background-restart-when-you-are-ready = Download updates in the background. Restart when you are ready. Serein still checks at startup and periodically when this is off.
++updates-update-settings-download-updates-in-the-background-restart-when-you-are-ready = Download updates in the background. Restart when you are ready. Pheme still checks at startup and periodically when this is off.
+ # Context: update_settings
+ updates-update-settings-early-builds-with-the-newest-changes-nightly-releases-can-be = Early builds with the newest changes. Nightly releases can be less reliable.
+ # Context: update_settings
+@@ -4295,7 +4295,7 @@ updates-update-settings-release-channel = Release channel
+ # Context: update_settings
+ updates-update-settings-restart-to-update = Restart to update
+ # Context: update_settings
+-updates-update-settings-serein-was-installed-via-your-distribution-run-this-in-a = Serein was installed via your distribution. Run this in a terminal to update.
++updates-update-settings-serein-was-installed-via-your-distribution-run-this-in-a = Pheme was installed via your distribution. Run this in a terminal to update.
+ # Context: update_settings
+ updates-update-settings-save-diagnostics = Save diagnostics
+ # Context: update_settings
+@@ -4317,7 +4317,7 @@ updates-update-settings-log-warnings = Errors and warnings
+ # Context: update_settings
+ updates-update-settings-open-folder = Open folder
+ # Context: update_settings
+-updates-update-settings-the-log-folder-could-not-be-written = The log folder could not be written. Check Serein's data folder and try again.
++updates-update-settings-the-log-folder-could-not-be-written = The log folder could not be written. Check Pheme's data folder and try again.
+ # Context: update_settings
+ updates-update-settings-timings-stages-and-failures-in-one-local-file-no-account-channel-or = Timings, stages and failures in one local log file. Account, channel, message and credential data are never written, and nothing is uploaded.
+ # Context: update_log
+@@ -4820,7 +4820,7 @@ onboarding-rules-heading = Server rules
+ # Context: rules
+ onboarding-rules-review = A moderator reviews these answers before you can chat.
+ # Context: field
+-onboarding-field-unsupported = This server asks a question Serein can't show yet. Finish joining in the Discord app.
++onboarding-field-unsupported = This server asks a question Pheme can't show yet. Finish joining in the Discord app.
+ # Context: field
+ onboarding-field-agree = I have read and agree to the rules
+ 
+@@ -4872,7 +4872,7 @@ public-upload-host-catbox = Up to 200 MB (GIF 20 MB) · may be removed after two
+ public-upload-host-litterbox = Up to 1 GB · temporary, deleted after 72 hours
+ public-upload-over-limit = { $size } · over your { $limit } Discord upload limit
+ public-upload-uploading = Uploading to { $host } · { $sent } of { $total }
+-public-upload-privacy = Anyone with the link can open this file. It is uploaded unchanged, metadata included, outside Discord, and Serein cannot delete it later.
++public-upload-privacy = Anyone with the link can open this file. It is uploaded unchanged, metadata included, outside Discord, and Pheme cannot delete it later.
+ public-upload-review = Nothing is sent yet. Add the link to your draft or copy it, then send it yourself.
+ public-upload-return = Return to the original conversation to add its link.
+ public-upload-preparing = Preparing public upload…
+@@ -5027,7 +5027,7 @@ reading-double-click-reaction = Double-click reaction
+ 
+ ## crates/platform/src/app_menu.rs
+ # Context: macos_menu_bar
+-app-menu-about = About Serein
++app-menu-about = About Pheme
+ # Context: macos_menu_bar
+ app-menu-updates = Check for Updates…
+ # Context: macos_menu_bar
+@@ -5035,13 +5035,13 @@ app-menu-settings = Settings…
+ # Context: macos_menu_bar
+ app-menu-services = Services
+ # Context: macos_menu_bar
+-app-menu-hide = Hide Serein
++app-menu-hide = Hide Pheme
+ # Context: macos_menu_bar
+ app-menu-hide-others = Hide Others
+ # Context: macos_menu_bar
+ app-menu-show-all = Show All
+ # Context: macos_menu_bar
+-app-menu-quit = Quit Serein
++app-menu-quit = Quit Pheme
+ # Context: macos_menu_bar
+ app-menu-file = File
+ # Context: macos_menu_bar
+@@ -5083,7 +5083,7 @@ app-menu-bring-all-to-front = Bring All to Front
+ # Context: macos_menu_bar
+ app-menu-help = Help
+ # Context: macos_menu_bar
+-app-menu-github = Serein on GitHub
++app-menu-github = Pheme on GitHub
+ # Context: macos_menu_bar
+ app-menu-report-issue = Report an Issue…
+ 
+@@ -5329,17 +5329,17 @@ new-message-cancel = Cancel
+ setup-appearance-title = Make it yours
+ setup-appearance-body = Mode and colours apply as you pick them
+ setup-window-title = See through the window
+-setup-window-body = Let your desktop show behind Serein's panels
++setup-window-body = Let your desktop show behind Pheme's panels
+ setup-window-transparency-description = Themes can tune the effect while it is on.
+-setup-window-restart = Serein needs a restart before transparency turns on or off. Your choice is saved now.
++setup-window-restart = Pheme needs a restart before transparency turns on or off. Your choice is saved now.
+ setup-desktop-title = On your desktop
+-setup-desktop-body = Whether Serein opens with your computer, its title bar and the tray
++setup-desktop-body = Whether Pheme opens with your computer, its title bar and the tray
+ setup-profiles-title = Profile cosmetics
+ setup-profiles-body = What this device draws around people and their names
+ setup-chat-title = How chat reads
+ setup-chat-body = Text size, message spacing and the clock on every message
+ setup-notifications-title = What reaches you
+-setup-notifications-body = What Serein does when a message arrives while you are elsewhere
++setup-notifications-body = What Pheme does when a message arrives while you are elsewhere
+ setup-notifications-desktop-description = Banners for direct messages and mentions. Fine-tune servers and channels from their menus.
+ setup-notifications-sounds = Notification sounds
+ setup-notifications-sounds-description = Message, call and voice sounds. Pick individual ones in Settings.
+@@ -5452,8 +5452,8 @@ native-login-qr-not-me = Not me, start over
+ native-login-settings = Settings
+ native-login-more-token = Session token
+ native-login-more-web = Web login
+-native-login-token-detail = Paste a session token you already have, for example from another Serein install.
+-native-login-about-risk = Unofficial clients like Serein can put your Discord account at risk.
++native-login-token-detail = Paste a session token you already have, for example from another Pheme install.
++native-login-about-risk = Unofficial clients like Pheme can put your Discord account at risk.
+ native-login-about-storage = Messages and drafts are cached on this device. Your login is kept in the OS credential store.
+ native-login-web-detail = Opens Discord's login page in a temporary window. Needed for security keys and passkeys.
+ native-login-web-open = Open Discord's login page
+@@ -5477,9 +5477,9 @@ network-mode-system-description = Use the HTTP_PROXY, HTTPS_PROXY and ALL_PROXY
+ network-mode-auto = Automatic
+ network-mode-auto-description = At startup, try a direct connection, then the DPI bypass, then a Cloudflare WARP proxy that is already running.
+ network-mode-dpi = DPI bypass
+-network-mode-dpi-description = Split the TLS ClientHello and resolve names over HTTPS, inside Serein only. No drivers or admin rights needed.
++network-mode-dpi-description = Split the TLS ClientHello and resolve names over HTTPS, inside Pheme only. No drivers or admin rights needed.
+ network-mode-warp = Cloudflare WARP
+-network-mode-warp-description = Use WARP's local proxy mode. Set WARP to proxy mode yourself; Serein never changes it.
++network-mode-warp-description = Use WARP's local proxy mode. Set WARP to proxy mode yourself; Pheme never changes it.
+ network-mode-custom = Custom proxy
+ network-mode-custom-description = Use a SOCKS5 or HTTP(S) proxy.
+ network-auto-group = Automatic check
+@@ -5490,7 +5490,7 @@ network-probe-checking = Checking how to reach Discord…
+ network-probe-direct = Connected directly.
+ network-probe-dpi = Connected with the DPI bypass ({ $size } B fragments).
+ network-probe-warp = Connected through Cloudflare WARP.
+-network-probe-failed = The check could not reach Discord on any route. Serein keeps the route it was using, or Direct if there was none.
++network-probe-failed = The check could not reach Discord on any route. Pheme keeps the route it was using, or Direct if there was none.
+ network-dpi-group = DPI bypass
+ network-dpi-split = Split TLS ClientHello
+ network-dpi-split-description = Send the first TLS handshake in two records and TCP segments. This can get past some SNI filters but does not hide the server name.
+@@ -5519,7 +5519,7 @@ network-auth-busy = Wait for the current credential change to finish.
+ network-auth-invalid = Use a username of 1 to 256 bytes without a colon and a password up to 1024 bytes, without control characters. SOCKS5 allows at most 255 bytes each and needs a password.
+ network-apply = Apply
+ network-revert = Revert
+-network-isolation-note = Only Serein's own connections use this route. Other apps and your system network settings are not changed. Voice and video media still use direct UDP.
++network-isolation-note = Only Pheme's own connections use this route. Other apps and your system network settings are not changed. Voice and video media still use direct UDP.
+ network-error-too-long = The address is too long.
+ network-error-chunk = The fragment size must be between 1 and 64 bytes.
+ network-error-proxy-missing = Enter a proxy address.
+@@ -5528,7 +5528,7 @@ network-error-proxy-scheme = Use socks5://, socks5h://, http:// or https://.
+ network-error-proxy-port = The port must be between 1 and 65535.
+ network-error-doh = The DNS over HTTPS server must start with https://.
+ network-error-saved = The saved network settings are invalid. Discord requests are paused until you apply new settings.
+-network-error-relay = Serein could not start its local proxy relay and keeps retrying. Discord requests fail until it starts; choose Direct to connect without it.
++network-error-relay = Pheme could not start its local proxy relay and keeps retrying. Discord requests fail until it starts; choose Direct to connect without it.
+ network-captcha-unavailable = The network route is not usable yet, so the verification page was not opened. Check the Network settings and try again.
+ # Context: folded_messages
+ timeline-folded-blocked-messages =
+diff --git a/crates/ui/src/design.rs b/crates/ui/src/design.rs
+index 4a34e0b..7580092 100644
+--- a/crates/ui/src/design.rs
++++ b/crates/ui/src/design.rs
+@@ -158,8 +158,90 @@ impl Variant {
+ }
+ static VARIANT: AtomicU8 = AtomicU8::new(0);
+ static PRIMARY_COLOR: AtomicU32 = AtomicU32::new(0);
++static SPEAKING_COLOR: AtomicU32 = AtomicU32::new(0);
++static SPEAKING_COLOR_LOADED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+ static MINIMIZE_AVAILABLE: AtomicBool = AtomicBool::new(true);
+ 
++fn speaking_color_path() -> Option<std::path::PathBuf> {
++	let base = std::env::var_os("LOCALAPPDATA")
++		.map(std::path::PathBuf::from)
++		.or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from))
++		.or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
++	Some(base.join("pheme").join("speaking_color.hex"))
++}
++
++pub fn speaking_color() -> Option<[u8; 3]> {
++	SPEAKING_COLOR_LOADED.get_or_init(|| {
++		if let Some(path) = speaking_color_path()
++			&& let Ok(text) = std::fs::read_to_string(path)
++			&& let Some(rgb) = parse_hex_color(text.trim())
++		{
++			let [r, g, b, _] = u32::to_be_bytes(rgb);
++			SPEAKING_COLOR.store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
++		}
++	});
++	let value = SPEAKING_COLOR.load(Ordering::Relaxed);
++	(value != 0).then_some([(value >> 16) as u8, (value >> 8) as u8, value as u8])
++}
++
++pub fn set_speaking_color(color: Option<[u8; 3]>) {
++	let _ = speaking_color();
++	SPEAKING_COLOR.store(
++		color.map_or(0, |[r, g, b]| u32::from_be_bytes([1, r, g, b])),
++		Ordering::Relaxed,
++	);
++	if let Some(path) = speaking_color_path() {
++		if let Some([r, g, b]) = color {
++			if let Some(parent) = path.parent() {
++				let _ = std::fs::create_dir_all(parent);
++			}
++			let _ = std::fs::write(path, format!("{r:02x}{g:02x}{b:02x}"));
++		} else {
++			let _ = std::fs::remove_file(path);
++		}
++	}
++}
++
++pub fn speaking_glow_color(ui: &egui::Ui) -> Color32 {
++	if let Some([r, g, b]) = speaking_color() {
++		Color32::from_rgb(r, g, b)
++	} else {
++		palette(ui).positive
++	}
++}
++
++pub fn paint_speaking_ring(ui: &egui::Ui, rect: egui::Rect) {
++	let glow = speaking_glow_color(ui);
++	let center = rect.center();
++	let radius = rect.width() * 0.5;
++	ui.painter().circle_stroke(
++		center,
++		radius + 0.5,
++		egui::Stroke::new(5.0, glow.gamma_multiply(0.32)),
++	);
++	ui.painter().circle_stroke(
++		center,
++		radius - 1.25,
++		egui::Stroke::new(2.5, glow),
++	);
++}
++
++pub fn paint_speaking_rect(ui: &egui::Ui, rect: egui::Rect, radius: u8) {
++	let glow = speaking_glow_color(ui);
++	ui.painter().rect_stroke(
++		rect,
++		radius,
++		egui::Stroke::new(4.5, glow.gamma_multiply(0.28)),
++		egui::StrokeKind::Inside,
++	);
++	ui.painter().rect_stroke(
++		rect,
++		radius,
++		egui::Stroke::new(2.0, glow),
++		egui::StrokeKind::Inside,
++	);
++}
++
+ /// Whether the window manager can minimize; the title bar drops its Minimize button otherwise.
+ pub fn set_minimize_available(available: bool) {
+ 	MINIMIZE_AVAILABLE.store(available, Ordering::Relaxed);
+diff --git a/crates/ui/src/embeds.rs b/crates/ui/src/embeds.rs
+index 5589fb4..ff3dfa7 100644
+--- a/crates/ui/src/embeds.rs
++++ b/crates/ui/src/embeds.rs
+@@ -76,14 +76,24 @@ fn link(
+ }
+ 
+ /// A source action is needed only when the card and message have no existing source link.
++fn is_gif_url(url: &str) -> bool {
++	let path = url.split(['?', '#']).next().unwrap_or(url);
++	path.rsplit_once('.')
++		.is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif"))
++}
++
+ fn source_fallback(
+ 	message: &Message,
+ 	embed: &Embed,
+ 	cache: &mut FormatCache,
+ 	message_links_shown: bool,
+ ) -> Option<String> {
+-	let inline = inline_image(embed).is_some();
+-	if (!inline
++	let inline = inline_image(embed);
++	let inline_gif = inline.is_some_and(|img| {
++		img.url.as_deref().is_some_and(is_gif_url)
++			|| embed.url.as_deref().is_some_and(is_gif_url)
++	});
++	if (inline.is_none()
+ 		&& embed
+ 			.title
+ 			.as_deref()
+@@ -94,8 +104,9 @@ fn source_fallback(
+ 		return None;
+ 	}
+ 	let url = embed.url.as_deref().and_then(external_url)?;
+-	if (message_links_shown && cache.get(message.id, &message.content).links.contains(&url))
+-		|| (!inline
++	if (cache.get(message.id, &message.content).links.contains(&url)
++		&& (message_links_shown || inline_gif))
++		|| (inline.is_none()
+ 			&& [&embed.author, &embed.provider]
+ 				.into_iter()
+ 				.flatten()
+diff --git a/crates/ui/src/extensions_ui.rs b/crates/ui/src/extensions_ui.rs
+index 000bac2..97489ad 100644
+--- a/crates/ui/src/extensions_ui.rs
++++ b/crates/ui/src/extensions_ui.rs
+@@ -5189,7 +5189,7 @@ fn capability_label(capability: Capability) -> &'static str {
+ 			"Propose camera, screen-share and local media-device changes for approval"
+ 		}
+ 		Capability::ActionFeedback => {
+-			"Receive whether a confirmed app action was accepted by Serein"
++			"Receive whether a confirmed app action was accepted by Pheme"
+ 		}
+ 		Capability::DataQueries => {
+ 			"Request and read bounded search, pin, thread, member, profile and GIF results"
+diff --git a/crates/ui/src/keybinds.rs b/crates/ui/src/keybinds.rs
+index fd7fe14..53317a9 100644
+--- a/crates/ui/src/keybinds.rs
++++ b/crates/ui/src/keybinds.rs
+@@ -68,7 +68,7 @@ pub(super) fn show(
+ 	section(
+ 		ui,
+ 		"Navigation",
+-		"Move around Serein without reaching for the mouse.",
++		"Move around Pheme without reaching for the mouse.",
+ 		NAVIGATION,
+ 		bindings,
+ 		capturing,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 2225e9c..8a54c0e 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -2707,16 +2707,12 @@ impl MessagingUi {
+ 										colors.sidebar,
+ 									);
+ 								}
+-								let role_colors = online
+-									.then(|| {
+-										guild.and_then(|guild| {
+-											state
+-												.member_roles(guild, member)
+-												.1
+-												.map(|role| role.colors())
+-										})
+-									})
+-									.flatten();
++								let role_colors = guild.and_then(|guild| {
++									state
++										.member_roles(guild, member)
++										.1
++										.map(|role| role.colors())
++								});
+ 								let text_color = if online { colors.text } else { colors.muted };
+ 								let role_icon =
+ 									guild.and_then(|guild| state.member_role_icon(guild, member));
+@@ -3347,6 +3343,21 @@ impl MessagingUi {
+ 									self.shown_presence_status().wire(),
+ 									ring,
+ 								);
++								if state.voice.active.as_ref().is_some_and(|call| {
++									matches!(
++										call.phase,
++										client_core::voice::Phase::Connected
++											| client_core::voice::Phase::Waiting
++									) && !self.voice_muted
++										&& !self.voice_deafened
++										&& !call.muted
++										&& !call.deafened
++										&& !call.server_muted
++										&& !call.server_deafened
++								}) && self.voice_speaking.contains(&user.id)
++								{
++									design::paint_speaking_ring(ui, avatar.rect);
++								}
+ 								anchor =
+ 									Some(avatar.on_hover_text(language.text("profile-and-status")));
+ 							}
+diff --git a/crates/ui/src/mods.rs b/crates/ui/src/mods.rs
+index b53d79f..db1e382 100644
+--- a/crates/ui/src/mods.rs
++++ b/crates/ui/src/mods.rs
+@@ -646,7 +646,7 @@ fn session_time(iso: &str) -> String {
+ 
+ fn window(mods: &mut Mods, ctx: &egui::Context) {
+ 	let mut open = true;
+-	egui::Window::new("Serein Mods")
++	egui::Window::new("Pheme Mods")
+ 		.open(&mut open)
+ 		.default_width(460.0)
+ 		.collapsible(false)
+@@ -712,7 +712,7 @@ fn window(mods: &mut Mods, ctx: &egui::Context) {
+ 				save_sessions(mods.account, known, &mods.session_names);
+ 			}
+ 			ui.label(
+-				"To log a device out, use Discord's own Devices settings: Discord can ask for 				 your password or 2FA code there, which Serein can't answer.",
++				"To log a device out, use Discord's own Devices settings: Discord can ask for 				 your password or 2FA code there, which Pheme can't answer.",
+ 			);
+ 		});
+ 	mods.window_open = open;
+diff --git a/crates/ui/src/screen.rs b/crates/ui/src/screen.rs
+index 7fe83c4..13d2a1e 100644
+--- a/crates/ui/src/screen.rs
++++ b/crates/ui/src/screen.rs
+@@ -1259,7 +1259,7 @@ pub(crate) fn stream_menu(
+ 	ui.separator();
+ 	if ui
+ 		.add(egui::Button::new(egui::RichText::new("Report Problem").color(colors.danger)))
+-		.on_hover_text("Opens Serein's bug report page in your browser")
++		.on_hover_text("Opens Pheme's bug report page in your browser")
+ 		.clicked()
+ 	{
+ 		ui.ctx().open_url(egui::OpenUrl::new_tab(SEREIN_BUG_REPORTS));
+diff --git a/crates/ui/src/settings.rs b/crates/ui/src/settings.rs
+index e9c2852..bcd32d6 100644
+--- a/crates/ui/src/settings.rs
++++ b/crates/ui/src/settings.rs
+@@ -1381,6 +1381,8 @@ impl MessagingUi {
+ 			&crate::i18n::translate("settings-appearance-settings-accent"),
+ 			|ui| {
+ 				self.primary_color_row(ui);
++				design::card_divider(ui);
++				self.speaking_color_row(ui);
+ 			},
+ 		);
+ 		design::group(
+@@ -1455,6 +1457,36 @@ impl MessagingUi {
+ 		);
+ 	}
+ 
++	/// Speaking glow colour picker with reset; shared by Settings > Appearance and Voice & Video.
++	pub(crate) fn speaking_color_row(&mut self, ui: &mut egui::Ui) {
++		let colors = design::palette(ui);
++		let default_rgb = [colors.positive.r(), colors.positive.g(), colors.positive.b()];
++		let current = design::speaking_color();
++		design::row(
++			ui,
++			"Speaking glow color",
++			Some("Glow and ring color shown around your profile and voice tiles while speaking"),
++			|ui| {
++				if current.is_some()
++					&& design::text_action(
++						ui,
++						&crate::i18n::translate("settings-appearance-settings-reset"),
++					)
++					.clicked()
++				{
++					design::set_speaking_color(None);
++				}
++				let mut color = current.unwrap_or(default_rgb);
++				if design::color_edit(ui, &mut color)
++					.on_hover_text("Choose speaking glow color")
++					.changed()
++				{
++					design::set_speaking_color(Some(color));
++				}
++			},
++		);
++	}
++
+ 	/// Device-local switches for profile cosmetics. Hidden ones are neither drawn nor loaded.
+ 	fn cosmetic_settings(&mut self, ui: &mut egui::Ui) {
+ 		design::group(ui, &crate::i18n::translate("settings-cosmetics"), |ui| {
+diff --git a/crates/ui/src/streamer_mode.rs b/crates/ui/src/streamer_mode.rs
+index 21dfd14..049ffdb 100644
+--- a/crates/ui/src/streamer_mode.rs
++++ b/crates/ui/src/streamer_mode.rs
+@@ -421,7 +421,7 @@ pub(crate) fn settings_ui(ui: &mut egui::Ui) {
+ 		"Hides invite codes in the invite dialog and the server's invite list. Copying still works.",
+ 	);
+ 	ui.checkbox(&mut settings.disable_sounds, "Disable Sounds");
+-	note(ui, "Mutes Serein's sound effects: messages, calls and voice cues.");
++	note(ui, "Mutes Pheme's sound effects: messages, calls and voice cues.");
+ 	ui.checkbox(&mut settings.disable_notifications, "Disable Notifications");
+ 	note(ui, "Shows no desktop notifications.");
+ 	if active != was_active {
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 6980c5a..49b30a4 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -302,7 +302,7 @@ impl MessagingUi {
+ 		};
+ 
+ 		format!(
+-			"- **Serein Version:** {} ({channel})\n- **Operating System:** {os} ({arch}){session_type}{package_type}{graphics}\n- **Display Scale:** {scale:.2}\n- **Theme:** {theme_mode} ({theme_variant})\n- **Update Channel:** {update_channel}\n- **Auto Update:** {}",
++			"- **Pheme Version:** {} ({channel})\n- **Operating System:** {os} ({arch}){session_type}{package_type}{graphics}\n- **Display Scale:** {scale:.2}\n- **Theme:** {theme_mode} ({theme_variant})\n- **Update Channel:** {update_channel}\n- **Auto Update:** {}",
+ 			self.build.version,
+ 			if self.updates.auto_update {
+ 				"Enabled"
+@@ -789,12 +789,15 @@ impl MessagingUi {
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
+ 	(
+ 		"1.1.4",
+-		"2026-12-09 · Patch 0116",
++		"2026-12-09 · Patches 0116–0117",
+ 		&[
+ 			"Improved Direct Message icon (0116): uses the transparent Pheme glitch speech bubble on the animated rail tile and header button, lighting up when hovered, clicked, or active in DMs.",
+-			"Faster DMs & Friends list (0116): stopped rebuilding/sorting the DM sidebar on every DM switch or minute tick, skipped voice-roster scans inside servers, removed per-frame DM label clones, and cached the Pending friends tab.",
+-			"Faster screenshare startup (0116): cut initial audio-wait stall from 200ms to 50ms, cached codec probes, and flushed RTCP PLI keyframe requests immediately on op: 12.",
+-			"Codebase & stability polish (0116): removed per-frame egui::Style clones and DM author-member scans, moved voice-recording finish off Tokio worker threads, coordinated close-deferral flags, and switched mods_bridge queues to VecDeque.",
++			"Faster DMs, screenshares & codebase optimizations (0116): stopped rebuilding the DM sidebar on every DM switch, cached Pending friends, cut screenshare audio-wait to 50ms, flushed PLI immediately on op: 12, and removed per-frame Style clones.",
++			"Spotify auto-retry & GIF polish (0117): refreshes expired Spotify tokens on 401 before showing an error, and hides redundant Open link text under inline GIFs.",
++			"Hidden channels & offline role colors (0117): ignores Discord __hidden__ placeholders to preserve known channel names, and keeps role colors visible on offline members.",
++			"Non-fullscreen Watch Stream & smooth PiP (0117): Watch Stream opens in the call grid without fullscreening, and the mini-player glides smoothly to corners on release.",
++			"Speaking glow & BetterDiscord/Vencord CSS themes (0117): bottom-left profile lights up when talking, mute/deafen buttons glow when active, configurable speaking glow color in Settings, and .theme.css / .css theme import.",
++			"Overlay-friendly GPU & Pheme naming (0117): uses DirectComposition on Windows DX12 to avoid NVIDIA/Medal game-overlay detection, updates remaining Serein strings to Pheme, and ships as pheme.exe / pheme-<version>.zip.",
+ 		],
+ 	),
+ 	(
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index 266bc82..82d20e4 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -48,6 +48,7 @@ pub(crate) struct StageUiState {
+ 
+ pub(super) enum WatchRequest {
+ 	Start(Id),
++	StartGrid(Id),
+ 	Stop(Id),
+ }
+ 
+@@ -3036,7 +3037,11 @@ impl MessagingUi {
+ 						.as_ref()
+ 						.is_some_and(|call| call.channel == channel)
+ 					{
+-						self.watch_request = Some(WatchRequest::Start(*streamer));
++						self.watch_request = Some(if watch {
++							WatchRequest::StartGrid(*streamer)
++						} else {
++							WatchRequest::Start(*streamer)
++						});
+ 					} else {
+ 						self.stream_preview_watch = Some((channel, *streamer));
+ 					}
+@@ -3410,6 +3415,9 @@ impl MessagingUi {
+ 			Some(WatchRequest::Start(user)) => {
+ 				self.start_watching(state, user);
+ 			}
++			Some(WatchRequest::StartGrid(user)) => {
++				let _ = state.watch_stream(user);
++			}
+ 			Some(WatchRequest::Stop(user)) => {
+ 				state.stop_watching(user);
+ 				if self.voice_focus == Some(StageFocus::Stream(user)) {
+@@ -3544,12 +3552,7 @@ impl MessagingUi {
+ 				speaking_avatar(ui, &avatar, name);
+ 			}
+ 			if !frameless {
+-				ui.painter().rect_stroke(
+-					rect.shrink(1.0),
+-					8,
+-					egui::Stroke::new(2.0, colors.positive),
+-					egui::StrokeKind::Inside,
+-				);
++				design::paint_speaking_rect(ui, rect.shrink(1.0), 8);
+ 			}
+ 		}
+ 		self.voice_participant_menu(&avatar, state, entry);
+@@ -4420,6 +4423,8 @@ impl MessagingUi {
+ 						self.voice_audio_controls(ui);
+ 						design::card_divider(ui);
+ 						self.microphone_preview_controls(ui, active);
++						design::card_divider(ui);
++						self.speaking_color_row(ui);
+ 					},
+ 				);
+ 				design::group(
+@@ -5033,7 +5038,16 @@ impl MessagingUi {
+ 			});
+ 			let (rect, response) =
+ 				ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
+-			if response.hovered() || response.has_focus() {
++			if active {
++				ui.painter()
++					.rect_filled(rect, 6, colors.danger.gamma_multiply(0.22));
++				ui.painter().rect_stroke(
++					rect,
++					6,
++					egui::Stroke::new(1.0, colors.danger.gamma_multiply(0.55)),
++					egui::StrokeKind::Inside,
++				);
++			} else if response.hovered() || response.has_focus() {
+ 				ui.painter().rect_filled(rect, 6, colors.hover);
+ 			}
+ 			crate::icons::paint(
+@@ -5080,7 +5094,16 @@ impl MessagingUi {
+ 			.add_enabled_ui(enabled, |ui| {
+ 				let (rect, response) =
+ 					ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
+-				if response.hovered() || response.has_focus() {
++				if active {
++					ui.painter()
++						.rect_filled(rect, 6, colors.danger.gamma_multiply(0.22));
++					ui.painter().rect_stroke(
++						rect,
++						6,
++						egui::Stroke::new(1.0, colors.danger.gamma_multiply(0.55)),
++						egui::StrokeKind::Inside,
++					);
++				} else if response.hovered() || response.has_focus() {
+ 					ui.painter().rect_filled(rect, 6, colors.hover);
+ 				}
+ 				let icon = Self::mute_toggle_icon(deafen, active, ptm);
+@@ -6976,13 +6999,7 @@ fn ringing_pulse(ui: &egui::Ui, avatar: egui::Rect) {
+ }
+ 
+ fn speaking_avatar(ui: &egui::Ui, avatar: &egui::Response, name: &str) {
+-	let colors = design::palette(ui);
+-	// Inset the centered stroke so the ring stays inside the avatar.
+-	ui.painter().circle_stroke(
+-		avatar.rect.center(),
+-		avatar.rect.width() * 0.5 - 1.5,
+-		egui::Stroke::new(3.0, colors.positive),
+-	);
++	design::paint_speaking_ring(ui, avatar.rect);
+ 	let label = format!("{name} · Speaking");
+ 	// Callers own the avatar's tooltip; a second one here would stack under it.
+ 	avatar.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+@@ -7017,7 +7034,7 @@ fn call_failure(ui: &mut egui::Ui, error: Option<&str>, color: egui::Color32) {
+ 			.clicked()
+ 			{
+ 				ui.ctx()
+-					.copy_text(format!("Serein call failed\nReason: {error}"));
++					.copy_text(format!("Pheme call failed\nReason: {error}"));
+ 			}
+ 			ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+ 				ui.add(
+diff --git a/crates/ui/src/voice/call_pip.rs b/crates/ui/src/voice/call_pip.rs
+index e724ba5..cc84d89 100644
+--- a/crates/ui/src/voice/call_pip.rs
++++ b/crates/ui/src/voice/call_pip.rs
+@@ -43,6 +43,7 @@ struct Placement {
+ 	corner: u8,
+ 	width: f32,
+ 	drag: Option<egui::Pos2>,
++	pos: Option<egui::Pos2>,
+ }
+ 
+ impl Default for Placement {
+@@ -51,6 +52,7 @@ impl Default for Placement {
+ 			corner: 3,
+ 			width: DEFAULT_WIDTH,
+ 			drag: None,
++			pos: None,
+ 		}
+ 	}
+ }
+@@ -181,7 +183,7 @@ impl MessagingUi {
+ 	}
+ 
+ 	fn show_popout(&mut self, ctx: &egui::Context, state: &State, channel: Id, source: Source) {
+-		let title = format!("{} - Serein", source_name(state, channel, source));
++		let title = format!("{} - Pheme", source_name(state, channel, source));
+ 		let texture = self.pip_texture(source);
+ 		let builder = egui::ViewportBuilder::default()
+ 			.with_title(title)
+@@ -236,7 +238,7 @@ impl MessagingUi {
+ 								ui,
+ 								crate::icons::Icon::Close,
+ 								28.0,
+-								"Put the video back in Serein",
++								"Put the video back in Pheme",
+ 							)
+ 						})
+ 						.inner
+@@ -290,7 +292,24 @@ impl MessagingUi {
+ 				bounds.top()
+ 			},
+ 		);
+-		let position = placement.drag.unwrap_or(corner);
++		let position = if let Some(drag) = placement.drag {
++			placement.pos = Some(drag);
++			drag
++		} else {
++			let current = placement.pos.unwrap_or(corner);
++			let delta = corner - current;
++			if delta.length_sq() <= 0.25 {
++				placement.pos = Some(corner);
++				corner
++			} else {
++				let dt = ctx.input(|input| input.unstable_dt).clamp(0.001, 0.05);
++				let factor = 1.0 - (-18.0 * dt).exp();
++				let next = current + delta * factor;
++				placement.pos = Some(next);
++				ctx.request_repaint();
++				next
++			}
++		};
+ 		let texture = self.pip_texture(source);
+ 		let name = source_name(state, channel, source);
+ 		let title = state

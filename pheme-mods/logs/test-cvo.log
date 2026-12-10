@@ -1,0 +1,238 @@
+﻿warning: unused field `rust-version` in `workspace.package`
+ --> Cargo.toml:9:1
+  |
+9 | rust-version = "1.100"
+  | ^^^^^^^^^^^^
+  |
+  = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.rust-version`
+warning: workspace (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> extensions\sdk\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+   |
+warning: `serein-extension-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> tools\tray-debug\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+   |
+warning: `tray-debug` (manifest) generated 1 warning
+   Compiling model v0.1.0 (G:\ai\DISCORD\serein-src\crates\model)
+   Compiling discord-voice v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-voice)
+   Compiling session-cache v0.1.0 (G:\ai\DISCORD\serein-src\crates\session-cache)
+   Compiling client-core v0.1.0 (G:\ai\DISCORD\serein-src\crates\client-core)
+   Compiling platform v0.1.0 (G:\ai\DISCORD\serein-src\crates\platform)
+    Finished `release` profile [optimized] target(s) in 47.40s
+     Running unittests src\lib.rs (target\release\build\discord-voice/eea46881bebce14e\out\discord_voice-eea46881bebce14e.exe)
+
+running 172 tests
+test audio::echo::tests::automatic_budget_ignores_stalls_and_pauses_but_bounds_sustained_load ... ok
+test audio::tests::a_quiet_microphone_is_not_a_failed_one ... ok
+test audio::tests::default_device_polling_preserves_ready_streams_until_a_confirmed_change ... ok
+test audio::tests::device_readiness_rejects_stale_open_and_fast_security_transitions ... ok
+test audio::tests::explicit_or_unopened_devices_do_not_query_system_defaults ... ok
+test audio::tests::listen_only_keeps_playback_without_input_and_mute_does_not_reopen_devices ... ok
+test audio::tests::microphone_recovery_preserves_startup_failures ... ok
+test audio::tests::rapid_mute_toggles_never_flush_playback_and_end_in_the_latest_state ... ok
+test audio::tests::recovery_wait_survives_unrelated_wake_ups ... ok
+test audio::tests::returning_headset_rebuilds_the_stream_pair_once ... ok
+test audio::tests::resampled_output_reports_device_time_for_the_matching_stream_frame ... ok
+test audio::tests::mixed_streams_report_device_time_to_both_playback_clocks ... ok
+test audio::tests::runtime_gain_updates_preserve_gates_and_discard_buffered_audio ... ok
+test camera::format::tests::native_modes_follow_stream_dimensions_then_actual_frame_rate ... ok
+test audio::tests::stream_retirement_preserves_queued_call_speech_and_rejects_unmixed_pcm ... ok
+test camera::tests::camera_rejects_unbounded_or_nul_device_ids_before_starting_worker ... ok
+test audio::tests::resampling_buffers_and_capture_gate_are_bounded_without_devices ... ok
+test camera::tests::frame_gate_holds_the_average_rate_and_tolerates_jitter ... ok
+test camera::tests::hardware_stall_deadline_is_elapsed_time_based ... ok
+test camera::windows::tests::list_windows_camera_names_without_capture ... ignored, manual read-only device enumeration; never activates a camera
+test audio::tests::gain_defaults_clamps_and_sanitizes_without_devices ... ok
+test camera_video::tests::predicted_frames_follow_an_unbroken_chain_from_a_keyframe ... ok
+test crypto::tests::rtcp_keyframe_requests_require_authentication_and_matching_ssrc ... ok
+test crypto::tests::authenticated_padding_only_video_does_not_break_the_following_picture ... ok
+test crypto::tests::video_orientation_extension_gives_clockwise_quarter_turns ... ok
+test crypto::tests::soundshare_extension_is_authenticated_encrypted_and_stripped_before_dave ... ok
+test diagnostics::tests::a_capture_close_names_its_reason_in_the_report ... ok
+test hpke_sha3::serein_shake256_security_backport ... ok
+test diagnostics::tests::uhd_dimensions_survive_packing_and_pixel_count_range_selection ... ok
+test jitter::tests::burst_loss_preserves_buffered_recovery_and_resets_on_far_jump ... ok
+test crypto::tests::compound_feedback_authenticates_targets_bounds_and_validates_the_entire_packet ... ok
+test jitter::tests::bounded_reordering_loss_duplicates_and_wrap ... ok
+test microphone::tests::a_known_channel_bitrate_changes_the_encoding ... ok
+test limiter::tests::rekeyed_stream_samples_stay_marked_across_the_limiter_delay ... ok
+test presentation::tests::device_timing_moves_matching_video_and_expires_across_epochs ... ok
+test limiter::tests::boosted_speech_is_limited_smoothly_and_quiet_speech_passes_unchanged ... ok
+test presentation::tests::jitter_attack_is_bounded_and_release_is_slow ... ok
+test screen::capture::imp::audio::native::tests::activation_selects_the_requested_loopback_mode ... ok
+test camera_video::tests::camera_packetization_is_bounded_and_marks_only_the_last_fragment ... ok
+test screen::capture::imp::audio::native::tests::application_capture_never_includes_serein_or_its_ancestors ... ok
+test screen::capture::imp::audio::native::tests::mixed_lanes_sum_and_discard_other_epochs ... ok
+test screen::capture::imp::audio::native::tests::orphaned_descendants_stay_excluded ... ok
+test crypto::tests::rtp_authentication_bounds_and_nonce_exhaustion ... ok
+test screen::capture::imp::audio::native::tests::stale_parent_cycles_neither_hang_nor_hide_applications ... ok
+test camera::windows::tests::rgb_rows_handle_padding_bottom_up_and_reject_invalid_bounds ... ok
+test screen::capture::tests::source_names_end_on_utf8_boundaries ... ok
+test screen::capture::imp::audio::tests::loopback_samples_are_gated_sanitized_and_bounded ... ok
+test screen::capture::imp::tests::a_source_over_the_budget_shares_at_the_selected_quality ... ok
+test screen::tests::bitrate_override_can_lower_but_not_raise_the_screen_preset ... ok
+test screen::tests::av1_screen_encoder_requires_request_probe_and_no_prior_failure ... ok
+test screen::tests::idle_screen_keyframe_uses_latest_snapshot_only_when_ready ... ok
+test screen::tests::interleaves_i420_chroma_for_windows_nv12 ... ok
+test screen::convert::tests::scales_letterboxes_and_matches_bt601_limited_range ... ok
+test screen::convert::tests::a_picture_over_the_budget_scales_into_a_tight_copy ... ok
+test screen::tests::failed_live_encoder_keeps_the_current_capture_and_allows_retry ... ok
+test screen::tests::own_cpal_client_name_carries_the_owning_process_id ... ok
+test screen::tests::screen_frames_keep_the_codec_of_the_encoder_output ... ok
+test stream_audio_receive::tests::audio_rebuffering_keeps_video_and_queued_pcm_current_until_the_session_changes ... ok
+test mixer::tests::independent_streams_mix_on_one_clock_and_release_on_leave ... ok
+test mixer::tests::packet_loss_preserves_short_and_long_packet_timing ... ok
+test stream_audio_receive::tests::packet_source_and_late_input_bounds_survive_pressure_and_owner_changes ... ok
+test stream_playout::tests::retired_stream_frames_do_not_delay_or_mix_with_the_replacement ... ok
+test stream_audio_receive::tests::reordered_variable_duration_audio_keeps_sample_timestamps_across_wrap ... ok
+test screen::convert::tests::banded_conversion_matches_scalar_sampling_with_padded_rows ... ok
+test stream_playout::tests::scheduler_bursts_preserve_sample_order_and_a_continuous_output_cadence ... ok
+test camera::windows::directshow::tests::rgb_conversion_bounds_padding_orientation_and_resize ... ok
+test crypto::tests::proposals_before_local_group_are_ignored_without_weakening_later_validation ... ok
+test crypto::tests::sole_member_departure_waiting_and_group_membership ... ok
+test stream_sync::tests::lookahead_ceiling_jitter_does_not_rewind_video_behind_queued_pictures ... ok
+test stream_sync::tests::independent_rtp_epochs_converge_at_30_and_60_fps_without_changing_audio_cadence ... ok
+test stream_sync::tests::unannounced_stale_wrong_owner_and_reordered_reports_cannot_redirect_clocks ... ok
+test teardown::tests::waits_for_a_stopped_thread_counted_before_it_was_spawned ... ok
+test stream_sync::tests::timestamp_phase_changes_preserve_the_queued_reference_chain ... ok
+test microphone::tests::channel_mode_sends_mono_near_the_channel_rate_and_maximum_keeps_stereo_cbr ... ok
+test stream_sync::tests::received_audio_and_video_share_playback_time_after_sender_clock_acquisition ... ok
+test audio::echo::tests::automatic_selection_falls_back_to_rnnoise_until_the_choice_changes ... ok
+[OpenH264] this = 0x000001451EAFC910, Warning:ParamValidation(), AdaptiveQuant(1) is not supported yet for screen content, auto turned off
+[OpenH264] this = 0x000001451EAFC910, Warning:ParamValidation(), BackgroundDetection(1) is not supported yet for screen content, auto turned off
+test mixer::tests::short_packets_fill_realtime_ticks_without_silence_or_reorder_starvation ... ok
+test test_mls::dave_two_parties_encrypt_decrypt_reject_tampering_and_transition_gate ... ok
+test test_mls::welcome_cannot_add_an_unexpected_dm_peer ... ok
+test test_mls::guild_welcome_requires_announced_members_and_rejects_duplicate_credentials ... ok
+test stream_audio_receive::tests::audio_restarts_after_a_timestamp_jump_instead_of_chasing_an_unreachable_deadline ... ok
+test microphone::tests::one_encoder_switches_modes_and_bitrates_during_a_call ... ok
+test transport::tests::a_stall_asks_every_announced_sender_for_a_keyframe ... ok
+test test_mls::protocol_transitions_execute_independently_of_mls_and_do_not_clobber_pending ... ok
+test screen::tests::local_preview_is_bounded_and_converts_padded_bgra_without_media_readiness ... ok
+test transport::tests::av1_failure_with_h264_selected_has_no_withdrawal_deadline ... ok
+test transport::tests::av1_withdrawal_disables_av1_encode_and_retains_h264 ... ok
+test transport::tests::camera_transition_requests_a_keyframe_despite_the_feedback_throttle ... ok
+test stream_sync::tests::delayed_audio_master_does_not_force_sixty_fps_video_into_keyframe_recovery ... ok
+test transport::tests::failed_av1_encode_probe_offers_h264_only ... ok
+test transport::tests::incoming_hevc_uses_its_payload_independently_of_h264_session_selection_and_other_sources ... ok
+test transport::tests::keyframe_recovery_after_idle_targets_the_active_source_over_encrypted_udp ... ok
+test transport::tests::decoder_cleanup_announcement_preserves_streams_and_partial_updates ... ok
+test transport::tests::receiver_snapshot_contains_only_offered_decode_codecs ... ok
+test screen::tests::synthetic_frame_is_bounded_and_encodes_a_keyframe ... ok
+test transport::tests::sender_codec_switch_drops_old_frames_until_the_new_keyframe ... ok
+test transport::tests::sender_keeps_its_current_codec_when_discord_selects_an_unoffered_codec ... ok
+test transport::tests::sender_offer_prioritizes_av1_and_keeps_h264_fallback ... ok
+test transport::tests::stream_audio_is_bounded_paced_and_cleared_on_rekey_or_stall ... ok
+test transport::tests::udp_send_errors_drop_datagrams_without_waiting_and_recover ... ok
+test transport::tests::video_gap_requests_authenticated_repair_and_accepts_rtx_after_the_next_picture ... ok
+test transport::tests::validated_endpoints_discovery_and_real_opus ... ok
+test video::tests::av1_history_repair_uses_payload_type_106 ... ok
+test transport_feedback::tests::history_feedback_datagrams_and_expired_arrivals_are_bounded ... ok
+test transport_feedback::tests::wire_feedback_preserves_wrap_reordering_loss_and_signed_arrival_deltas ... ok
+test video::tests::av1_packetizer_drops_temporal_delimiter_tile_list_and_padding ... ok
+test video::tests::av1_packetizer_fragments_large_obus_and_limits_the_n_bit ... ok
+test video::tests::av1_packetizer_rejects_malformed_and_unbounded_units_without_partial_packets ... ok
+test video::tests::av1_packetizer_uses_w_zero_for_more_than_three_elements ... ok
+test video::tests::fragments_annex_b_h264_with_a_final_marker ... ok
+test video_av1::tests::aggregate_and_fragment_rebuild_dave_framing_before_plaintext_normalization ... ok
+test video_av1::tests::encoded_output_requires_bounded_metadata_free_keyframes_with_sequence_headers ... ok
+test transport::tests::receive_routes_encrypted_hevc_and_av1_rtx_after_h264_session_selection ... ok
+test video_av1::tests::receive_inspect_accepts_a_one_byte_show_existing_frame_header ... ok
+test video_av1::tests::sequence_bounds_reject_unsupported_surfaces_and_truncated_colour_syntax ... ok
+test video_codec::tests::av1_is_requested_only_by_explicit_case_insensitive_opt_in ... ok
+test video_codec::tests::truncated_hevc_parameter_sets_cannot_read_into_following_nals ... ok
+test test_mls::guild_three_party_join_remove_and_empty_room_fail_closed ... ok
+test video_encode::windows::tests::hardware_av1_encoder_emits_a_bounded_keyframe ... ignored, requires AMD Windows hardware with an AV1-capable Media Foundation MFT
+test video_encode::windows::tests::hardware_encoder_sends_no_filler_or_periodic_keyframes ... ignored, needs a hardware H.264 encoder
+test video_encode::windows::tests::larger_native_buffer_does_not_relax_encoded_sample_limit ... ok
+test video_encode::windows::tests::missing_av1_mft_activation_returns_unavailable ... ok
+test video_feedback::tests::reception_reports_round_trip_through_authenticated_transport_feedback ... ok
+test video_feedback::tests::report_sources_and_packet_storage_are_bounded_and_retired ... ok
+test video_feedback::tests::reports_actual_loss_reordering_wrap_and_recovered_intervals ... ok
+test video_feedback::tests::sender_clocks_require_a_valid_compound_and_track_elapsed_delay ... ok
+test video_hevc::tests::hevc_sps_bounds_reject_oversized_surfaces_and_invalid_crops_before_decode ... ok
+test video_playout::tests::decode_starts_before_presentation_without_reordering_reference_pictures ... ok
+test video_playout::tests::pressure_and_discontinuities_require_reference_chain_recovery ... ok
+test video::tests::av1_dave_padding_filter_preserves_final_obu_authentication ... ok
+test video::tests::dave_h264_ciphertext_packetizes_without_extra_start_codes ... ok
+test video::tests::dave_av1_roundtrip_aggregates_filtered_obus ... ok
+test video_playout::tests::queued_decode_deadlines_follow_device_playback_feedback ... ok
+test video_receive::reorder::tests::late_requested_repair_teaches_subsequent_holes_without_replaying_old_pictures ... ok
+test video_receive::reorder::tests::ordering_crosses_timestamps_and_sequence_wrap_without_delaying_intact_packets ... ok
+test video_receive::reorder::tests::timer_expires_unrepairable_holes_and_retries_stop ... ok
+test video_receive::tests::compare_alternating_software_decode ... ignored
+test video_receive::tests::completed_pictures_retain_their_source_timestamp_after_cross_picture_repair ... ok
+test video_receive::reorder::tests::repair_learning_requires_a_request_and_retains_bounded_expiring_metadata ... ok
+test video_av1::tests::fragment_bytes_and_frame_obu_counts_are_bounded_before_copying ... ok
+test video_receive::tests::decoder_cleanup_tracks_all_sources_and_reassigned_owners ... ok
+test video_receive::tests::decoder_cleanup_invalidates_full_queue_and_allows_restart ... ok
+test video_receive::tests::empty_keepalives_between_fragments_preserve_the_picture_and_reference_chain ... ok
+test video_receive::tests::hevc_reassembly_rejects_invalid_fragment_headers_aggregation_and_pressure ... ok
+test video_receive::tests::keyframe_cooldowns_begin_with_real_requests_and_are_independent_per_source ... ok
+test video_receive::tests::decoder_cleanup_full_queue_rapid_off_on_keeps_only_the_new_lifetime ... ok
+test video_receive::tests::native_backpressure_preserves_predictions_until_capacity_or_cancellation ... ok
+test video_receive::tests::packet_loss_requests_a_keyframe_before_accepting_predictions ... ok
+test video_receive::tests::parameter_set_detection_needs_both_sps_and_pps ... ok
+test video_receive::tests::receivers_bind_ssrcs_to_users_within_the_source_limit ... ok
+test video_receive::tests::recovery_targets_forward_media_activity_instead_of_idle_layers_or_old_rtx ... ok
+test video_receive::tests::reordered_padding_repairs_a_sequence_hole_but_real_missing_media_still_needs_recovery ... ok
+test video_receive::reorder::tests::memory_discontinuity_and_feedback_are_bounded ... ok
+test video_receive::tests::rtx_repairs_an_earlier_picture_and_releases_successors_without_a_keyframe ... ok
+test video_receive::tests::single_stap_and_fragmented_nal_units_rebuild_annex_b ... ok
+test video_receive::tests::long_padding_runs_do_not_hide_or_invent_media_activity ... ok
+test video_receive::tests::decoder_cleanup_releases_slots_for_another_participant ... ok
+test video_receive::tests::sparse_native_output_keeps_its_tag_and_pressure_remains_bounded ... ok
+test video_receive::tests::software_parameter_updates_do_not_shift_later_picture_timestamps ... ok
+test video_receive::tests::software_decoders_reuse_scratch_across_alternating_resolutions ... ok
+test transport::tests::local_voice_peer_disconnect_enters_waiting_without_timeout ... ok
+test stream_sync::tests::an_hour_of_sender_drift_tracks_actual_audio_output_without_clock_resets ... ok
+test video_encode::windows::tests::av1_mft_enumeration_failure_returns_unavailable_without_panicking ... ok
+test audio::tests::deepfilternet_caps_strength_and_resets_history ... ok
+test transport::tests::local_voice_websocket_udp_dave_and_opus_exchange ... FAILED
+test video_receive::tests::decoder_thread_rejects_garbage_and_ends_with_its_sender ... ok
+test camera::tests::camera_frames_are_bounded_predicted_and_stop_is_immediate ... ok
+test transport::tests::local_guild_voice_waiting_mixed_audio_and_resume ... ok
+test stream_audio_receive::tests::sustained_short_packets_and_clock_drift_keep_continuous_audio ... ok
+test transport::test_stream::local_stream_sender_and_viewer_deliver_audio_and_video ... ok
+test transport::test_stream::local_stream_sender_and_viewer_deliver_av1_video ... ok
+test transport::test_stream::established_streams_bound_missing_rekey_execution_and_welcome ... ok
+
+failures:
+
+---- transport::tests::local_voice_websocket_udp_dave_and_opus_exchange stdout ----
+
+thread 'transport::tests::local_voice_websocket_udp_dave_and_opus_exchange' (2076) panicked at crates\discord-voice\src\transport.rs:3770:9:
+assertion failed: matches!(latency_rx.try_recv(), Ok(Some(_)))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    transport::tests::local_voice_websocket_udp_dave_and_opus_exchange
+
+test result: FAILED. 167 passed; 1 failed; 4 ignored; 0 measured; 0 filtered out; finished in 35.63s
+
+error: test failed, to rerun pass `-p discord-voice --lib`

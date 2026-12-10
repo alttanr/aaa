@@ -1,0 +1,1264 @@
+===== CHECK (app)
+warning: unused field `rust-version` in `workspace.package`
+ --> Cargo.toml:9:1
+  |
+9 | rust-version = "1.100"
+  | ^^^^^^^^^^^^
+  |
+  = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.rust-version`
+warning: workspace (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> extensions\sdk\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+   |
+warning: `serein-extension-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> tools\tray-debug\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+   |
+warning: `tray-debug` (manifest) generated 1 warning
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+    Checking cfg-if v1.0.5
+   Compiling serde_core v1.0.229
+    Checking windows-link v0.2.1
+   Compiling version_check v0.9.5
+    Checking smallvec v1.16.6
+    Checking log v0.4.35
+   Compiling libm v0.2.16
+    Checking typenum v1.20.1
+   Compiling autocfg v1.5.1
+   Compiling thiserror v2.0.21
+   Compiling serde v1.0.229
+    Checking subtle v2.6.1
+    Checking foldhash v0.2.0
+    Checking stable_deref_trait v1.2.1
+    Checking getrandom v0.2.17
+   Compiling getrandom v0.4.3
+    Checking const-oid v0.9.6
+   Compiling find-msvc-tools v0.1.12
+    Checking rand_core v0.6.4
+    Checking hashbrown v0.17.2
+   Compiling shlex v2.0.1
+   Compiling zerocopy v0.8.66
+    Checking once_cell v1.21.4
+   Compiling generic-array v0.14.7
+    Checking windows-sys v0.61.2
+    Checking memchr v2.8.3
+    Checking simd-adler32 v0.3.10
+   Compiling num-traits v0.2.19
+    Checking windows-strings v0.5.1
+    Checking windows-result v0.4.1
+    Checking adler2 v2.0.1
+   Compiling crc32fast v1.5.6
+    Checking pin-project-lite v0.2.19
+   Compiling jobserver v0.1.35
+    Checking cpufeatures v0.2.17
+    Checking equivalent v1.0.3
+    Checking miniz_oxide v0.9.1
+    Checking itoa v1.0.19
+   Compiling pkg-config v0.3.34
+    Checking arrayvec v0.7.9
+    Checking bytes v1.12.2
+   Compiling cfg_aliases v0.2.2
+    Checking windows-threading v0.2.1
+   Compiling cc v1.4.6
+    Checking writeable v0.6.4
+    Checking indexmap v2.14.2
+    Checking litemap v0.8.3
+   Compiling getrandom v0.3.4
+    Checking utf_types v1.0.0
+    Checking futures-core v0.3.34
+   Compiling icu_normalizer_data v2.4.0
+   Compiling libc v0.2.189
+   Compiling icu_properties_data v2.4.0
+   Compiling parking_lot_core v0.9.12
+    Checking utf8_iter v1.1.0
+    Checking miniz_oxide v0.8.9
+    Checking fdeflate v0.3.7
+    Checking flate2 v1.1.11
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling zmij v1.0.23
+    Checking scopeguard v1.2.0
+   Compiling glob v0.3.4
+    Checking lock_api v0.4.14
+    Checking rand_core v0.9.5
+    Checking http v1.5.0
+   Compiling serde_json v1.0.157
+    Checking parking_lot v0.12.5
+   Compiling clang-sys v1.9.1
+    Checking base64ct v1.8.3
+   Compiling regex-syntax v0.8.12
+   Compiling cmake v0.1.58
+   Compiling winapi v0.3.9
+   Compiling minimal-lexical v0.2.1
+    Checking percent-encoding v2.3.2
+    Checking futures-sink v0.3.34
+    Checking pem-rfc7468 v0.7.0
+    Checking polycool v0.4.0
+   Compiling libloading v0.8.9
+   Compiling bindgen v0.72.1
+   Compiling either v1.19.0
+   Compiling nom v7.1.3
+   Compiling num-conv v0.2.2
+    Checking raw-window-handle v0.6.2
+    Checking bitflags v2.13.2
+   Compiling time-core v0.1.9
+    Checking kurbo v0.13.1
+   Compiling itertools v0.13.0
+    Checking png v0.18.1
+   Compiling zstd-sys v2.2.0+zstd.1.6.0
+    Checking form_urlencoded v1.2.3
+   Compiling time-macros v0.2.32
+   Compiling rustc-hash v2.1.3
+   Compiling regex-automata v0.4.19
+   Compiling shlex v1.3.0
+   Compiling httparse v1.10.1
+   Compiling zstd-safe v8.4.0
+    Checking slab v0.4.12
+    Checking deranged v0.5.9
+    Checking alloc-no-stdlib v3.0.0
+    Checking powerfmt v0.2.1
+   Compiling proc-macro-hack v0.5.20+deprecated
+    Checking lazy_static v1.5.1
+   Compiling cexpr v0.6.0
+    Checking alloc-stdlib v0.3.0
+   Compiling fs_extra v1.3.0
+    Checking static_assertions v1.1.0
+   Compiling windows_x86_64_msvc v0.52.6
+    Checking futures-task v0.3.34
+   Compiling crossbeam-utils v0.8.23
+   Compiling fslock v0.2.1
+    Checking unicode-segmentation v1.13.3
+    Checking linebender_resource_handle v0.1.1
+    Checking futures-util v0.3.34
+    Checking brotli-decompressor v6.4.1
+    Checking http-body v1.1.0
+    Checking ff v0.13.1
+    Checking base16ct v0.2.0
+    Checking windows-link v0.1.3
+   Compiling khronos_api v3.1.0
+    Checking group v0.13.0
+    Checking euclid v0.22.14
+    Checking tracing-core v0.1.36
+   Compiling cookie v0.18.3
+   Compiling semver v1.0.28
+    Checking time v0.3.55
+   Compiling synstructure v0.14.0
+    Checking socket2 v0.6.5
+    Checking mio v1.2.4
+   Compiling regex v1.13.2
+    Checking try-lock v0.2.5
+    Checking allocator-api2 v0.2.22
+    Checking profiling v1.0.18
+    Checking compression-core v0.4.34
+    Checking fnv v1.0.7
+    Checking foreign-types-shared v0.3.1
+    Checking atomic-waker v1.1.2
+    Checking guillotiere v0.7.0
+    Checking brotli v9.1.3
+    Checking want v0.3.2
+   Compiling rustc_version v0.4.1
+    Checking windows-targets v0.52.6
+    Checking futures-channel v0.3.34
+    Checking tower-service v0.3.3
+    Checking rustc-hash v1.1.0
+   Compiling winapi-util v0.1.11
+    Checking fearless_simd v1.3.0
+   Compiling xml-rs v0.8.29
+    Checking data-encoding v2.11.1
+    Checking regex-lite v0.1.9
+    Checking tower-layer v0.3.3
+   Compiling same-file v1.0.6
+   Compiling curve25519-dalek v4.1.3
+    Checking windows-strings v0.4.2
+    Checking windows-result v0.3.4
+    Checking http-body-util v0.1.5
+    Checking sync_wrapper v1.0.2
+   Compiling naga v30.0.2
+   Compiling ahash v0.8.15
+    Checking self_cell v1.3.0
+    Checking unicode-width v0.2.3
+    Checking bit-vec v0.9.1
+    Checking uuid v1.29.3
+    Checking rustls-pki-types v1.16.0
+    Checking opaque-debug v0.3.1
+   Compiling gl_generator v0.14.0
+   Compiling ash v0.38.0+1.3.281
+   Compiling unicode-general-category v1.1.0
+   Compiling crossbeam-epoch v0.9.21
+    Checking bit-set v0.10.0
+    Checking accesskit v0.25.2
+   Compiling zeroize_derive v1.5.0
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+   Compiling zerocopy-derive v0.8.66
+   Compiling tracing-attributes v0.1.31
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.229
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling displaydoc v0.2.7
+   Compiling zerovec-derive v0.11.7
+    Checking zeroize v1.9.2
+   Compiling tokio-macros v2.7.2
+    Checking windows-core v0.62.2
+    Checking der v0.7.10
+   Compiling tinystr v0.8.5
+    Checking bytemuck v1.25.2
+    Checking tokio v1.54.1
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking windows-collections v0.3.2
+    Checking windows-numerics v0.3.1
+    Checking windows-future v0.3.2
+    Checking digest v0.10.7
+   Compiling unic-langid-impl v0.9.6
+    Checking zerofrom v0.1.8
+    Checking font-types v0.12.7
+    Checking inout v0.1.4
+    Checking color v0.3.3
+    Checking yoke v0.8.4
+    Checking hmac v0.12.1
+    Checking cipher v0.4.4
+   Compiling unic-langid-macros-impl v0.9.6
+    Checking hkdf v0.12.4
+    Checking crypto-bigint v0.5.5
+    Checking zerovec v0.11.9
+    Checking zerotrie v0.2.5
+   Compiling foreign-types-macros v0.2.4
+    Checking read-fonts v0.46.0
+    Checking sha1 v0.10.7
+    Checking windows v0.62.2
+    Checking peniko v0.6.1
+    Checking tracing v0.1.44
+   Compiling fearless_simd_macros v0.1.0
+   Compiling openssl-macros v0.1.1
+    Checking signature v2.2.0
+    Checking naga-types v30.0.2
+    Checking spki v0.7.3
+    Checking foreign-types v0.5.0
+    Checking universal-hash v0.5.1
+   Compiling tls_codec_derive v0.4.2
+    Checking sha2 v0.10.9
+    Checking emath v0.37.0 (https://github.com/emilk/egui?rev=41a2b3f6910861d61018ca7b57090827191f124a#41a2b3f6)
+    Checking pkcs8 v0.10.2
+    Checking sec1 v0.7.3
+    Checking windows-core v0.61.2
+   Compiling glutin_wgl_sys v0.6.1
+    Checking potential_utf v0.1.6
+    Checking chromium-roots v0.1.3
+    Checking elliptic-curve v0.13.8
+    Checking icu_collections v2.4.0
+    Checking icu_locale_core v2.4.0
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling typed-builder-macro v0.23.2
+    Checking codespan-reporting v0.13.1
+   Compiling walkdir v2.5.1
+    Checking num-integer v0.1.47
+    Checking spirv v0.4.0+sdk-1.4.341.0
+    Checking lru v0.18.5
+   Compiling winit v0.30.13
+    Checking ipnet v2.12.3
+    Checking dpi v0.1.2
+    Checking zune-core v0.5.4
+   Compiling crossbeam-deque v0.8.8
+    Checking sys-locale v0.3.2
+    Checking num-complex v0.4.6
+    Checking model v0.1.0 (G:\ai\DISCORD\serein-src\crates\model)
+    Checking tls_codec v0.4.2
+    Checking color_quant v1.1.0
+    Checking quick-error v2.0.1
+    Checking pxfm v0.1.30
+   Compiling khronos-egl v6.0.0
+    Checking weezl v0.1.12
+    Checking symphonia-core v0.6.1
+    Checking byteorder-lite v0.1.0
+    Checking gif v0.14.2
+    Checking icu_provider v2.4.0
+   Compiling btls-sys v0.5.6 (https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#12988758)
+    Checking zune-jpeg v0.5.15
+    Checking image-webp v0.2.4
+    Checking icu_normalizer v2.4.0
+    Checking icu_properties v2.4.0
+    Checking typed-builder v0.23.2
+    Checking primeorder v0.13.6
+    Checking ppv-lite86 v0.2.21
+    Checking half v2.7.1
+    Checking unic-langid-macros v0.9.6
+    Checking rand_chacha v0.9.0
+    Checking ecolor v0.37.0 (https://github.com/emilk/egui?rev=41a2b3f6910861d61018ca7b57090827191f124a#41a2b3f6)
+    Checking vello_common v0.4.0
+    Checking rand v0.9.5
+    Checking wgpu-types v30.0.2
+    Checking rfc6979 v0.4.0
+    Checking idna_adapter v1.2.2
+    Checking windows-sys v0.52.0
+    Checking idna v1.1.0
+    Checking hashbrown v0.16.1
+    Checking symphonia-metadata v0.6.1
+    Checking url v2.5.9
+    Checking tungstenite v0.29.0
+    Checking symphonia-common v0.6.1
+    Checking tokio-util v0.7.20
+    Checking tower v0.5.3
+   Compiling wgpu-hal v30.0.2
+    Checking strength_reduce v0.2.4
+   Compiling litrs v1.1.0
+    Checking unicode-properties v0.1.5
+    Checking float-cmp v0.9.0
+   Compiling rayon-core v1.13.0
+    Checking tokio-tungstenite v0.29.0
+    Checking smol_str v0.2.2
+    Checking presser v0.3.1
+    Checking nohash-hasher v0.2.0
+    Checking http2 v0.5.20
+    Checking epaint_default_fonts v0.37.0 (https://github.com/emilk/egui?rev=41a2b3f6910861d61018ca7b57090827191f124a#41a2b3f6)
+   Compiling unicode-xid v0.2.6
+    Checking cursor-icon v1.2.0
+    Checking strict-num v0.1.1
+    Checking session-cache v0.1.0 (G:\ai\DISCORD\serein-src\crates\session-cache)
+    Checking transpose v0.2.3
+    Checking ecdsa v0.16.9
+   Compiling derive_more-impl v2.1.1
+   Compiling document-features v0.2.12
+    Checking rand_chacha v0.3.1
+    Checking unic-langid v0.9.6
+   Compiling webview2-com-sys v0.39.1
+    Checking openmls_traits v0.5.0
+    Checking type-map v0.5.1
+    Checking primal-check v0.3.4
+    Checking polyval v0.6.2
+    Checking aead v0.5.2
+    Checking iana-time-zone v0.1.65
+    Checking windows-threading v0.1.0
+    Checking ordered-float v5.5.1
+    Checking aho-corasick v1.1.5
+    Checking range-alloc v0.1.5
+    Checking arrayref v0.3.9
+    Checking renderdoc-sys v1.1.0
+    Checking glow v0.17.0
+    Checking cpufeatures v0.3.1
+    Checking tiny-skia-path v0.12.0
+    Checking sonora-simd v0.2.0
+    Checking ghash v0.5.1
+    Checking windows-future v0.2.1
+    Checking rustfft v6.4.1
+    Checking moxcms v0.8.1
+    Checking derive_more v2.1.1
+    Checking p256 v0.13.2
+    Checking rand v0.8.8
+    Checking wreq-proto v0.2.6
+    Checking windows-numerics v0.2.0
+    Checking windows-collections v0.2.0
+    Checking poly1305 v0.8.0
+    Checking ed25519 v2.2.3
+    Checking chacha20 v0.9.1
+    Checking ctr v0.9.2
+    Checking aes v0.8.4
+    Checking hpke-rs-crypto v0.6.1
+    Checking itertools v0.15.0
+   Compiling nasm-rs v0.3.2
+   Compiling wgpu-core v30.0.2
+    Checking windows-version v0.1.7
+   Compiling wasmparser v0.228.0
+   Compiling vcpkg v0.2.15
+    Checking keccak v0.1.6
+    Checking wreq-rt v0.2.2-rc.4
+    Checking sonora-fft v0.2.0
+   Compiling wasmi_ir v2.0.4
+    Checking sha3 v0.10.9
+    Checking aes-gcm v0.10.3
+   Compiling openh264-sys2 v0.9.10
+    Checking chacha20poly1305 v0.10.1
+    Checking ed25519-dalek v2.2.0
+    Checking rayon v1.12.0
+   Compiling libsqlite3-sys v0.39.1
+    Checking windows v0.61.3
+    Checking sonora-common-audio v0.2.0
+    Checking x25519-dalek v2.0.1
+    Checking p384 v0.13.1
+    Checking k256 v0.13.4
+    Checking accesskit_consumer v0.39.2
+   Compiling webview2-com-macros v0.8.1
+   Compiling libopus_sys v0.3.3
+    Checking wasmi_core v2.0.4
+   Compiling wgpu v30.0.1
+    Checking keyring-core v1.0.0
+    Checking rand_core v0.10.1
+    Checking anymap3 v1.1.0
+    Checking byteorder v1.5.0
+   Compiling cpal v0.18.2
+   Compiling rfd v0.17.2
+    Checking zstd v0.14.5
+    Checking error-code v3.4.0
+   Compiling wry v0.57.0 (G:\ai\DISCORD\serein-src\vendor\wry)
+    Checking parlance v0.1.1
+    Checking image v0.25.10
+    Checking memmap2 v0.9.12
+   Compiling wasmi v2.0.4
+    Checking realfft v3.5.0
+    Checking siphasher v1.0.4
+    Checking compression-codecs v0.4.49
+    Checking windows-native-keyring-store v1.1.0
+    Checking clipboard-win v5.4.3
+    Checking hpke-rs-rust-crypto v0.6.1
+    Checking generic_singleton v0.5.3
+    Checking svgtypes v0.16.2
+    Checking async-compression v0.4.54
+    Checking hpke-rs v0.6.1 (G:\ai\DISCORD\serein-src\vendor\hpke-rs)
+    Checking tiny-skia v0.12.0
+    Checking openmls_memory_storage v0.5.0
+    Checking intl-memoizer v0.5.3
+    Checking intl_pluralrules v7.0.2
+    Checking tower-http v0.7.1
+    Checking fluent-langneg v0.13.1
+    Checking keyboard-types v0.7.0
+    Checking salsa20 v0.10.2
+    Checking pbkdf2 v0.12.2
+    Checking safe_arch v1.2.0
+    Checking fluent-syntax v0.12.0
+    Checking windows-sys v0.59.0
+    Checking crossbeam-channel v0.5.17
+    Checking serde_bytes v0.11.19
+    Checking wgpu-naga-bridge v30.0.2
+    Checking serde_path_to_error v0.1.20
+    Checking roxmltree v0.21.2
+    Checking simplecss v0.2.2
+    Checking dunce v1.0.5
+    Checking fastrand v2.5.0
+    Checking foldhash v0.1.5
+   Compiling pulldown-cmark v0.13.6
+    Checking spin v0.9.9
+    Checking imagesize v0.15.0
+    Checking wasmi_collections v2.0.4
+    Checking pico-args v0.5.0
+    Checking option-ext v0.2.0
+    Checking base64 v0.22.1
+    Checking data-url v0.3.2
+    Checking dasp_sample v0.11.0
+    Checking web-time v1.1.0
+    Checking array-init v2.1.0
+    Checking skrifa v0.49.0
+    Checking harfrust v0.15.0
+    Checking dirs-sys v0.5.0
+    Checking easyfft v0.4.2
+    Checking discord-protocol v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-protocol)
+    Checking usvg v0.48.1
+    Checking tempfile v3.27.0
+    Checking hashbrown v0.15.5
+    Checking openmls v0.8.1
+    Checking global-hotkey v0.8.0
+    Checking wide v1.7.1
+    Checking fluent-bundle v0.16.0
+    Checking arboard v3.7.0
+    Checking scrypt v0.11.0
+    Checking openmls_rust_crypto v0.5.1
+   Compiling fluent-template-macros v0.15.1
+    Checking keyring v4.2.0
+    Checking sonora-aec3 v0.2.0
+    Checking sonora-agc2 v0.2.0
+    Checking openmls_basic_credential v0.5.0
+    Checking sonora-ns v0.2.0
+    Checking poll-promise v0.3.0
+    Checking webbrowser v1.2.8
+    Checking diagnostics v0.1.0 (G:\ai\DISCORD\serein-src\crates\diagnostics)
+    Checking rgb v0.8.53
+   Compiling num-derive v0.4.2
+    Checking hashlink v0.12.2
+    Checking glifo v0.5.0
+    Checking unicode-script v0.5.9
+    Checking extended v0.1.0
+   Compiling hex-literal v0.3.4
+    Checking fallible-streaming-iterator v0.1.9
+   Compiling discord-voice v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-voice)
+    Checking fallible-iterator v0.3.0
+    Checking unicase v2.10.0
+    Checking vello_cpu v0.4.0
+    Checking symphonia-format-riff v0.6.1
+    Checking sonora v0.2.0
+    Checking resvg v0.48.1
+    Checking fluent-templates v0.15.1
+    Checking whatlang v0.18.0
+    Checking nnnoiseless v0.5.2
+    Checking dirs v7.0.0
+    Checking deepfilternet v0.1.0 (G:\ai\DISCORD\serein-src\crates\deepfilternet)
+    Checking symphonia-format-isomp4 v0.6.1
+    Checking symphonia-format-ogg v0.6.1
+    Checking symphonia-codec-vorbis v0.6.1
+    Checking symphonia-bundle-flac v0.6.1
+    Checking symphonia-codec-alac v0.6.1
+    Checking symphonia-codec-aac v0.6.1
+    Checking symphonia-bundle-mp3 v0.6.1
+    Checking epaint v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\epaint)
+    Checking symphonia-codec-pcm v0.6.1
+    Checking read-fonts v0.41.0
+   Compiling serein v0.1.0 (G:\ai\DISCORD\serein-src\apps\desktop)
+    Checking spellbook v0.4.2
+    Checking rtrb v0.4.0
+    Checking pollster v1.0.3
+    Checking ruzstd v0.9.1
+    Checking typed-path v0.12.4
+    Checking unicode-bidi v0.3.18
+    Checking symphonia v0.6.1
+    Checking egui v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\egui)
+    Checking rasterlottie v0.2.2
+    Checking md4 v0.10.2
+    Checking qrcodegen v1.8.0
+    Checking zip v9.0.5
+    Checking davey v0.1.4 (G:\ai\DISCORD\serein-src\vendor\davey)
+    Checking extensions v0.1.0 (G:\ai\DISCORD\serein-src\crates\extensions)
+    Checking rusqlite v0.41.1
+    Checking local-store v0.1.0 (G:\ai\DISCORD\serein-src\crates\local-store)
+    Checking openh264 v0.9.8
+    Checking opus2 v0.4.0
+    Checking gpu-allocator v0.28.0 (G:\ai\DISCORD\serein-src\vendor\gpu-allocator)
+    Checking accesskit_windows v0.35.2
+    Checking fontique v0.13.0
+    Checking windows-capture v2.0.1
+    Checking fontique v0.11.1
+    Checking accesskit_winit v0.34.2
+    Checking egui_system_font_provider v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\egui_system_font_provider)
+    Checking egui-winit v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\egui-winit)
+    Checking webview2-com v0.39.1
+    Checking wgpu-core-deps-windows-linux-android v30.0.2
+    Checking btls v0.5.6 (https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#12988758)
+    Checking tauri-winrt-notification v0.7.3
+    Checking notify-rust v4.18.0
+    Checking tokio-btls v0.5.6 (https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#12988758)
+    Checking wreq v0.16.1 (https://github.com/0x676e67/wreq?rev=cd76bcdf1307153de289d34e072528bdf0510a3b#cd76bcdf)
+    Checking egui-wgpu v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\egui-wgpu)
+    Checking eframe v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\eframe)
+    Checking wreq-util v0.2.0 (https://github.com/0x676e67/wreq-util?rev=917d2581d6761a94db66466caa6c2eb4d4cdbd43#917d2581)
+    Checking client-core v0.1.0 (G:\ai\DISCORD\serein-src\crates\client-core)
+    Checking platform v0.1.0 (G:\ai\DISCORD\serein-src\crates\platform)
+    Checking discord-gateway v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-gateway)
+    Checking ui v0.1.0 (G:\ai\DISCORD\serein-src\crates\ui)
+    Checking discord-api v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-api)
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\account_menu.rs:937:8
+    |
+937 |                 ui.id().with("account-status-bubble"),
+    |                    ^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\mods.rs:896:25
+    |
+896 |                     .interact(rect, ui.id().with(("serein-mods-spotify", index)), Sense::click())
+    |                                        ^^
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\active_now.rs:464:23
+    |
+464 |             .interact(face, ui.id().with(("face", user.id)), Sense::click())
+    |                                ^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+  --> crates\ui\src\voice\call_pip.rs:59:12
+   |
+59 |     egui::Id::new("serein-mods-call-pip")
+   |               ^^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+  --> crates\ui\src\voice\call_pip.rs:63:12
+   |
+63 |     egui::Id::new("serein-mods-call-popout")
+   |               ^^^
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\voice\call_pip.rs:454:25
+    |
+454 |                     .interact(grip, ui.id().with("pip-resize"), Sense::drag())
+    |                                        ^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+    --> crates\ui\src\voice.rs:5745:29
+     |
+5745 |         egui::Area::new(egui::Id::new(("serein-incoming-call", channel)))
+     |                                   ^^^
+
+warning: `ui` (lib) generated 7 warnings
+    Finished `modfast` profile [optimized] target(s) in 2m 19s
+===== TESTS (model discord-protocol discord-api client-core local-store ui)
+warning: unused field `rust-version` in `workspace.package`
+ --> Cargo.toml:9:1
+  |
+9 | rust-version = "1.100"
+  | ^^^^^^^^^^^^
+  |
+  = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.rust-version`
+warning: workspace (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> extensions\sdk\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+   |
+warning: `serein-extension-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> tools\tray-debug\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+   |
+warning: `tray-debug` (manifest) generated 1 warning
+   Compiling smallvec v1.16.6
+   Compiling stable_deref_trait v1.2.1
+   Compiling windows-link v0.2.1
+   Compiling cfg-if v1.0.5
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.19
+   Compiling foldhash v0.2.0
+   Compiling bitflags v2.13.2
+   Compiling serde_core v1.0.229
+   Compiling bytes v1.12.2
+   Compiling utf_types v1.0.0
+   Compiling syn v2.0.119
+   Compiling litemap v0.8.3
+   Compiling pin-project-lite v0.2.19
+   Compiling zerofrom v0.1.8
+   Compiling thiserror v2.0.21
+   Compiling windows-sys v0.61.2
+   Compiling writeable v0.6.4
+   Compiling log v0.4.35
+   Compiling yoke v0.8.4
+   Compiling hashbrown v0.17.2
+   Compiling futures-core v0.3.34
+   Compiling utf8_iter v1.1.0
+   Compiling simd-adler32 v0.3.10
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling zerocopy v0.8.66
+   Compiling deranged v0.5.9
+   Compiling powerfmt v0.2.1
+   Compiling adler2 v2.0.1
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling zmij v1.0.23
+   Compiling zeroize v1.9.2
+   Compiling bytemuck v1.25.2
+   Compiling miniz_oxide v0.9.1
+   Compiling crc32fast v1.5.6
+   Compiling http v1.5.0
+   Compiling generic-array v0.14.7
+   Compiling futures-sink v0.3.34
+   Compiling percent-encoding v2.3.2
+   Compiling typenum v1.20.1
+   Compiling alloc-no-stdlib v3.0.0
+   Compiling slab v0.4.12
+   Compiling equivalent v1.0.3
+   Compiling form_urlencoded v1.2.3
+   Compiling flate2 v1.1.11
+   Compiling alloc-stdlib v0.3.0
+   Compiling getrandom v0.3.4
+   Compiling zstd-sys v2.2.0+zstd.1.6.0
+   Compiling futures-task v0.3.34
+   Compiling httparse v1.10.1
+   Compiling rand_core v0.9.5
+   Compiling zstd-safe v8.4.0
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling futures-util v0.3.34
+   Compiling brotli-decompressor v6.4.1
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling time v0.3.55
+   Compiling http-body v1.1.0
+   Compiling zstd v0.14.5
+   Compiling indexmap v2.14.2
+   Compiling cpufeatures v0.2.17
+   Compiling atomic-waker v1.1.2
+   Compiling foreign-types-shared v0.3.1
+   Compiling fnv v1.0.7
+   Compiling try-lock v0.2.5
+   Compiling compression-core v0.4.34
+   Compiling want v0.3.2
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling foreign-types v0.5.0
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.157
+   Compiling digest v0.10.7
+   Compiling icu_provider v2.4.0
+   Compiling sha1 v0.10.7
+   Compiling libc v0.2.189
+   Compiling brotli v9.1.3
+   Compiling futures-channel v0.3.34
+   Compiling tower-layer v0.3.3
+   Compiling tower-service v0.3.3
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling model v0.1.0 (G:\ai\DISCORD\serein-src\crates\model)
+   Compiling bindgen v0.72.1
+   Compiling data-encoding v2.11.1
+   Compiling http-body-util v0.1.5
+   Compiling sync_wrapper v1.0.2
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling arrayvec v0.7.9
+   Compiling tokio v1.54.1
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling url v2.5.9
+   Compiling ppv-lite86 v0.2.21
+   Compiling openssl-macros v0.1.1
+   Compiling unic-langid-macros-impl v0.9.6
+   Compiling typed-builder-macro v0.23.2
+   Compiling rand_chacha v0.9.0
+   Compiling windows-implement v0.60.2
+   Compiling rand v0.9.5
+   Compiling windows-interface v0.59.3
+   Compiling chromium-roots v0.1.3
+   Compiling num-traits v0.2.19
+   Compiling cookie v0.18.3
+   Compiling lru v0.18.5
+   Compiling windows-result v0.4.1
+   Compiling windows-strings v0.5.1
+   Compiling tungstenite v0.29.0
+   Compiling compression-codecs v0.4.49
+   Compiling ipnet v2.12.3
+   Compiling windows-core v0.62.2
+   Compiling typed-builder v0.23.2
+   Compiling polycool v0.4.0
+   Compiling getrandom v0.4.3
+   Compiling iana-time-zone v0.1.65
+   Compiling kurbo v0.13.1
+   Compiling sys-locale v0.3.2
+   Compiling session-cache v0.1.0 (G:\ai\DISCORD\serein-src\crates\session-cache)
+   Compiling unic-langid-impl v0.9.6
+   Compiling libm v0.2.16
+   Compiling unic-langid-macros v0.9.6
+   Compiling once_cell v1.21.4
+   Compiling unic-langid v0.9.6
+   Compiling euclid v0.22.14
+   Compiling color v0.3.3
+   Compiling font-types v0.12.7
+   Compiling linebender_resource_handle v0.1.1
+   Compiling float-cmp v0.9.0
+   Compiling strict-num v0.1.1
+   Compiling tokio-util v0.7.20
+   Compiling async-compression v0.4.54
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.29.0
+   Compiling guillotiere v0.7.0
+   Compiling peniko v0.6.1
+   Compiling http2 v0.5.20
+   Compiling btls-sys v0.5.6 (https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#12988758)
+   Compiling tower-http v0.7.1
+   Compiling read-fonts v0.46.0
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling scopeguard v1.2.0
+   Compiling self_cell v1.3.0
+   Compiling rustc-hash v2.1.3
+   Compiling fearless_simd v1.3.0
+   Compiling arrayref v0.3.9
+   Compiling tiny-skia-path v0.12.0
+   Compiling type-map v0.5.1
+   Compiling png v0.18.1
+   Compiling lock_api v0.4.14
+   Compiling wasmi_core v2.0.4
+   Compiling parking_lot_core v0.9.12
+   Compiling diagnostics v0.1.0 (G:\ai\DISCORD\serein-src\crates\diagnostics)
+   Compiling wreq-proto v0.2.6
+   Compiling winapi-util v0.1.11
+   Compiling emath v0.37.0 (https://github.com/emilk/egui?rev=41a2b3f6910861d61018ca7b57090827191f124a#41a2b3f6)
+   Compiling siphasher v1.0.4
+   Compiling svgtypes v0.16.2
+   Compiling same-file v1.0.6
+   Compiling wasmi_ir v2.0.4
+   Compiling ecolor v0.37.0 (https://github.com/emilk/egui?rev=41a2b3f6910861d61018ca7b57090827191f124a#41a2b3f6)
+   Compiling parking_lot v0.12.5
+   Compiling ahash v0.8.15
+   Compiling wreq-rt v0.2.2-rc.4
+   Compiling wasmparser v0.228.0
+   Compiling intl-memoizer v0.5.3
+   Compiling unicode-general-category v1.1.0
+   Compiling fluent-langneg v0.13.1
+   Compiling intl_pluralrules v7.0.2
+   Compiling fluent-syntax v0.12.0
+   Compiling roxmltree v0.21.2
+   Compiling simplecss v0.2.2
+   Compiling wasmi_collections v2.0.4
+   Compiling epaint_default_fonts v0.37.0 (https://github.com/emilk/egui?rev=41a2b3f6910861d61018ca7b57090827191f124a#41a2b3f6)
+   Compiling spin v0.9.9
+   Compiling profiling v1.0.18
+   Compiling foldhash v0.1.5
+   Compiling unicode-segmentation v1.13.3
+   Compiling pico-args v0.5.0
+   Compiling unicode-properties v0.1.5
+   Compiling pxfm v0.1.30
+   Compiling imagesize v0.15.0
+   Compiling uuid v1.29.3
+   Compiling data-url v0.3.2
+   Compiling allocator-api2 v0.2.22
+   Compiling nohash-hasher v0.2.0
+   Compiling either v1.19.0
+   Compiling usvg v0.48.1
+   Compiling itertools v0.15.0
+   Compiling hashbrown v0.15.5
+   Compiling accesskit v0.25.2
+   Compiling fluent-bundle v0.16.0
+   Compiling fluent-template-macros v0.15.1
+   Compiling walkdir v2.5.1
+   Compiling tiny-skia v0.12.0
+   Compiling rgb v0.8.53
+   Compiling wasmi v2.0.4
+   Compiling unicase v2.10.0
+   Compiling byteorder-lite v0.1.0
+   Compiling pulldown-cmark v0.13.6
+   Compiling moxcms v0.8.1
+   Compiling fluent-templates v0.15.1
+   Compiling whatlang v0.18.0
+   Compiling spellbook v0.4.2
+   Compiling resvg v0.48.1
+   Compiling vello_common v0.4.0
+   Compiling unicode-bidi v0.3.18
+   Compiling vello_cpu v0.4.0
+   Compiling image v0.25.10
+   Compiling ruzstd v0.9.1
+   Compiling serde_path_to_error v0.1.20
+   Compiling base64 v0.22.1
+   Compiling harfrust v0.15.0
+   Compiling skrifa v0.49.0
+   Compiling discord-protocol v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-protocol)
+   Compiling option-ext v0.2.0
+   Compiling dirs-sys v0.5.0
+   Compiling libsqlite3-sys v0.39.1
+   Compiling hashlink v0.12.2
+   Compiling fallible-iterator v0.3.0
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling rusqlite v0.41.1
+   Compiling extensions v0.1.0 (G:\ai\DISCORD\serein-src\crates\extensions)
+   Compiling dirs v7.0.0
+   Compiling local-store v0.1.0 (G:\ai\DISCORD\serein-src\crates\local-store)
+   Compiling epaint v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\epaint)
+   Compiling egui v0.37.0 (G:\ai\DISCORD\serein-src\vendor\egui\egui)
+   Compiling btls v0.5.6 (https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#12988758)
+   Compiling tokio-btls v0.5.6 (https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#12988758)
+   Compiling wreq v0.16.1 (https://github.com/0x676e67/wreq?rev=cd76bcdf1307153de289d34e072528bdf0510a3b#cd76bcdf)
+   Compiling wreq-util v0.2.0 (https://github.com/0x676e67/wreq-util?rev=917d2581d6761a94db66466caa6c2eb4d4cdbd43#917d2581)
+   Compiling client-core v0.1.0 (G:\ai\DISCORD\serein-src\crates\client-core)
+   Compiling test-support v0.1.0 (G:\ai\DISCORD\serein-src\crates\test-support)
+   Compiling ui v0.1.0 (G:\ai\DISCORD\serein-src\crates\ui)
+   Compiling discord-api v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-api)
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\account_menu.rs:937:8
+    |
+937 |                 ui.id().with("account-status-bubble"),
+    |                    ^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\mods.rs:896:25
+    |
+896 |                     .interact(rect, ui.id().with(("serein-mods-spotify", index)), Sense::click())
+    |                                        ^^
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\active_now.rs:464:23
+    |
+464 |             .interact(face, ui.id().with(("face", user.id)), Sense::click())
+    |                                ^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+  --> crates\ui\src\voice\call_pip.rs:59:12
+   |
+59 |     egui::Id::new("serein-mods-call-pip")
+   |               ^^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+  --> crates\ui\src\voice\call_pip.rs:63:12
+   |
+63 |     egui::Id::new("serein-mods-call-popout")
+   |               ^^^
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\voice\call_pip.rs:454:25
+    |
+454 |                     .interact(grip, ui.id().with("pip-resize"), Sense::drag())
+    |                                        ^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+    --> crates\ui\src\voice.rs:5745:29
+     |
+5745 |         egui::Area::new(egui::Id::new(("serein-incoming-call", channel)))
+     |                                   ^^^
+
+warning: `ui` (lib) generated 7 warnings
+warning: `ui` (lib test) generated 7 warnings (7 duplicates)
+    Finished `modfast` profile [optimized] target(s) in 4m 25s
+     Running unittests src\lib.rs (target\modfast\build\client-core/ec7e82fbd7a7e670\out\client_core-ec7e82fbd7a7e670.exe)
+error: test failed, to rerun pass `-p client-core --lib`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\client-core/ec7e82fbd7a7e670\out\client_core-ec7e82fbd7a7e670.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+     Running unittests src\lib.rs (target\modfast\build\discord-api/580152485b382dd6\out\discord_api-580152485b382dd6.exe)
+error: test failed, to rerun pass `-p discord-api --lib`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\discord-api/580152485b382dd6\out\discord_api-580152485b382dd6.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+     Running unittests src\lib.rs (target\modfast\build\discord-protocol/ab760420039238d6\out\discord_protocol-ab760420039238d6.exe)
+
+running 119 tests
+test badges::tests::settings_body_uses_numeric_ids_and_rejects_pinned_changes ... ok
+test channel_tests::voice_bitrate_is_read_and_patched ... ok
+test channel_tests::group_icon_hash_and_patches_keep_absent_null_and_value_distinct ... ok
+test collectibles::tests::profile_equipment_prefers_the_collectibles_list ... ok
+test collectibles::tests::name_styles_parse_bounded_and_members_override_users ... ok
+test collectibles::tests::member_cosmetics_replace_only_what_they_provide ... ok
+test badges::tests::long_tier_lists_keep_the_current_and_next_tiers ... ok
+test collectibles::tests::users_keep_valid_cosmetics_and_ignore_malformed_ones ... ok
+test channel_tests::ready_omits_obfuscated_channels_and_their_threads_without_inventing_child_permissions ... ok
+test diagnostics::tests::redacts_identifier_map_keys_and_keeps_missing_field_names ... ok
+test diagnostics::tests::reports_schema_path_without_remote_values ... ok
+test attachments::tests::image_only_messages_nullable_dimensions_spoilers_and_patch_semantics ... ok
+test badges::tests::catalog_keeps_tiers_progress_and_dates_and_drops_malformed_badges ... ok
+test activity_sessions::tests::aggregate_and_own_sessions_distinguish_received_hidden_and_missing ... ok
+test collectibles::tests::catalog_products_decode_bounded_effects_and_frames ... ok
+test emoji_frecency::tests::rankings_skip_malformed_entries_and_never_block_gif_favorites ... ok
+test emoji_frecency::tests::saves_rewrite_only_used_entries_and_keep_unknown_fields ... ok
+test emoji_frecency::tests::saves_keep_entries_they_cannot_fully_read_and_all_packed_times ... ok
+test extra_content::tests::field_patches_preserve_absence_and_clear_only_explicit_sources ... ok
+test extra_content::component_bounds::preserves_defaults_unknown_types_and_bounds_each_subtree ... ok
+test archives::tests::archives_validate_scope_kind_metadata_cursor_order_and_capacity ... ok
+test activity_sharing::tests::sharing_patch_preserves_status_unknown_fields_and_defaults ... ok
+test gifs::tests::tiles_prefer_the_requested_small_rendition_over_the_full_clip ... ok
+test extra_content::tests::normal_messages_retain_presence_without_retaining_payloads ... ok
+test gifs::tests::trending_grid_comes_from_trending_gifs_and_keeps_categories ... ok
+test group_actions::tests::group_icon_encoding_is_bounded_and_requires_png_dimensions ... ok
+test guild_folders::tests::folders_roundtrip_preserves_positions_and_rejects_truncation ... ok
+test invites::tests::decodes_group_dm_invite_without_guild ... ok
+test gifs::tests::replies_skip_rejected_entries_and_truncate_long_lists ... ok
+test lossy::tests::drops_only_malformed_elements_and_keeps_positions_in_slots ... ok
+test messaging_permissions::tests::activity_lists_round_trip_without_touching_other_privacy_fields ... ok
+test invites::tests::voice_and_stage_invites_name_their_channel_and_bound_the_description ... ok
+test notifications::tests::defaults_apply_only_to_omitted_gateway_fields_not_rest_confirmation ... ok
+test member_tests::avatars_recipients_and_permission_scoped_list_ids ... ok
+test notifications::tests::mention_suppression_settings_preserve_unknown_false_and_true ... ok
+test onboarding::tests::forms_decode_and_echo_answers ... ok
+test onboarding::tests::gates_come_from_properties_and_merged_self_member_rows ... ok
+test gif_favorites::tests::favorites_beyond_the_old_hundred_cap_survive_a_plain_refresh ... ok
+test forum::tests::forum_pages_validate_scope_state_and_capacity ... ok
+test member_tests::member_roles_are_retained_sorted_and_bounded_before_list_admission ... ok
+test permissions::tests::role_display_metadata_accepts_modern_and_legacy_colors_with_bounded_names ... ok
+test permissions::tests::member_owner_and_channel_updates_preserve_absent_null_and_explicit_empty ... ok
+test permissions::tests::role_gradients_preserve_all_stops_and_reject_invalid_rgb ... ok
+test presence::tests::client_platforms_are_bounded_to_documented_active_sessions ... ok
+test presence::tests::custom_status_preserves_absence_and_clears_explicit_missing_activity ... ok
+test guild_folders::tests::messy_large_layouts_are_normalized_instead_of_rejected ... ok
+test presence::tests::presence_update_decodes_user_avatar ... ok
+test presence::tests::malformed_activity_shapes_and_resource_overflows_are_rejected ... ok
+test presence::tests::matching_games_keep_the_richer_entry_in_snapshots_and_updates ... ok
+test presence::tests::activity_artwork_selection_and_snapshot_updates_agree ... ok
+test presence::tests::rich_activities_share_snapshot_normalization_types_and_patch_semantics ... ok
+test attachments::tests::malformed_metadata_and_array_budget_keep_all_allowed_files_bounded ... ok
+test presence::tests::rich_activity_retention_and_wire_fields_are_bounded ... ok
+test pins::tests::pins_preserve_pin_order_and_reject_wrong_scope_duplicates_and_capacity ... ok
+test guild_folders::tests::large_account_settings_reach_the_folder_decoder ... ok
+test profile::tests::equipped_effects_frames_and_server_decorations_are_read_leniently ... ok
+test presence::tests::snapshots_and_updates_share_bounded_unicode_custom_status_normalization ... ok
+test profile::tests::partial_profiles_preserve_identity_and_reject_malformed_lists ... ok
+test gif_favorites::tests::favorites_preserve_unseen_unknown_and_video_records_during_single_url_changes ... ok
+test profile::tests::private_profiles_are_flagged_and_public_ones_are_not ... ok
+test profile::tests::unrequested_null_mutuals_do_not_hide_real_profile_limits ... ok
+test read_state::tests::ready_accepts_legacy_read_state_without_versioned_capability ... ok
+test extra_content::tests::malformed_shapes_and_local_wire_limits_are_rejected ... ok
+test ready::tests::guild_presences_are_borrowed_per_guild_and_tolerate_missing_lists ... ok
+test ready::tests::guild_notification_defaults_survive_flat_nested_and_patch_payloads ... ok
+test onboarding::tests::guild_gate_decodes_over_four_mib_payload ... ok
+test reactions::tests::reaction_deltas_validate_type_identity_and_bounded_emoji ... ok
+test role_icons::tests::gateway_roles_record_their_icon_and_tolerate_odd_values ... ok
+test ready::tests::malformed_entries_are_dropped_instead_of_rejecting_login ... ok
+test rpc::tests::custom_fields_are_bounded_and_use_gateway_button_metadata ... ok
+test profile::tests::profile_metadata_is_bounded_and_guild_identity_is_checked ... ok
+test rpc::tests::status_display_type_reaches_the_gateway_and_odd_values_are_dropped ... ok
+test safety_hub::tests::an_expanded_normalized_link_drops_the_link_and_keeps_the_row ... ok
+test safety_hub::tests::invalid_links_and_rows_are_dropped_without_rejecting_the_response ... ok
+test rpc::tests::rich_activity_survives_without_secrets_or_actions ... ok
+test presence::tests::partial_identity_and_status_patches_do_not_retain_unrelated_presence_data ... ok
+test safety_hub::tests::oversized_or_malformed_payloads_fail_closed ... ok
+test safety_hub::tests::standing_is_typed_and_unknown_or_missing_is_unavailable ... ok
+test safety_hub::tests::sparse_fields_are_bounded_and_flagged_content_is_never_retained ... ok
+test search::tests::oldest_first_pages_keep_the_earliest_message_on_top ... ok
+test server_admin::sticker_tests::guild_stickers_bind_scope_and_preserve_uploader ... ok
+test server_admin::sticker_tests::sticker_files_require_declared_type_size_and_320_square_dimensions ... ok
+test server_admin::timeout_tests::timeout_bodies_end_after_the_duration_or_clear_it ... ok
+test badges::tests::oversized_catalogs_shed_detail_before_badges ... ok
+test server_audit_log::tests::audit_log_redacts_nested_credentials_without_hiding_ordinary_urls ... ok
+test server_audit_log::tests::audit_log_changes_preserve_absent_null_roles_and_filters ... ok
+test server_integrations::copy_tests::webhook_url_is_scoped_bounded_and_redacted ... ok
+test server_roles::tests::role_edit_preserves_unknown_bits_and_omits_unchanged_colors ... ok
+test server_settings::tests::safety_levels_round_trip_and_keep_community_requirements ... ok
+test settings_update::tests::reports_status_and_folder_changes_only_for_preloaded_settings ... ok
+test stage_tests::stage_instance_and_voice_state_decode_with_strict_bounds ... ok
+test stickers::tests::message_stickers_and_patches_preserve_payload_and_absence ... ok
+test stream::tests::stream_keys_name_their_server_or_call_channel_and_user ... ok
+test stream::tests::viewer_count_skips_ids_and_tolerates_null ... ok
+test tests::command_responses_keep_bounded_invoker_and_command_name ... ok
+test server_audit_log::tests::audit_log_page_limits_order_and_budget ... ok
+test tests::forwarded_snapshot_uses_bounded_audio_body_and_outer_identity ... ok
+test tests::precision_patches_and_hostile_payloads ... ok
+test tests::message_nickname_is_bounded_and_keeps_global_identity ... ok
+test stickers::tests::sticker_catalog_and_message_bounds ... ok
+test server_integrations::tests::integrations_metadata_bounds_and_unknown_fields ... ok
+test tests::system_types_keep_original_content_and_describe_known_events ... ok
+test tests::webhook_authors_require_explicit_message_metadata ... ok
+test threads::tests::ready_merges_threads_without_overwriting_guild_or_channel_identity ... ok
+test typing::tests::typing_retains_only_bounded_precise_identity_and_timestamp ... ok
+test tests::notification_metadata_is_service_derived_and_role_mentions_are_bounded ... ok
+test search::tests::search_hits_are_scoped_bounded_and_preserve_rich_text ... ok
+test gif_favorites::tests::favorites_reject_truncated_duplicate_and_oversized_catalogs_before_saving ... ok
+test relationships::tests::relationships_decode_only_bounded_typed_account_state ... ok
+test server_invites::tests::invites_metadata_timestamps_roles_and_payload_bounds ... ok
+test thread_members::tests::thread_members_validate_identity_scope_and_bounds ... ok
+test embeds::tests::rich_embeds_partial_updates_and_limits ... ok
+test reactions::catalog_tests::guild_catalog_preserves_availability_roles_and_unknown_vs_empty ... ok
+test ready::tests::diagnosis_names_the_failing_field_without_account_values ... ok
+test permissions::tests::supplemental_and_passive_select_only_self_without_member_fanout ... ok
+test read_state::tests::bounded_snapshots_and_manual_zero_cursors ... ok
+test notifications::tests::bounded_preferences_and_unknown_presence_fail_closed ... ok
+test ready::tests::large_accounts_cross_old_navigation_permission_and_read_limits ... ok
+test threads::tests::snapshots_preserve_scope_and_reject_cross_guild_duplicates_and_limits ... ok
+
+test result: ok. 119 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running unittests src\lib.rs (target\modfast\build\local-store/0d9a7c96e652d83b\out\local_store-0d9a7c96e652d83b.exe)
+
+running 35 tests
+test tests::data_directory_override_is_absolute_and_never_falls_back ... ok
+test channel_preferences::tests::collapsed_categories_round_trip_are_bounded_and_cleared_only_for_the_account ... ok
+test tests::gif_favorites_round_trip_and_remain_account_isolated ... ok
+test tests::channel_order_index_upgrades_existing_cache_and_preserves_unsigned_ids ... ok
+test tests::custom_font_migration_preserves_saved_data_and_accepts_cjk_sizes ... ok
+test tests::changed_rows_preserve_retained_data_and_rollback_invalid_updates ... ok
+test tests::gif_favorites_beyond_the_old_position_cap_survive_reopen ... ok
+test tests::emoticon_conversion_defaults_off_and_persists_across_reopens ... ok
+test tests::collapsed_message_requests_defaults_open_and_persists_across_reopens ... ok
+test component_storage_tests::stickers_migrate_round_trip_and_reject_oversized_metadata ... ok
+test tests::forwarded_snapshot_survives_cache_reopen_and_upgrade ... ok
+test tests::account_kinds_survive_cache_and_migrate_legacy_without_guessing ... ok
+test tests::app_preferences_round_trip_and_reject_invalid_replacement ... ok
+test tests::known_deletions_survive_reopen_and_preserve_other_channels_accounts_and_drafts ... ok
+test tests::account_isolation_draft_reopen_eviction_and_logout ... ok
+test tests::message_cache_skips_writes_for_session_only_usernames ... ok
+test tests::game_activity_defaults_migrates_reopens_and_survives_logout ... ok
+test tests::reading_preferences_validate_storage_types_bounds_and_atomic_replacement ... ok
+test tests::minimize_to_tray_is_bounded_opt_out_surviving_restart_and_logout ... ok
+test component_storage_tests::components_migrate_round_trip_and_never_persist_private_replies ... ok
+test tests::roster_upgrade_keeps_existing_accounts_switchable_without_rewriting_their_entries ... ok
+test tests::older_zoom_constraint_migrates_without_losing_reading_settings ... ok
+test tests::schema_five_mentions_round_trip_and_reject_oversized_metadata ... ok
+test tests::switcher_roster_orders_by_last_use_prunes_and_clears_with_the_account ... ok
+test tests::reply_deletion_schema_migrates_reopens_and_rejects_invalid_markers ... ok
+test tests::message_kind_migration_round_trip_and_bounds ... ok
+test tests::unassigned_builtin_keybind_persists_across_reopen ... ok
+test tests::schema_three_and_untrusted_cached_embeds_remain_bounded ... ok
+test tests::webhook_author_survives_cache_and_legacy_migration ... ok
+test tests::schema_four_attachment_migration_reopen_and_limits ... ok
+test tests::startup_snapshot_is_bounded_per_account_and_removed_with_history_and_logout ... ok
+test tests::schema_six_marker_migration_preserves_rows_and_rejects_invalid_bits ... ok
+test tests::union_migration_failure_rolls_back_columns_and_schema_version ... ok
+test tests::divergent_schema_seven_and_eight_preserve_union_after_reopen ... ok
+test tests::schema_seven_reading_preferences_migrate_reopen_reset_and_survive_logout ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.46s
+
+     Running unittests src\lib.rs (target\modfast\build\model/ed92435feb680f14\out\model-ed92435feb680f14.exe)
+
+running 44 tests
+test attachments::audio_tests::video_detection_uses_mime_and_case_insensitive_extension ... ok
+test badges::tests::badge_ids_round_trip_the_client_mapping ... ok
+test badges::tests::badge_urls_and_catalog_bounds_are_enforced ... ok
+test badges::tests::displayed_badges_merge_catalog_order_and_hide ... ok
+test badges::tests::settings_follow_pinning_and_hiding_rules ... ok
+test cache_preferences::tests::presets_bound_bytes_files_and_age ... ok
+test cosmetics::tests::effect_layers_follow_official_start_duration_and_loop_delay ... ok
+test gifs::tests::video_favorite_metadata_is_bounded_and_never_admitted_as_an_image_preview ... ok
+test extra_content::tests::marker_bits_round_trip_and_independent_patches_merge ... ok
+test components::tests::component_tree_limits_count_depth_and_owned_bytes ... ok
+test cosmetics::tests::cosmetic_assets_are_bounded_and_confined ... ok
+test graphics::tests::round_trips_through_storage_keys ... ok
+test gifs::tests::gif_hosts_and_pages_are_bounded ... ok
+test keybinds::tests::newline_rejects_tab_which_focus_takes_first ... ok
+test keybinds::tests::custom_bindings_extend_actions_and_skip_unrecorded_rows ... ok
+test keybinds::tests::builtin_bindings_can_be_unassigned_without_relaxing_chord_validation ... ok
+test keybinds::tests::repair_unassigns_only_unusable_rows ... ok
+test mentions::game_tests::game_tokens_never_become_user_or_role_pings ... ok
+test mentions::tests::exact_user_mentions_are_bounded_and_never_roles_or_everyone ... ok
+test mentions::tests::timestamp_references_accept_only_known_styles ... ok
+test message_options::tests::quiet_admission_counts_effective_text_and_bounds_marker_overhead ... ok
+test network_bypass::tests::hidden_fields_never_block_another_mode ... ok
+test network_bypass::tests::proxy_urls_are_bounded_and_normalized ... ok
+test notification_metadata_tests::role_mentions_bound_identity_count_and_reserved_allocation ... ok
+test notification_preferences::tests::independent_sound_switches_and_master_mute ... ok
+test onboarding::tests::onboarding_respects_required_and_single_select_prompts ... ok
+test onboarding::tests::verification_requires_every_required_answer_and_known_kinds ... ok
+test permissions::tests::aggregate_role_precedence_member_overwrite_and_timeout_follow_discord ... ok
+test permissions::tests::member_list_identity_matches_wire_hash_and_bounds ... ok
+test presence_tests::own_presence_bounds_unicode_and_allows_explicit_clear ... ok
+test permissions::tests::incomplete_invalid_and_oversized_metadata_remains_unknown ... ok
+test presence_tests::activity_image_keys_preserve_only_bounded_service_references ... ok
+test presence_tests::rich_presence_validates_retained_fields_and_accounts_for_allocations ... ok
+test reading_preferences::tests::defaults_and_inclusive_bounds ... ok
+test profile::edit_tests::profile_edit_bounds_unicode_clear_values_and_retained_bytes ... ok
+test role_icons::tests::icons_are_validated_and_prefer_the_image ... ok
+test registered_games::tests::detections_are_recorded_bounded_and_backward_compatible ... ok
+test registered_games::tests::names_and_entries_are_bounded ... ok
+test role_icons::tests::recording_without_an_icon_forgets_the_role ... ok
+test roster_identity_tests::a_roster_entry_keeps_the_handle_apart_from_the_display_name ... ok
+test search::tests::forwards_polls_and_stickers_are_message_types ... ok
+test status_emoji::tests::status_emoji_round_trips_and_stays_bounded ... ok
+test voice_settings::tests::microphone_follows_the_channel_unless_maximum ... ok
+test system_messages::tests::every_known_kind_describes_and_unknown_kinds_do_not ... ok
+
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\modfast\build\ui/e8b5cba7adcae90d\out\ui-e8b5cba7adcae90d.exe)
+error: test failed, to rerun pass `-p ui --lib`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\ui/e8b5cba7adcae90d\out\ui-e8b5cba7adcae90d.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+     Running tests\activity_sharing.rs (target\modfast\build\ui/cd6d81f2b29fd09f\out\activity_sharing-cd6d81f2b29fd09f.exe)
+error: test failed, to rerun pass `-p ui --test activity_sharing`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\ui/cd6d81f2b29fd09f\out\activity_sharing-cd6d81f2b29fd09f.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+     Running tests\components.rs (target\modfast\build\ui/b3062317e175b360\out\components-b3062317e175b360.exe)
+error: test failed, to rerun pass `-p ui --test components`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\ui/b3062317e175b360\out\components-b3062317e175b360.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+     Running tests\registered_games.rs (target\modfast\build\ui/b0e89ac89cc390b2\out\registered_games-b0e89ac89cc390b2.exe)
+error: test failed, to rerun pass `-p ui --test registered_games`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\ui/b0e89ac89cc390b2\out\registered_games-b0e89ac89cc390b2.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+     Running tests\startup.rs (target\modfast\build\ui/48583aedb68993d0\out\startup-48583aedb68993d0.exe)
+error: test failed, to rerun pass `-p ui --test startup`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\ui/48583aedb68993d0\out\startup-48583aedb68993d0.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+     Running tests\startup_memory.rs (target\modfast\build\ui/581aa195c9492c33\out\startup_memory-581aa195c9492c33.exe)
+error: test failed, to rerun pass `-p ui --test startup_memory`
+
+Caused by:
+  could not execute process `G:\ai\DISCORD\serein-src\target\modfast\build\ui/581aa195c9492c33\out\startup_memory-581aa195c9492c33.exe` (never executed)
+
+Caused by:
+  The system cannot find the file specified. (os error 2)
+   Doc-tests client_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests discord_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests discord_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests local_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests model
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ui
+
+running 1 test
+test crates\ui\src\dialog.rs - dialog (line 8) ... ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.48s; merged doctests compilation took 0.38s
+error: 8 targets failed:
+    `-p client-core --lib`
+    `-p discord-api --lib`
+    `-p ui --lib`
+    `-p ui --test activity_sharing`
+    `-p ui --test components`
+    `-p ui --test registered_games`
+    `-p ui --test startup`
+    `-p ui --test startup_memory`

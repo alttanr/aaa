@@ -109,6 +109,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/assets/brand/pheme-dm.png`, `serein-src/crates/ui/src/{icons.rs,notifications.rs,categories.rs,friends.rs,lib.rs,updates.rs}`, `serein-src/crates/discord-voice/src/{presentation.rs,video_codec.rs,transport.rs}`, `serein-src/crates/client-core/src/mods_bridge.rs`, `serein-src/apps/desktop/src/{main.rs,mods_net.rs}`
 - **Behavior:** Uses the transparent glitch speech bubble on the DM rail tile and header button (lighting up on hover, click, or active DM), stops `ChannelCache` invalidation on DM switches, caches Friends `Pending` tab, cuts `expect_audio` stall to `50ms`, flushes PLI immediately on `op: 12`, removes per-frame `egui::Style` clones, moves `Recording::finish()` off Tokio worker threads, and coordinates close-deferral flags.
 
+### `0117-polish-themes-branding-voice-gpu.patch` — Polish, BetterDiscord CSS Themes, Voice Glow, GPU & Pheme Packaging
+- **Files:** `pheme-src/crates/{discord-api/src/mods.rs,model/src/lib.rs,discord-protocol/src/lib.rs,discord-gateway/src/channel_events.rs,extensions/src/{css_theme.rs,lib.rs},platform/src/{save.rs,notifications.rs,hotkeys.rs},ui/src/{design.rs,embeds.rs,extensions_ui.rs,keybinds.rs,lib.rs,mods.rs,screen.rs,settings.rs,streamer_mode.rs,updates.rs,voice.rs,voice/call_pip.rs},ui/locales/en-US/main.ftl}`, `pheme-src/apps/desktop/src/{gpu.rs,updater.rs}`
+- **Behavior:** Retries Spotify 401 once before erroring; suppresses redundant `Open link…` under inline GIFs; ignores `__hidden__` channel placeholders; keeps offline role colors; opens Watch Stream in-grid without fullscreen; smoothly glides PiP to corners; lights up bottom-left profile + mute/deafen controls with configurable speaking glow color; adds `.theme.css`/`.css` theme import; uses Windows DirectComposition (`DxgiFromVisual`) + `prefer_integrated` to avoid NVIDIA/Medal game detection; updates remaining `Serein` strings and `updater.rs` for `pheme.exe` / `pheme-<version>.zip`.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

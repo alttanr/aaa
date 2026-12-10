@@ -1,0 +1,850 @@
+﻿warning: unused field `rust-version` in `workspace.package`
+ --> Cargo.toml:9:1
+  |
+9 | rust-version = "1.100"
+  | ^^^^^^^^^^^^
+  |
+  = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.rust-version`
+warning: workspace (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> extensions\sdk\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+   |
+warning: `serein-extension-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> tools\tray-debug\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+   |
+warning: `tray-debug` (manifest) generated 1 warning
+   Compiling windows-sys v0.61.2
+   Compiling model v0.1.0 (G:\ai\DISCORD\serein-src\crates\model)
+   Compiling extensions v0.1.0 (G:\ai\DISCORD\serein-src\crates\extensions)
+   Compiling diagnostics v0.1.0 (G:\ai\DISCORD\serein-src\crates\diagnostics)
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling winapi-util v0.1.11
+   Compiling same-file v1.0.6
+   Compiling walkdir v2.5.1
+   Compiling fluent-templates v0.15.1
+   Compiling tokio v1.54.1
+   Compiling session-cache v0.1.0 (G:\ai\DISCORD\serein-src\crates\session-cache)
+   Compiling tokio-util v0.7.20
+   Compiling async-compression v0.4.54
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.29.0
+   Compiling tokio-btls v0.5.6 (https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#12988758)
+   Compiling http2 v0.5.20
+   Compiling tower-http v0.7.1
+   Compiling wreq-proto v0.2.6
+   Compiling wreq-rt v0.2.2-rc.4
+   Compiling wreq v0.16.1 (https://github.com/0x676e67/wreq?rev=cd76bcdf1307153de289d34e072528bdf0510a3b#cd76bcdf)
+   Compiling wreq-util v0.2.0 (https://github.com/0x676e67/wreq-util?rev=917d2581d6761a94db66466caa6c2eb4d4cdbd43#917d2581)
+   Compiling client-core v0.1.0 (G:\ai\DISCORD\serein-src\crates\client-core)
+   Compiling test-support v0.1.0 (G:\ai\DISCORD\serein-src\crates\test-support)
+   Compiling ui v0.1.0 (G:\ai\DISCORD\serein-src\crates\ui)
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\account_menu.rs:937:8
+    |
+937 |                 ui.id().with("account-status-bubble"),
+    |                    ^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\mods.rs:896:25
+    |
+896 |                     .interact(rect, ui.id().with(("serein-mods-spotify", index)), Sense::click())
+    |                                        ^^
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\active_now.rs:464:23
+    |
+464 |             .interact(face, ui.id().with(("face", user.id)), Sense::click())
+    |                                ^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+  --> crates\ui\src\voice\call_pip.rs:59:12
+   |
+59 |     egui::Id::new("serein-mods-call-pip")
+   |               ^^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+  --> crates\ui\src\voice\call_pip.rs:63:12
+   |
+63 |     egui::Id::new("serein-mods-call-popout")
+   |               ^^^
+
+warning: use of deprecated method `egui::Ui::id`: Renamed to `Ui::scope_id`
+   --> crates\ui\src\voice\call_pip.rs:454:25
+    |
+454 |                     .interact(grip, ui.id().with("pip-resize"), Sense::drag())
+    |                                        ^^
+
+warning: use of deprecated associated function `egui::Id::new`: Use `Id::unique` (for a globally unique id) or `IdSalt::new` (for a locally unique salt) instead
+    --> crates\ui\src\voice.rs:5806:29
+     |
+5806 |         egui::Area::new(egui::Id::new(("serein-incoming-call", channel)))
+     |                                   ^^^
+
+warning: `ui` (lib test) generated 7 warnings
+    Finished `release` profile [optimized] target(s) in 2m 43s
+     Running unittests src\lib.rs (target\release\build\model/dc7cff8145f8e657\out\model-dc7cff8145f8e657.exe)
+
+running 44 tests
+test badges::tests::badge_ids_round_trip_the_client_mapping ... ok
+test cache_preferences::tests::presets_bound_bytes_files_and_age ... ok
+test extra_content::tests::marker_bits_round_trip_and_independent_patches_merge ... ok
+test badges::tests::displayed_badges_merge_catalog_order_and_hide ... ok
+test badges::tests::badge_urls_and_catalog_bounds_are_enforced ... ok
+test badges::tests::settings_follow_pinning_and_hiding_rules ... ok
+test attachments::audio_tests::video_detection_uses_mime_and_case_insensitive_extension ... ok
+test cosmetics::tests::cosmetic_assets_are_bounded_and_confined ... ok
+test keybinds::tests::builtin_bindings_can_be_unassigned_without_relaxing_chord_validation ... ok
+test cosmetics::tests::effect_layers_follow_official_start_duration_and_loop_delay ... ok
+test gifs::tests::video_favorite_metadata_is_bounded_and_never_admitted_as_an_image_preview ... ok
+test keybinds::tests::newline_rejects_tab_which_focus_takes_first ... ok
+test keybinds::tests::repair_unassigns_only_unusable_rows ... ok
+test graphics::tests::round_trips_through_storage_keys ... ok
+test keybinds::tests::custom_bindings_extend_actions_and_skip_unrecorded_rows ... ok
+test mentions::game_tests::game_tokens_never_become_user_or_role_pings ... ok
+test components::tests::component_tree_limits_count_depth_and_owned_bytes ... ok
+test mentions::tests::timestamp_references_accept_only_known_styles ... ok
+test gifs::tests::gif_hosts_and_pages_are_bounded ... ok
+test mentions::tests::exact_user_mentions_are_bounded_and_never_roles_or_everyone ... ok
+test message_options::tests::quiet_admission_counts_effective_text_and_bounds_marker_overhead ... ok
+test network_bypass::tests::hidden_fields_never_block_another_mode ... ok
+test network_bypass::tests::proxy_urls_are_bounded_and_normalized ... ok
+test notification_metadata_tests::role_mentions_bound_identity_count_and_reserved_allocation ... ok
+test notification_preferences::tests::independent_sound_switches_and_master_mute ... ok
+test onboarding::tests::onboarding_respects_required_and_single_select_prompts ... ok
+test onboarding::tests::verification_requires_every_required_answer_and_known_kinds ... ok
+test permissions::tests::aggregate_role_precedence_member_overwrite_and_timeout_follow_discord ... ok
+test permissions::tests::member_list_identity_matches_wire_hash_and_bounds ... ok
+test permissions::tests::incomplete_invalid_and_oversized_metadata_remains_unknown ... ok
+test presence_tests::activity_image_keys_preserve_only_bounded_service_references ... ok
+test presence_tests::own_presence_bounds_unicode_and_allows_explicit_clear ... ok
+test presence_tests::rich_presence_validates_retained_fields_and_accounts_for_allocations ... ok
+test reading_preferences::tests::defaults_and_inclusive_bounds ... ok
+test registered_games::tests::detections_are_recorded_bounded_and_backward_compatible ... ok
+test role_icons::tests::icons_are_validated_and_prefer_the_image ... ok
+test profile::edit_tests::profile_edit_bounds_unicode_clear_values_and_retained_bytes ... ok
+test role_icons::tests::recording_without_an_icon_forgets_the_role ... ok
+test registered_games::tests::names_and_entries_are_bounded ... ok
+test roster_identity_tests::a_roster_entry_keeps_the_handle_apart_from_the_display_name ... ok
+test search::tests::forwards_polls_and_stickers_are_message_types ... ok
+test status_emoji::tests::status_emoji_round_trips_and_stays_bounded ... ok
+test voice_settings::tests::microphone_follows_the_channel_unless_maximum ... ok
+test system_messages::tests::every_known_kind_describes_and_unknown_kinds_do_not ... ok
+
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\build\ui/ffe9b50ab5b0d526\out\ui-ffe9b50ab5b0d526.exe)
+
+running 668 tests
+test avatars::cosmetics::tests::effects_wait_for_decoded_layers_and_recover_discarded_frames ... ok
+test avatars::cosmetics::tests::hidden_cosmetics_are_neither_painted_nor_requested ... ok
+test avatars::media::blur_for_spoiler_bounds_dimensions_and_softens_sharp_edges ... ok
+test avatars::media::retention_tests::a_clip_from_an_unfetchable_host_is_drawn_through_discords_proxy ... ok
+test avatars::cosmetics::tests::hovered_nameplate_keeps_loading_after_preview_and_retries_after_cancel ... ok
+test avatars::media::retention_tests::a_gif_whose_animation_fails_falls_back_to_its_still ... ok
+test avatars::media::retention_tests::painting_refreshes_the_still_deadline_and_viewer_is_exempt ... ok
+test avatars::media::retention_tests::offscreen_still_expires_and_can_be_requested_again ... ok
+test avatars::media::retention_tests::still_memory_workload ... ignored, release retained-texture workload; no window, network or account
+test avatars::media::retention_tests::pick_prefers_playable_webp_over_still_proxy ... ok
+test avatars::tests::animated_custom_emoji_play_with_gifs_and_fall_back_to_the_still ... ok
+test avatars::tests::animated_profile_avatar_and_banner_viewer_requests_anim_and_plays ... ok
+test avatars::tests::animation_memory_workload ... ignored, release memory workload; prints retained frame bytes and RSS
+test avatars::tests::banner_initial_load_survives_unhover_while_cached_banner_gates_frames_on_play ... ok
+test avatars::tests::cached_composer_artwork_refreshes_when_painted ... ok
+test avatars::tests::avatars_and_server_icons_show_initials_only_without_or_after_failing_their_image ... ok
+test avatars::tests::clipped_composer_rebuilds_neither_refresh_nor_reload_artwork ... ok
+test account_menu::tests::switcher_row_separates_switching_from_forgetting ... ok
+test audio::tests::waveform_seeks_while_buffering_and_commits_drags_on_release ... ok
+test attachments::tests::a_staged_image_opens_full_size_from_its_thumbnail_only ... ok
+test avatars::tests::clipped_timeline_artwork_expires_without_reloading ... ok
+test attachments::context_tests::media_menus_open_from_keyboard ... ok
+test attachments::tests::nonimage_download_requires_keyboard_action_and_respects_single_job_controls ... ok
+test avatars::tests::closing_the_viewer_releases_its_pixels_on_the_next_frame ... ok
+test attachments::tests::viewer_closes_on_click_away_but_not_on_image_or_controls ... ok
+test avatars::tests::gif_picker_requests_animation_advances_frames_and_respects_setting ... ok
+test avatars::tests::effect_animation_keeps_full_resolution_frames ... ok
+test attachments::tests::image_gallery_wraps_without_filenames_and_opens_each_attachment ... ok
+test avatars::tests::favorited_attachment_gif_plays_from_the_embeds_signed_link ... ok
+test avatars::tests::gifv_falls_back_to_its_poster_when_the_clip_cannot_decode ... ok
+test avatars::tests::idle_artwork_workload ... ignored, release idle-artwork workload; synthetic textures, no network or window
+test avatars::tests::hover_only_avatar_frames_load_on_hover_and_release_when_idle ... ok
+test avatars::tests::idle_artwork_expires_without_evicting_visible_images_and_reloads ... ok
+test avatars::tests::offscreen_pending_inline_requests_cancel_and_reload_when_visible ... ok
+test avatars::tests::media_viewer_uses_cached_thumbnail_until_large_pixels_arrive ... ok
+test avatars::tests::inline_gif_frames_release_when_unplayed_and_reload_once_playable ... ok
+test avatars::tests::webp_attachment_is_known_to_animate_only_once_its_frames_arrive ... ok
+test avatars::tests::paint_only_animations_update_existing_texture_in_place_and_fallback_when_unfocused ... ok
+test avatars::tests::placeholder_paints_decoded_thumbhash_while_the_image_is_requested ... ok
+test avatars::tests::pending_requests_survive_retry_and_capacity_until_resolved ... ok
+test categories::tests::category_drop_reorders_sibling_categories ... ok
+test categories::tests::categories_without_visible_children_follow_hidden_visibility ... ok
+test categories::tests::channel_drop_reorders_and_syncs_new_category_permissions ... ok
+test avatars::tests::stickers_obey_animation_preferences_and_demo_stays_offline ... ok
+test audio::tests::audio_is_explicit_keyboard_operable_and_fits_narrow_cards ... ok
+test archives::tests::archive_scope_disables_only_unavailable_kinds ... ok
+test avatars::tests::media_keys_preserve_signed_queries_and_rendition_dimensions ... ok
+test archives::tests::forum_archive_is_keyboard_accessible_paginates_and_opens_only_history ... ok
+test attachments::context_tests::image_video_and_viewer_context_menus_copy_or_save_the_attachment ... ok
+test categories::tests::collapsed_category_reveals_only_the_unread_channel_until_acknowledged ... ok
+test categories::tests::direct_and_group_messages_follow_activity_together ... ok
+test categories::tests::hidden_channels_are_opt_in ... ok
+test categories::tests::issue_341_visible_children_keep_category_heading ... ok
+test categories::tests::shortcuts_survive_collapsed_categories_without_duplicates_or_orphan_threads ... ok
+test badges::tests::panels_save_only_changed_drafts_and_rebase_after_confirmation ... ok
+test badges::tests::incomplete_catalogs_cannot_open_or_keep_a_customize_draft ... ok
+test categories::tests::the_direct_message_heading_stays_when_no_unpinned_dms_remain ... ok
+test badges::tests::saving_locks_badge_edits_and_reopened_menu_receives_confirmation ... ok
+test account_menu::tests::switcher_lists_other_accounts_without_the_signed_in_one ... ok
+test categories::tests::channel_row_highlights_when_hovering_avatar ... ok
+test categories::tests::the_direct_message_heading_offers_new_message_at_the_far_right ... ok
+test categories::tests::channel_rows_reuse_guild_messages_and_invalidate_on_navigation_changes ... ok
+test categories::tests::unsupported_channel_opens_confirmation_by_keyboard_without_selecting ... ok
+test categories::tests::collapsed_categories_follow_service_order_selection_and_buttons ... ok
+test categories::tests::voice_unread_marks_need_the_call_and_mentions_stay ... ok
+test channel_menu::tests::mute_submenu_is_no_wider_than_the_context_menu ... ok
+test categories::tests::dragging_a_pin_reorders_the_sidebar_and_marks_preferences_for_save ... ok
+test channel_pill::tests::cached_names_are_bounded_single_line_and_strip_spoofing_controls ... ok
+test categories::tests::long_voice_channel_names_use_one_elided_row ... ok
+test channel_pill::tests::missing_or_mismatched_metadata_never_borrows_an_unrelated_name ... ok
+test channel_pill::tests::destinations_distinguish_channels_threads_posts_and_foreign_servers ... ok
+test channel_pill::tests::hidden_or_mismatched_message_destinations_stay_generic ... ok
+test clean_links::tests::code_and_malformed_links_are_left_alone ... ok
+test categories::tests::double_clicking_voice_row_joins_through_call_request ... ok
+test clean_links::tests::removes_tracking_keys_and_keeps_meaningful_ones ... ok
+test components::tests::modal_defaults_survive_nested_labels_without_replacing_explicit_values ... ok
+test composer_tests::a_custom_push_to_talk_chord_holds_in_the_focused_window ... ok
+test composer_tests::a_registered_global_mute_chord_does_not_hide_a_focused_custom_chord ... ok
+test composer_tests::a_bound_mouse_button_holds_push_to_mute_instead_of_navigating ... ok
+test composer_tests::attachment_spoiler_requests_keep_the_latest_choice_for_each_file ... ok
+test composer_tests::clearing_an_account_preserves_device_level_preferences ... ok
+test channel_menu::tests::channel_permissions_add_target_popup_search_click_retains_open_popup ... ok
+test channel_menu::tests::channel_integrations_load_and_create_in_the_selected_channel ... ok
+test channel_welcome_tests::welcome_tracks_confirmed_empty_history_messages_and_pending_delivery ... ok
+test channel_welcome_tests::direct_messages_open_with_an_introduction_once_history_is_complete ... ok
+test channel_welcome_tests::channels_and_forum_posts_open_with_their_introduction_once_history_is_complete ... ok
+test channel_menu::tests::create_channel_selects_type_before_submitting ... ok
+test composer_tests::an_unmodified_diagnostics_key_does_not_replace_the_clipboard_while_typing ... ok
+test composer_tests::composer_unbound_return_and_custom_newline_preserve_text_input ... ok
+test composer_tests::composer_undo_keeps_recent_edits_and_recalls_submitted_text ... ok
+test channel_menu::tests::context_menu_keyboard_mouse_permissions_and_delete_confirmation ... ok
+test channel_welcome_tests::welcome_requires_readable_complete_latest_guild_history ... ok
+test composer_tests::composer_enter_passed_on_after_composition_sends_next_frame ... ok
+test composer_tests::attachment_only_enter_sends_once_and_busy_upload_blocks_resending ... ok
+test account_menu::tests::account_menu_opens_applies_clears_and_closes_across_themes_and_sizes ... ok
+test composer_tests::escape_removes_the_last_staged_attachment_and_keeps_the_draft ... ok
+test composer_tests::conversation_shortcut_preserves_edits_and_drafts_and_never_sends ... ok
+test composer_tests::composer_context_menu_saves_cuts_and_gates_clipboard_requests ... ok
+test attachments::context_tests::media_context_menus_disable_transfers_in_demo_and_while_busy ... ok
+test composer_tests::emoticon_conversion_failed_noop_edit_and_success_with_newer_input_stay_open ... ok
+test composer_tests::idle_ime_events_do_not_count_as_composition ... ok
+test composer_tests::emoticon_conversion_edits_wait_for_confirmation_and_keep_raw_text_on_failure ... ok
+test composer_tests::in_voice_card_joins_a_visible_server_channel_without_ringing ... ok
+test composer_tests::direct_upload_button_chooses_files_and_preserves_the_add_menu ... ok
+test composer_tests::group_dm_member_count_tracks_participants_and_unavailable_states ... ok
+test composer_tests::inline_edit_keeps_the_pending_draft_attachment_separate ... ok
+test channel_menu::tests::category_and_channel_permissions_load_edit_and_submit_a_preserved_snapshot ... ok
+test composer_tests::inline_edit_survives_navigation_blocks_invalid_saves_and_cancels_without_sending ... ok
+test composer_tests::emoticon_conversion_composer_on_off_and_rejected_sends_keep_raw_drafts ... ok
+test composer_tests::only_a_chord_already_held_survives_extra_modifiers ... ok
+test composer_tests::incoming_custom_status_updates_people_and_open_profile_without_refetch ... ok
+test composer_tests::diagnostics_shortcut_copies_existing_report_and_respects_key_capture ... ok
+test composer_tests::misspelled_composer_words_are_underlined ... ok
+test composer_tests::joined_invite_cards_open_servers_without_joining_and_preserve_drafts ... ok
+test composer_tests::inline_edit_uses_mentions_ime_and_preserves_draft_with_optimistic_updates ... ok
+test composer_tests::escape_returns_to_present_only_for_a_shown_chat_nothing_else_claims ... ok
+test composer_tests::profile_footer_open_chat_hands_its_draft_to_the_loaded_dm ... ok
+test composer_tests::member_pane_virtualizes_and_preview_never_requests_network ... ok
+test avatars::tests::texture_requests_and_decoded_memory_stay_bounded ... ok
+test composer_tests::composer_enter_ignores_idle_linux_ime_updates ... ok
+test composer_tests::profile_footer_open_chat_keeps_the_card_when_the_destination_has_text ... ok
+test composer_tests::link_confirmation_escape_preserves_background_search_and_works_without_selection ... ok
+test composer_tests::off_channel_deletion_releases_original_and_undo_without_touching_other_input ... ok
+test composer_tests::open_chat_conflict_keeps_profile_focus_on_the_next_frame ... ok
+test composer_tests::deleted_edit_target_keeps_user_changes_but_releases_untouched_original ... ok
+test composer_tests::shift_clicking_a_member_queues_a_mention_instead_of_opening_the_profile ... ok
+test composer_tests::quiet_composer_completion_rejects_empty_text_and_paste_allows_full_payload ... ok
+test composer_tests::saving_an_emptied_edit_asks_to_delete_and_keeps_the_edit_open ... ok
+test composer_tests::discord_chat_links_navigate_from_message_text_without_opening_a_browser ... ok
+test composer_tests::paste_into_an_idle_conversation_focuses_composer_without_sending ... ok
+test composer_text::tests::link_paste_escapes_reversed_unicode_selection_and_honors_limits ... ok
+test composer_text::tests::link_paste_respects_earlier_selection_events_and_undo ... ok
+test composer_text::tests::native_delete_undo_copy_and_ime_keep_wire_mentions ... ok
+test composer_text::tests::rtl_double_click_keeps_the_whole_word ... ok
+test composer_text::tests::unchanged_draft_is_laid_out_again_after_an_atlas_reset ... ok
+test composer_text::tests::rtl_drafts_are_drawn_in_visual_order_with_logical_hit_testing ... ok
+test design::sign_in_widget_tests::custom_themes_follow_the_resolved_system_appearance ... ok
+test design::tests::compositing_surfaces_preserves_custom_border_alpha ... ok
+test composer_tests::typing_a_draft_sends_one_typing_indicator_until_it_lapses ... ok
+test design::tests::role_mention_text_needs_the_composited_pill ... ok
+test design::tests::opaque_presets_keep_readable_text_and_keys_round_trip ... ok
+test design::tests::role_name_color_keeps_hue_while_meeting_contrast ... ok
+test channel_menu::tests::settings_pages_keep_one_modal_size_and_align_permission_toggles ... ok
+test design::tests::left_rounded_surface_paints_exactly_one_coat ... ok
+test design::tests::solid_badges_use_discord_red_unless_the_theme_changed_danger ... ok
+test embeds::tests::a_soundcloud_card_streams_only_the_hosted_players_own_track ... ok
+test embeds::tests::an_audio_link_plays_only_a_proxied_audio_file ... ok
+test composer_tests::staged_viewer_escape_preserves_background_search ... ok
+test embeds::tests::embed_description_is_separated_from_its_title ... ok
+test composer_tests::switcher_pointer_close_during_ime_cannot_commit_into_the_composer ... ok
+test embeds::tests::gif_for_media_ignores_static_webp_attachment ... ok
+test embeds::tests::gallery_groups_only_related_images_and_preserves_independent_content ... ok
+test embeds::tests::gif_for_media_supports_animated_webp_provider_links ... ok
+test embeds::tests::hide_media_links_requires_matching_visible_media_without_caption_or_spoiler ... ok
+test embeds::tests::linked_media_covers_every_played_or_drawn_file ... ok
+test embeds::tests::source_fallback_requires_a_safe_url_without_an_existing_source_action ... ok
+test embeds::tests::text_spoilers_do_not_hide_ordinary_media_but_keep_reply_previews_conservative ... ok
+test emoji::tests::animated_custom_markup_is_recognized ... ok
+test composer_tests::profile_uses_open_conversation_not_browsed_sidebar_server ... ok
+test embeds::tests::channel_mention_in_an_embed_description_reports_its_destination ... ok
+test embeds::tests::a_video_card_without_a_poster_plays_or_shows_its_clip ... ok
+test embeds::tests::a_video_card_shows_its_square_artwork_and_gets_no_player ... ok
+test emoji::tests::names_mark_text_default_twemoji_for_colour ... ok
+test emoji::tests::custom_markup_is_bounded_and_never_an_arbitrary_url ... ok
+test emoji::tests::names_split_into_known_emoji_spans ... ok
+test emoji_picker::tests::custom_match_cache_tracks_catalog_scope_and_reuses_unchanged_results ... ok
+test emoji_picker::tests::favorite_usage_is_ranked_deduplicated_and_bounded ... ok
+test emoji_picker::tests::gif_favorites_first_only_changes_a_fresh_gif_browse ... ok
+test embeds::tests::untitled_card_source_author_and_provider_open_and_copy_their_own_urls ... ok
+test contact_editor::tests::editors_load_before_edit_keep_failed_drafts_and_clear_on_account_change ... ok
+test composer_tests::pending_preview_waits_for_confirmation_and_restore_preserves_new_drafts ... ok
+test emoji_picker::tests::gif_favorite_star_stays_hovered_and_clicks_without_sending ... ok
+test emoji_picker::tests::image_sharing_is_builtin_and_never_changes_reactions ... ok
+test emoji_picker::tests::insertion_replaces_unicode_selection_and_respects_character_and_capacity_budgets ... ok
+test composer_tests::webhook_profile_does_not_request_a_user_profile ... ok
+test emoji_picker::tests::nitro_opt_out_locks_animated_and_external_emoji_without_nitro ... ok
+test emoji_picker::tests::gif_favorite_loading_is_single_flight_and_video_placeholders_never_request_media ... ok
+test emoji_picker::tests::quiet_insertions_keep_full_payload_limit_without_extending_literal_edits ... ok
+test emoji_picker::tests::resolved_custom_emoji_eligibility_preserves_native_and_fallback_permissions ... ok
+test emoji_picker::tests::palette_search_preserves_complete_sequences_and_is_bounded ... ok
+test composer_tests::profile_image_viewer_dismissal_keeps_the_card_open ... ok
+test composer_tests::rendering_does_not_hide_saved_drafts_and_clears_survive_hydration ... ok
+test emoticons::tests::converts_standalone_emoticons_and_preserves_embedded_tokens ... ok
+test emoticons::tests::escaped_and_unmatched_inline_ticks_remain_literal ... ok
+test emoticons::tests::fences_protect_code_and_allow_text_after_same_line_closing ... ok
+test emoticons::tests::matched_inline_code_keeps_backslashes_literal ... ok
+test extension_account_actions::tests::account_writes_reuse_state_admission_and_do_not_fetch_missing_profiles ... ok
+test extension_account_actions::tests::audio_patch_uses_visible_preset_and_rejects_invalid_patch_atomically ... ok
+test extension_account_actions::tests::participant_audio_preserves_muted_gain_and_rejects_absent_targets ... ok
+test extension_account_actions::tests::media_actions_only_select_current_host_devices ... ok
+test extension_account_actions::tests::presence_patch_preserves_omitted_values_and_clears_expiry_with_text ... ok
+test extension_actions::tests::desired_reaction_does_not_toggle_and_revalidates_pending_and_access ... ok
+test emoji_picker::tests::server_grid_only_requests_visible_images_and_resets_on_navigation ... ok
+test extension_actions::tests::explicit_send_preserves_composition_and_rejects_stale_scope_and_limits ... ok
+test extension_actions::tests::message_mutations_use_native_ownership_and_pending_guards ... ok
+test extension_actions::tests::query_and_account_settings_reuse_native_bounded_state ... ok
+test emoji_picker::tests::picker_left_edge_drag_widens_the_popout_and_adds_gif_columns ... ok
+test extension_actions::tests::thread_and_forum_creation_reuse_bounded_native_requests ... ok
+test extension_actions::tests::reply_sticker_and_forward_reuse_native_bounded_send_paths ... ok
+test extension_actions::tests::unread_actions_preserve_native_cursor_and_loaded_jump_behavior ... ok
+test extension_admin_actions::tests::server_notifications_use_the_native_server_action ... ok
+test extension_app::tests::app_actions_recheck_grants_and_replacement_streams_before_mutating ... ok
+test extension_admin_actions::tests::destructive_and_conversation_actions_keep_native_guards ... ok
+test emoji::tests::atlas_is_bounded_and_matches_complete_sequences ... ok
+test extension_admin_actions::tests::channel_and_server_actions_use_native_admission ... ok
+test extension_app::tests::current_call_controls_reuse_bounded_voice_commands ... ok
+test extension_app::tests::apply_rechecks_context_extension_and_grant ... ok
+test extension_app::tests::external_navigation_apply_defers_to_native_link_confirmation ... ok
+test extension_app::tests::background_effects_apply_without_confirmation_only_in_their_context ... ok
+test extension_app::tests::navigation_uses_only_known_readable_channels_and_home_clears_selection ... ok
+test extension_app::tests::preference_patch_preserves_other_values_and_rejects_invalid_range ... ok
+test extension_server_actions::tests::patches_map_to_native_bounded_models ... ok
+test extension_app::tests::notification_patch_revalidates_grant_and_preserves_apply_time_values ... ok
+test embeds::tests::image_previews_dispatch_copy_and_save_without_opening_links ... ok
+test extension_server_actions::tests::unloaded_server_controls_are_rejected_by_native_admission ... ok
+test extension_app::tests::search_and_threads_follow_the_current_channel_through_ui_sync ... ok
+test extensions_ui::tests::alternative_cache_reports_only_evicted_messages ... ok
+test extensions_ui::tests::catalog_refresh_preserves_only_unchanged_reviewed_consent ... ok
+test extensions_ui::tests::app_snapshot_payloads_are_bounded_before_ui_queueing ... ok
+test extension_app::tests::voice_proposals_cannot_affect_a_replacement_call ... ok
+test extensions_ui::tests::alternative_rendered_between_messages_is_included_in_cross_row_copy ... ok
+test extensions_ui::tests::composer_status_is_hidden_outside_the_draft_that_produced_it ... ok
+test extensions_ui::tests::context_menu_choice_is_bound_to_the_session_that_made_it ... ok
+test extensions_ui::tests::details_invokes_only_declared_panel_actions_and_routes_typed_values ... ok
+test extensions_ui::tests::context_menu_lists_enabled_actions_for_its_target_and_invokes_with_ids ... ok
+test extensions_ui::tests::dm_row_menu_targets_the_clicked_dm_not_the_open_conversation ... ok
+test extensions_ui::tests::proposal_requires_unchanged_account_conversation_and_draft ... ok
+test extensions_ui::tests::plugins_use_their_placement_unless_kept_grouped ... ok
+test composer_tests::reply_controls_are_inert_when_deleted_loading_stale_or_unavailable ... ok
+test extensions_ui::tests::reissued_message_alternative_preserves_reader_choice_and_disable_clears_it ... ok
+test extensions_ui::tests::queued_actions_and_closed_results_are_bounded ... ok
+test extensions_ui::tests::result_drops_private_snapshot_but_keeps_invocation_call_identity ... ok
+test extension_app::tests::host_action_waits_for_apply_and_close_discards_it ... ok
+test extensions_ui::tests::stale_result_is_rejected_before_it_replaces_the_current_panel ... ok
+test composer_tests::unread_pages_and_return_to_present_preserve_drafts_without_automatic_ack ... ok
+test external_upload::tests::link_insertion_preserves_draft_and_limits ... ok
+test folded_media::tests::opening_is_per_item_and_bounded_and_only_folds_hidden_kinds ... ok
+test folded_media::tests::host_names_only_the_server ... ok
+test extensions_ui::tests::details_offers_an_empty_state_and_follows_plugin_reload_and_disable ... ok
+test extensions_ui::tests::role_chips_open_plugin_role_actions_only_when_offered ... ok
+test fonts::tests::cjk_scan_reuses_immutable_jobs_without_retaining_their_text ... ok
+test emoji_picker::tests::gif_favorites_search_filters_locally_by_title_and_url_slug_without_remote_requests ... ok
+test emoji_picker::tests::gif_search_keeps_focus_when_the_back_button_appears ... ok
+test external_upload::tests::failed_upload_dismisses_like_any_dialog_but_a_link_does_not ... ok
+test fonts::tests::name_families_follow_a_custom_font_that_is_set_then_removed ... ok
+test external_upload::tests::public_upload_requires_an_explicit_click_and_keeps_result_for_review ... ok
+test formatting::tests::budget_overflow_leaves_the_draft_unchanged ... ok
+test fonts::tests::name_fonts_parse_install_on_first_use_and_keep_fallbacks ... ok
+test formatting::tests::quiet_formatting_fits_full_payload_but_literal_edits_keep_their_limit ... ok
+test formatting::tests::wrapping_toggles_and_keeps_the_inner_selection ... ok
+test emoji_picker::tests::reaction_selection_never_focuses_a_missing_accesskit_node ... ok
+test formatting::tests::empty_caret_inserts_markers_and_code_blocks_span_lines ... ok
+test emoji_picker::tests::reaction_search_keyboard_selection_permissions_and_session_reset ... ok
+test forum::tests::forum_preview_keeps_the_ellipsis_visible_when_it_replaces_an_emoji ... ok
+test emoji_picker::tests::sticker_picker_search_keyboard_send_preserves_draft_and_resets_session ... ok
+test forum::tests::forum_preview_loads_only_custom_emoji_that_fit ... ok
+test fonts::tests::font_list_regrows_after_a_search_without_matches ... ok
+test composer_tests::reply_original_buttons_navigate_locally_or_request_one_page_without_sending ... ok
+test forum::tests::plugin_forum_defaults_override_each_server_axis_independently ... ok
+test forum::tests::forum_preview_shows_the_full_text_on_hover_only_when_elided ... ok
+test forum::tests::reopening_the_same_forum_reapplies_defaults_without_resetting_while_open ... ok
+test friends::tests::friends_cache_replaces_ready_rows_and_rolls_back_optimistic_blocks ... ok
+test guild_folders::tests::an_open_folder_dialog_keeps_the_server_list_until_it_closes ... ok
+test group_menu::tests::group_context_does_not_follow_a_reordered_row ... ok
+test friends::tests::friends_cache_matches_uncached_across_relationship_and_session_changes ... ok
+test forum::tests::forum_list_thumbnail_centers_within_the_post_card ... ok
+test guild_folders::tests::collapsed_folder_voice_badge_only_renders_for_own_call ... ok
+test guild_folders::tests::empty_and_left_server_folders_disappear_without_changing_settings ... ok
+test guild_folders::tests::folder_rows_reuse_the_catalog_during_message_churn ... ok
+test guild_folders::tests::folder_mark_read_acks_only_the_folder_servers_in_one_bulk_request ... ok
+test guild_folders::tests::opening_a_folder_closes_the_others_only_when_asked ... ok
+test guild_folders::tests::wide_drop_zones_and_order_preserve_folder_membership ... ok
+test highlight::tests::arbitrary_bytes_never_panic_and_stay_covered ... ok
+test highlight::tests::javascript_template_strings_span_lines_and_unterminated_quotes_stop_at_newline ... ok
+test composer_tests::malformed_discord_origins_dispatch_externally_without_native_routes_or_metadata ... ok
+test guild_folders::tests::server_icon_restores_channel_once_in_standalone_and_expanded_folder ... ok
+test forum::tests::post_composer_stages_images_and_sends_them_with_the_first_message ... ok
+test forum::tests::home_ends_the_forum_view_session ... ok
+test i18n::tests::keeps_only_the_last_requested_catalog_loaded ... ok
+test extensions_ui::tests::shop_previews_load_visible_cards_once_and_evict_with_metadata ... ok
+test guild_folders::tests::offscreen_mention_shortcut_reveals_the_mentioned_server_in_a_folder ... ok
+test forum::tests::forum_pane_lists_posts_and_creates_then_opens_one ... ok
+test interface_ui::tests::clearing_the_interface_restores_the_normal_layout ... ok
+test interface_ui::tests::friends_control_swaps_the_layout_for_the_friends_page ... FAILED
+test interface_ui::tests::granted_tree_replaces_the_panes_and_renders_rows ... ok
+test emoji::tests::vector_artwork_keys_and_decompression_are_bounded ... ok
+test invites::tests::invite_urls_are_origin_and_path_checked ... ok
+test invites::tests::standalone_invites_accept_codes_without_turning_plain_messages_into_cards ... ok
+test group_menu::tests::group_menu_edit_mute_leave_and_stale_picker ... ok
+test invites::tests::localized_invite_stats_do_not_overlap_action ... ok
+test interface_ui::tests::plugin_layout_closes_a_left_open_channel_dialog_and_continues_mark_all_read ... ok
+test keybinds::tests::a_voice_hold_survives_extra_modifiers_but_needs_its_own ... ok
+test keybinds::tests::activating_key_is_not_captured ... ok
+test keybinds::tests::conflicting_keybind_leaves_binding_unchanged ... ok
+test keybinds::tests::default_push_to_talk_does_not_consume_typing ... ok
+test keybinds::tests::focus_loss_forgets_side_keys_released_elsewhere ... ok
+test keybinds::tests::lone_side_modifier_records_on_release ... ok
+test keybinds::tests::pointing_buttons_cancel_capture ... ok
+test interface_ui::tests::row_clicks_route_the_node_id_and_flag_double_clicks ... ok
+test keybinds::tests::mouse_buttons_bind_and_hold ... ok
+test interface_tweaks::tests::client_frame_publishes_and_clears_plugin_tweaks ... ok
+test keybinds::tests::push_to_mute_starts_unassigned ... ok
+test join_server::tests::add_server_flow_reaches_creation_and_preserves_the_draft_on_back ... ok
+test local_time::tests::auto_uses_twelve_hours_only_where_the_locale_does ... ok
+test local_time::tests::clocks_follow_the_twelve_or_twenty_four_hour_style ... ok
+test keybinds::tests::symbol_keys_bind_and_display ... ok
+test local_time::tests::date_order_follows_the_locale ... ok
+test local_time::tests::formats_every_discord_timestamp_style ... ok
+test keybinds::tests::side_recording_follows_event_order_within_a_frame ... ok
+test i18n::tests::system_messages_keep_styled_names_in_every_catalog ... ok
+test interface_ui::tests::window_shows_the_native_stage_or_conversation_beside_the_tree ... ok
+test keybinds::tests::side_modifier_does_not_record_with_other_input ... ok
+test markdown::tests::adjacent_identical_links_keep_separate_occurrences ... ok
+test local_time::tests::header_days_change_at_local_midnight ... ok
+test markdown::tests::bidi_runs_keep_each_script_logical_and_follow_paragraph_direction ... ok
+test markdown::tests::bare_urls_keep_every_inline_delimiter_literal ... ok
+test markdown::tests::bare_url_underscores_do_not_format_or_join_neighboring_links ... ok
+test local_time::tests::headers_show_the_time_today_yesterday_and_a_locale_date_before ... ok
+test markdown::tests::a_wrapped_bold_line_with_a_link_and_emoji_keeps_its_rows_apart ... ok
+test markdown::tests::copying_across_a_paragraph_break_keeps_the_blank_line ... ok
+test extensions_ui::tests::consent_requires_explicit_grant_and_cleanup_stays_available ... ok
+test markdown::tests::discord_closes_spaced_emphasis_and_bold_bullets ... ok
+test join_server::tests::join_dialog_checks_then_confirms_once_and_clears_on_session_change ... ok
+test markdown::tests::concealed_regions_skip_actions_images_and_text_until_keyboard_or_pointer_reveal ... ok
+test markdown::tests::concealed_reference_pills_hide_destination_labels_and_guild_artwork_requests ... ok
+test markdown::tests::empty_spoilers_merge_even_at_the_region_cap ... ok
+test markdown::tests::channel_references_keep_literals_bounded_and_offer_missing_channels ... ok
+test i18n::tests::negotiates_supported_languages_and_falls_back_to_english ... ok
+test markdown::tests::edited_marker_follows_the_last_line_and_shows_edit_time_on_hover ... ok
+test markdown::tests::fenced_blocks_record_language_and_discord_fence_shapes ... ok
+test markdown::tests::edited_marker_wraps_without_inheriting_the_previous_rows_height ... ok
+test markdown::tests::game_mentions_obey_code_escape_and_spoiler_boundaries ... ok
+test markdown::tests::inline_preview_cuts_at_word_boundary_across_span_borders ... ok
+test markdown::tests::inline_preview_edge_cases_empty_unicode_punct_and_consecutive_spaces ... ok
+test markdown::tests::inline_preview_preserves_caller_prefix_when_truncating ... ok
+test markdown::tests::inline_preview_joined_emoji_preserves_grapheme_boundary ... ok
+test markdown::tests::inline_preview_preserves_emoji_placeholder_near_limit ... ok
+test markdown::tests::inline_preview_preserves_first_omitted_character_across_later_spans ... ok
+test markdown::tests::inline_preview_punctuation_after_word_does_not_backtrack ... ok
+test markdown::tests::inline_links_preserve_markdown_and_activate_their_own_destinations ... ok
+test markdown::tests::inline_preview_replaces_custom_emojis_with_names ... ok
+test markdown::tests::inline_preview_truncates_long_messages_with_ellipsis ... ok
+test markdown::tests::inline_preview_shows_ellipsis_when_exact_limit_followed_by_spoiler ... ok
+test markdown::tests::inline_preview_word_continuation_backtracks_to_previous_space ... ok
+test markdown::tests::inline_spoilers_preserve_crossing_styles_and_ignore_nonliteral_delimiters ... ok
+test markdown::tests::lists_keep_each_source_blank_line_once ... ok
+test markdown::tests::dragging_out_of_a_code_block_leaves_the_text_above_it_unselected ... ok
+test markdown::tests::message_link_chips_use_autolink_syntax_not_normalized_label_equality ... ok
+test markdown::tests::mass_mentions_render_as_pills_only_for_exact_plain_tokens ... ok
+test markdown::tests::message_link_raw_destinations_survive_normalization_without_laundering_paths ... ok
+test markdown::tests::formatted_ltr_paragraphs_keep_all_native_spans_and_nested_rtl ... ok
+test markdown::tests::only_spaced_markers_start_discord_quotes ... ok
+test markdown::tests::discord_chat_links_validate_origin_route_and_ids ... ok
+test markdown::tests::pill_metadata_fingerprints_cover_every_rendered_source_byte ... ok
+test markdown::tests::rtl_channel_references_preserve_unsupported_tokens_and_native_activation ... ok
+test markdown::tests::rtl_custom_fallback_queues_artwork_only_for_a_visible_run ... ok
+test markdown::tests::right_click_copies_the_link_destination_without_opening_it ... ok
+test markdown::tests::message_chips_stay_hidden_and_inert_until_spoilers_reveal_and_code_stays_literal ... ok
+test markdown::tests::rtl_search_paints_whole_native_clusters_without_highlighting_concealed_text ... ok
+test markdown::tests::selecting_across_a_concealed_region_cannot_copy_its_text ... ok
+test markdown::tests::rtl_message_jump_pill_and_mentions_keep_native_accessibility_actions ... ok
+test markdown::tests::external_confirmation_requires_explicit_action_and_displays_emitted_target ... ok
+test markdown::tests::url_markup_protection_handles_inner_closers_code_and_budget ... ok
+test markdown::tests::spoiler_limits_never_fall_back_to_visible_secret_text ... ok
+test markdown::tests::url_underscore_parse_benchmark ... ignored, release-only markdown microbenchmark; run with --ignored --nocapture
+test markdown::tests::url_markup_protection_leaves_closers_before_trailing_punctuation ... ok
+test markdown::tests::url_underscore_protection_preserves_code_labels_and_spoilers ... ok
+test markdown::tests::timestamps_resolve_in_bodies_and_previews_while_code_and_escapes_stay_literal ... ok
+test markdown::tests::user_mention_color_needs_an_enabled_tweak_and_same_scope_membership ... ok
+test markdown::tests::standard_shortcodes_expand_only_in_prose ... ok
+test memory::tests::texture_labels_never_carry_identifiers ... ok
+test markdown::tests::url_underscores_keep_the_rendered_click_destination ... ok
+test mentions::tests::a_removed_server_nickname_is_not_resurrected_from_history ... ok
+test mentions::tests::an_empty_nickname_keeps_the_newest_named_message ... ok
+test mentions::tests::channel_references_scope_bound_and_insert_unicode_without_user_mentions ... ok
+test markdown::tests::user_mentions_preserve_literals_and_open_native_profiles ... ok
+test mentions::tests::emoji_shortcodes_need_two_characters_and_include_usable_server_emoji ... ok
+test i18n::tests::rtl_preview_limit_resolves_in_every_supported_catalog ... ok
+test mentions::tests::game_keyboard_selection_and_catalog_arrival_refresh_the_picker ... ok
+test mentions::tests::cross_server_emoji_search_names_sources_bounds_and_account_reset ... ok
+test mentions::tests::game_queries_allow_spaces_and_unicode_but_stay_bounded ... ok
+test mentions::tests::game_empty_search_keeps_editor_keys_unless_retrying ... ok
+test mentions::tests::game_search_inserts_a_wire_token_and_keeps_other_draft_text ... ok
+test mentions::tests::mention_matches_prefer_recent_conversation_users_after_match_quality ... ok
+test mentions::tests::loaded_members_remain_suggested_and_admitted_beyond_the_candidate_cap ... ok
+test mentions::tests::mentions_use_the_guild_nickname_beyond_the_loaded_member_window ... ok
+test mentions::tests::pill_fingerprints_cover_retained_reference_names_and_bound_source_scanning ... ok
+test mentions::tests::pill_fingerprints_follow_navigation_metadata_without_message_churn ... ok
+test mentions::tests::quiet_mention_replacement_uses_effective_budget_and_edits_remain_literal ... ok
+test mentions::tests::self_sent_messages_never_mention_viewer ... ok
+test mentions::tests::game_search_bounds_large_catalog_and_reuses_results ... ok
+test new_message::tests::the_group_picker_filters_current_members_and_targets_the_existing_group ... ok
+test mentions::tests::unicode_cursor_exact_insertion_bounded_choices_and_keyboard ... ok
+test markdown::tests::a_bold_link_line_in_a_message_body_wraps_without_overlapping ... ok
+test new_message::tests::the_picker_opens_a_friend_and_creates_a_group_from_the_selected_people ... ok
+test mentions::tests::composer_shortcuts_respect_position_edits_and_conversation_identity ... ok
+test moderation::tests::a_refusal_can_be_retried_but_an_uncertain_result_needs_a_new_confirmation ... ok
+test notifications::tests::rail_cache_reuses_idle_rows_and_tracks_unread_ack_permissions_and_removal ... ok
+test i18n::tests::every_catalog_formats_every_english_message_without_fallback ... ok
+test notifications::tests::home_rail_opens_friends_from_a_guild_channel ... ok
+test profile_edit::tests::draft_only_sends_changed_fields_and_can_clear_values ... ok
+test notification_settings::tests::notification_controls_change_real_state_and_emit_preview_requests ... ok
+test preload::tests::a_pressed_row_preloads_at_once_and_a_resting_one_wakes_without_input ... ok
+test mentions::tests::composer_enter_accepts_profile_channel_and_mass_mentions ... ok
+test notifications::tests::rail_omits_the_direct_conversation_read_at_its_live_edge ... ok
+test profiles::tests::a_stranger_without_presence_shows_no_status ... ok
+test profiles::tests::bright_profile_gradient_is_softened_without_flattening_the_body ... ok
+test profiles::tests::biography_keeps_spoilers_hidden ... ok
+test profiles::tests::dm_presence_does_not_use_a_visible_guild_snapshot ... ok
+test markdown::tests::message_chips_and_masked_labels_activate_with_enter_and_space ... ok
+test polls::tests::selection_preview_and_pending_cards_preserve_vote_actions ... ok
+test profiles::tests::biography_message_pill_uses_known_server_and_keeps_original_destination ... ok
+test profiles::tests::expanded_roles_tweak_shows_every_role ... ok
+test markdown::tests::rtl_markdown_links_emoji_and_spoilers_keep_native_actions_and_concealment ... ok
+test profiles::tests::mixed_profile_gradients_keep_text_readable_at_and_between_endpoints ... ok
+test profiles::tests::plain_profiles_tweak_hides_member_theme_colors ... ok
+test mentions::tests::game_pointer_selection_uses_the_composer_without_sending ... ok
+test profiles::tests::docked_card_keeps_its_frame_inside_the_panel_and_scrolls ... ok
+test profiles::tests::profile_footer_draft_resets_on_target_generation_and_hide ... ok
+test profiles::tests::mutual_servers_show_server_nicknames_and_truncate_narrow_rows ... ok
+test profiles::tests::hidden_profile_notes_tweak_leaves_out_the_note ... ok
+test profile_edit::tests::server_editor_loads_selected_server_and_saves_only_server_changes ... ok
+test profiles::tests::profile_message_footer_opens_chat_without_sending_its_draft ... ok
+test profiles::tests::role_target_names_always_pass_host_validation ... ok
+test profiles::tests::private_profiles_show_the_lock_strip_and_notice_and_hide_withheld_sections ... ok
+test profiles::tests::profile_friend_button_requires_confirmation_and_tracks_relationships ... ok
+test proxy_auth::tests::rejected_save_keeps_the_draft_until_host_acceptance ... ok
+test profiles::tests::profile_message_input_submits_nonfriend_once_and_preserves_rejected_text ... ok
+test proxy_auth::tests::clearing_password_cannot_restore_it_from_widget_undo_history ... ok
+test profiles::tests::profile_message_input_bounds_unicode_and_ignores_ime_enter ... ok
+test profiles::tests::profile_message_input_takes_focus_after_the_opening_click_only_once ... ok
+test registered_games::tests::hiding_and_renaming_update_one_entry ... ok
+test resample::tests::downscale_rgba_averages_and_rejects_invalid_inputs ... ok
+test role_names::tests::gradient_vertices_keep_contrast_in_light_and_dark_modes ... ok
+test rtl::tests::rtl_cache_rebuilds_after_same_count_font_definitions_are_replaced ... ok
+test rtl::tests::rtl_cache_rebuilds_native_meshes_after_font_atlas_reset ... ok
+test role_names::tests::truncating_at_an_emoji_keeps_a_visible_ellipsis_and_only_kept_slots ... ok
+test rtl::tests::rtl_cache_is_bounded_by_items_and_allocated_bytes_and_reuses_exact_inputs ... ok
+test profiles::tests::hidden_badges_remain_manageable_with_status_and_unmapped_badges_do_not_open_directory ... ok
+test profile_edit::tests::editor_saves_once_preserves_failed_draft_and_cancels_in_both_themes ... ok
+test rtl::tests::rtl_native_clusters_preserve_arabic_source_and_indivisible_combining_marks ... ok
+test rtl::tests::rtl_logical_line_breaks_keep_the_first_arabic_word_on_the_first_row ... ok
+test rtl::tests::rtl_mixed_script_clusters_keep_latin_digits_and_hebrew_in_logical_copy_order ... ok
+test safety_hub::tests::only_known_standing_labels_are_reported_and_missing_is_unavailable ... ok
+test screen::tests::live_source_selection_commits_only_after_capture_accepts_it ... ok
+test screen::tests::presets_bound_the_picture_without_upscaling ... ok
+test screen::tests::quality_row_runs_from_480p_to_source_for_any_source_size ... ok
+test screen::tests::remembered_choices_round_trip_and_ignore_bad_lines ... ok
+test screen::tests::stale_source_cannot_start_capture ... ok
+test screen::tests::system_picker_offers_every_choice_and_starts_with_the_bound ... ok
+test search::date_picker::tests::calendar_shows_only_weeks_that_contain_days_in_the_month ... ok
+test search::date_picker::tests::reselecting_a_displayed_date_replaces_an_exact_cursor ... ok
+test search::filters::tests::a_finished_has_filter_survives_and_a_partial_one_does_not ... ok
+test search::filters::tests::adjacent_explicit_bounds_keep_their_types_and_reversed_ranges_fail ... ok
+test rtl::tests::rtl_hard_line_admission_preserves_crlf_and_unicode_separators_without_shaper_panics ... ok
+test safety_hub::tests::appeal_hints_follow_the_retained_variant ... ok
+test search::filters::tests::during_includes_midnight_and_round_trips_through_the_search_field_and_draft ... ok
+test search::filters::tests::exact_cursors_survive_display_and_applying_filters ... ok
+test safety_hub::tests::a_wire_destination_confirms_even_on_a_discord_host ... ok
+test search::filters::tests::exact_usernames_rank_first_and_handle_labels_keep_their_ids ... ok
+test search::filters::tests::remembering_a_handle_keeps_the_current_queries_original_account ... ok
+test search::filters::tests::retained_authors_get_usernames_even_after_the_candidate_limit ... ok
+test reading::tests::reading_controls_reset_retry_and_preserve_session_notification_opt_in ... ok
+test fonts::tests::startup_does_not_decode_cjk_but_on_demand_definitions_do ... ok
+test search::filters::tests::wire_resolves_legacy_usernames_before_matching_display_names ... ok
+test search::tests::direct_message_shortcut_keeps_implicit_scope_and_does_not_interrupt_composition ... ok
+test search::filters::tests::username_search_resolves_to_the_correct_account_id ... ok
+test search::tests::remembered_channel_labels_do_not_override_another_guilds_typed_names ... ok
+test safety_hub::tests::explicit_check_emits_one_command_and_unavailable_is_not_all_good ... ok
+test search::tests::remembered_channel_labels_require_current_text_and_history_access ... ok
+test search::tests::conversation_shortcut_prefills_channel_and_focuses_query_without_searching ... ok
+test search::tests::numeric_channel_prefill_keeps_its_target_and_separator_after_submission ... ok
+test recovery_demo::disconnected_refresh_and_send_preserve_independent_rest_work ... ok
+test search::tests::search_results_resolve_payload_mentions_and_queue_unknown_channels ... ok
+test search_navigation_tests::a_selection_belongs_to_the_result_it_was_made_in ... ok
+test search::tests::keyboard_search_is_explicit_and_ime_commit_does_not_submit ... ok
+test search::tests::suggestions_search_at_once_history_keeps_four_and_oldest_sorts_on_the_service ... ok
+test select::tests::control_click_keeps_secondary_release_after_control_is_released ... ok
+test search_navigation_tests::conversation_search_shortcut_focuses_from_composer_and_preserves_results ... ok
+test select::tests::control_click_release_matches_press_in_an_unfocused_frame ... ok
+test search_navigation_tests::result_menu_withholds_text_actions_for_the_preview_notice ... ok
+test markdown::tests::reference_pills_wrap_and_activate_one_destination_with_keyboard_or_pointer ... ok
+test select::tests::menu_copy_takes_the_settled_selection_and_forgets_a_closed_menu ... ok
+test select::tests::ordered_selection_survives_its_rows_leaving_the_layout_and_copies_them ... ok
+test server_integrations::tests::draft_survives_failed_save_and_refresh_but_is_cleared_on_permission_loss ... ok
+test select::tests::rtl_pointer_drag_copies_partial_arabic_in_logical_order_and_crosses_to_latin ... ok
+test search_navigation_tests::result_jump_and_numeric_pager_keep_scope_and_allow_explicit_retry ... ok
+test select::tests::selected_run_is_the_focused_accessible_label ... ok
+test search_navigation_tests::result_context_menu_copies_and_offers_plugin_message_actions ... ok
+test server_invites::tests::invite_copy_and_confirmed_revoke_use_existing_command_lane ... ok
+test server_menu::tests::shared_server_items_hide_settings_without_access_and_leave_for_owners ... ok
+test search_navigation_tests::server_list_shortcut_works_while_typing_and_keeps_the_saved_width ... ok
+test server_stickers::tests::sticker_fields_are_bounded_and_require_related_emoji ... ok
+test settings::keybind_tests::keybinds_shortcut_opens_page_and_respects_ime ... ok
+test server_integrations::tests::webhook_cards_copy_once_in_both_settings_scopes_and_fit_small_widths ... ok
+test setup::tests::steady_refresh_offer_survives_a_session_end ... ok
+test search::tests::pins_reload_is_keyboard_operable_and_close_cancels_at_narrow_width ... ok
+test slash_builtin::tests::builtins_preserve_text_resolve_actions_and_reject_invalid_input ... ok
+test slash_builtin::tests::execution_sends_text_preserves_rejected_drafts_and_stages_direct_messages ... ok
+test profiles::tests::own_card_shows_the_account_custom_status_as_a_bubble ... ok
+test slash_commands::tests::slash_search_ranks_the_best_match_first ... ok
+test server_notification_tests::notification_edits_require_save_and_submit_one_sparse_write ... ok
+test slash_commands::tests::slash_text_argument_turns_a_trailing_at_name_into_a_mention ... ok
+test server_roles::tests::role_list_selection_saves_partial_edit_and_revocation_discards_draft ... ok
+test slash_commands::tests::slash_user_search_picks_a_user_on_pointer_release ... ok
+test spelling::tests::a_failed_detected_dictionary_is_asked_for_again_later ... ok
+test spelling::tests::an_unchecked_language_stops_being_checked_even_after_detection ... ok
+test spelling::tests::combining_marks_remain_with_their_letters ... ok
+test slash_commands::tests::slash_user_search_browses_all_users_and_keeps_focus_on_escape ... ok
+test spelling::tests::corrections_come_from_the_language_the_text_is_written_in ... ok
+test spelling::tests::detected_dictionaries_are_bounded_by_least_recent_use ... ok
+test spelling::tests::failed_selected_dictionary_stays_unavailable_until_retried ... ok
+test spelling::tests::misspelled_words_skip_the_one_being_typed_and_the_personal_dictionary ... ok
+test spelling::tests::markup_code_and_identifiers_are_not_checked ... ok
+test spelling::tests::nothing_is_checked_before_settings_load_or_after_the_language_is_removed ... ok
+test spelling::tests::retry_wakeups_stop_while_disabled_or_once_due ... ok
+test spelling::tests::the_language_being_written_is_detected_and_its_dictionary_used ... ok
+test start_screen::tests::frames_decode_msb_first_into_palette_indices ... ok
+test spelling::tests::the_word_holding_the_caret_is_not_marked_anywhere_in_it ... ok
+test stickers::tests::provenance_names_known_sources_and_explains_other_servers ... ok
+test slash_commands::tests::slash_user_search_keeps_the_highlighted_user_when_results_arrive ... ok
+test streamer_mode::tests::streaming_apps_match_by_file_name_on_every_platform ... ok
+test server_invite::tests::invite_picker_search_send_settings_and_failure ... ok
+test settings::keybind_tests::stale_keybind_capture_does_not_block_settings_escape ... ok
+test switcher::tests::a_refresh_keeps_the_shown_order_while_new_activity_arrives ... ok
+test notifications::tests::hidden_request_counts_tweak_clears_home_and_pending_badges ... ok
+test stickers::tests::sticker_details_open_and_view_more_keeps_pack_provenance ... ok
+test text_menu::tests::corrections_respect_the_send_limit_and_recognize_only_a_real_silent_marker ... ok
+test switcher::tests::prefixes_narrow_results_by_kind_and_bare_channel_prefixes_stay_in_the_open_server ... ok
+test thread_create::tests::thread_create_suggested_name_bounds_length_and_cuts_words ... ok
+test switcher::tests::search_is_bounded_scoped_and_matches_words_across_labels ... ok
+test switcher::tests::idle_ime_events_do_not_block_navigation ... ok
+test server_notification_tests::closing_or_changing_context_discards_unsaved_notification_edits ... ok
+test thread_create::tests::thread_create_suggested_name_handles_short_and_empty_text ... ok
+test thumbhash::tests::decodes_reference_hash_to_portrait_image ... ok
+test switcher::tests::ime_dismissal_frame_does_not_open_a_conversation ... ok
+test timeline::pending_tests::restore_never_swaps_or_resurrects_a_reply_target ... ok
+test theme_editor::tests::tabs_and_save_keep_required_fields_easy_to_find ... ok
+test timeline::pending_tests::restore_returns_the_reply_and_the_cap_keeps_its_author ... ok
+test timeline::pending_tests::restore_processing_preserves_existing_drafts_and_ignores_late_confirmations ... ok
+test timeline::pending_tests::staged_viewer_closes_before_decoding_a_shifted_file_or_another_conversation ... ok
+test slash_commands::tests::slash_picker_selects_before_sending_and_preserves_failed_fields ... ok
+test timeline::tests::a_thread_preview_names_mentions_hides_spoilers_and_falls_back_to_what_a_message_carries ... ok
+test timeline::pending_tests::many_pending_rows_follow_the_last_row_and_prune_on_channel_switch ... ok
+test timeline::tests::a_short_window_at_a_target_fetches_newer_messages_by_itself ... ok
+test timeline::pending_tests::pending_failures_keep_restore_action_and_other_channels_stay_hidden ... ok
+test thumbhash::tests::rejects_truncated_hashes ... ok
+test timeline::pending_tests::pending_full_body_turns_into_one_confirmed_row_in_either_arrival_order ... ok
+test switcher::tests::keyboard_selection_composition_and_cancel_restore_focus ... ok
+test timeline::tests::auto_read_requires_focused_latest_and_does_not_retry_failed_marker ... ok
+test search_navigation_tests::conversation_search_shortcut_respects_guards_and_remapping ... ok
+test timeline::tests::attachments_render_above_embeds_and_link_previews ... ok
+test timeline::tests::an_unread_section_above_the_page_keeps_its_banner_and_mark_as_read ... ok
+test timeline::tests::arrivals_at_a_focused_live_edge_are_read_without_a_banner ... ok
+test timeline::tests::an_unloaded_thread_starter_offers_its_thread_card ... ok
+test timeline::tests::channel_switch_keeps_video_posters_but_stops_playback ... ok
+test timeline::tests::deleted_only_timeline_keeps_content_without_service_actions ... ok
+test timeline::tests::divider_and_dismissed_banner_stay_put_when_messages_arrive_at_the_live_edge ... ok
+test timeline::tests::channel_rename_invalidates_offscreen_reference_heights ... ok
+test timeline::tests::complete_short_channels_never_flash_banners_but_tall_unread_content_is_preserved ... ok
+test timeline::tests::double_click_tweak_edits_own_message_and_replies_to_others ... ok
+test timeline::tests::embed_cards_conceal_spoilers_and_invalidate_reveals_on_embed_only_edits ... ok
+test timeline::tests::folded_runs_join_consecutive_known_authors_and_open_by_any_member ... ok
+test timeline::tests::grouping_respects_dates_replies_unread_and_seven_minute_gaps ... ok
+test timeline::tests::downward_wheel_at_pinned_target_loads_next_page ... ok
+test timeline::tests::arriving_messages_keep_the_live_edge_in_view ... ok
+test timeline::tests::extra_content_markers_update_layout_and_keep_supported_text ... ok
+test timeline::tests::folded_media_requests_nothing_until_its_own_row_opens ... ok
+test markdown::tests::bounded_formatting_and_inert_external_content ... ok
+test timeline::tests::hidden_blocked_messages_tweak_leaves_out_a_blocked_thread_starter ... ok
+test timeline::tests::hidden_blocked_messages_tweak_leaves_out_blocked_authors ... ok
+test timeline::tests::mixed_height_virtualization_visits_only_viewport ... ok
+test timeline::tests::initial_unread_join_reads_on_arrival ... ok
+test timeline::tests::arrivals_while_scrolled_up_count_only_unseen_messages_and_offer_the_way_down ... ok
+test timeline::tests::embed_lightbox_reuses_viewer_and_closes_when_source_is_hidden_or_changed ... ok
+test timeline::tests::message_menu_copy_takes_the_current_selection ... ok
+test timeline::pending_tests::sending_from_scrolled_history_returns_to_latest_without_resending ... ok
+test reactions::tests::keyboard_reaction_toggle_and_disabled_refresh_emit_only_local_actions ... ok
+test timeline::tests::join_and_boost_notices_use_less_space_than_other_system_rows ... ok
+test timeline::tests::relationship_filter_borrows_rows_without_changing_retained_messages ... ok
+test timeline::tests::opening_an_unread_thread_reads_it ... ok
+test timeline::tests::message_menu_allows_authorized_delete_without_exposing_other_authors_edit ... ok
+test timeline::tests::same_id_revision_reset_does_not_reuse_reveal_or_height ... ok
+test timeline::tests::inline_reveals_are_independent_of_media_and_reset_on_edit_and_navigation ... ok
+test timeline::tests::opening_reads_the_section_and_later_arrivals_stay_read_at_the_bottom ... ok
+test timeline::tests::server_and_channel_switches_read_each_unread_conversation_on_open ... ok
+test timeline::tests::reply_target_browsing_waits_for_success_and_explicit_latest_before_acknowledging ... ok
+test timeline::tests::quick_reactions_shift_actions_and_double_click_use_existing_paths ... ok
+test timeline::tests::short_history_loads_older_only_after_explicit_upward_input ... ok
+test timeline::tests::idle_bottom_message_positions_stay_put ... ok
+test timeline::tests::browsing_banner_waits_several_screens_and_click_survives_widget_order_changes ... ok
+test timeline::tests::translation_urls_include_encoded_text_and_fit_native_external_link_limits ... ok
+test timeline::tests::thread_card_fits_its_preview_and_is_bounded_by_the_chat_width ... ok
+test timeline::tests::thread_starter_renders_above_replies_once_history_is_exhausted ... ok
+test timestamp_picker::tests::civil_times_require_explicit_valid_offsets_and_calendar_values ... ok
+test timestamp_picker::tests::timestamp_replacement_preserves_unicode_and_rejects_stale_or_full_drafts ... ok
+test timeline::tests::underestimated_leading_row_does_not_hide_history_or_inflate_scroll_extent ... ok
+test timeline::tests::the_introduction_leads_once_the_final_older_page_is_loaded ... ok
+test timeline::tests::unread_banner_is_visible_as_soon_as_an_unread_channel_is_joined ... ok
+test typing::tests::a_local_friend_nickname_names_the_typist ... ok
+test typing::tests::a_message_the_person_wrote_names_them_before_one_that_merely_mentions_them ... ok
+test title_bar_tests::restore_caption_button_emits_unmaximize_when_maximized ... ok
+test typing::tests::typist_names_carry_their_person_for_role_colors ... ok
+test typing::tests::bounded_names_and_expiry_render_without_idle_repaints_or_scope_leaks ... ok
+test timeline::tests::unsupported_message_fallback_only_requests_confirmation ... ok
+test typing::tests::static_typing_tweak_stills_dots_without_animation_frames ... ok
+test typing::tests::typist_role_color_follows_the_live_assignment ... ok
+test user_direct::tests::canceled_or_revoked_profile_handoff_never_sends_or_calls ... ok
+test user_direct::tests::confirmed_open_dm_moves_the_footer_draft_without_sending ... ok
+test user_direct::tests::confirmed_open_dm_reuses_the_empty_destination_draft_capacity ... ok
+test user_direct::tests::existing_dm_profile_send_preserves_composer_reply_and_rejects_oversize ... ok
+test user_direct::tests::stale_message_completion_keeps_a_newer_profile_and_draft ... ok
+test user_direct::tests::nonfriend_actions_wait_for_confirmation_and_dispatch_only_the_requested_action ... ok
+test server_menu::tests::server_menu_requires_explicit_invite_and_leave_confirmation ... ok
+test timeline::tests::successive_deletes_keep_the_floor ... ok
+test user_menu::tests::moderation_rows_follow_the_clicked_rows_server_not_the_selected_one ... ok
+test typing::tests::unknown_typist_uses_generic_label_and_composer_keeps_draft_without_commands ... ok
+test title_bar_tests::hidden_title_strip_does_not_start_window_drag ... ok
+test updates::tests::dismissing_the_banner_hides_it_until_the_update_is_ready ... ok
+test timeline::tests::switching_cached_chats_keeps_message_positions_stable ... ok
+test user_menu::tests::roles_submenu_stays_open_across_toggles_and_closes_on_outside_click ... ok
+test user_menu::tests::profile_add_role_popup_stays_open_across_toggles_and_closes_on_outside_click ... ok
+test user_menu::tests::friend_menu_excludes_add_friend_and_self_or_webhook_excludes_contact_actions ... ok
+test timeline::tests::older_page_placeholder_keeps_the_reading_position ... ok
+test timeline::tests::resident_preview_renders_only_selected_rows_while_revalidating ... ok
+test verification::tests::friend_verification_uses_friend_copy_and_cancels_the_pending_write ... ok
+test voice::stream_zoom_tests::zoom_keeps_the_pointer_anchored_and_stays_inside_the_picture ... ok
+test voice::stream_zoom_tests::panning_follows_a_press_on_the_stream_but_not_one_on_a_control ... ok
+test voice::tests::answered_call_opens_its_conversation_once_a_switch_starts_it ... ok
+test video::tests::fullscreen_keeps_the_spoiler_consent_of_its_card ... ok
+test voice::tests::dm_stage_includes_only_ringing_absent_recipients_without_speaking_or_mute_state ... ok
+test voice::tests::deafening_mutes_and_undeafening_restores_the_microphone ... ok
+test video::tests::idle_stage_requests_and_paints_one_decoded_poster ... ok
+test voice::tests::existing_call_can_offer_recipient_action_after_prejoin_metadata_and_confirmation ... ok
+test user_menu::tests::dm_row_and_avatar_open_menu_without_navigation_and_dispatch_once ... ok
+test fonts::tests::bundled_fallbacks_cover_multilingual_text_with_a_fixed_asset_budget ... ok
+test voice::tests::explicit_join_audio_waits_for_call_switch_and_survives_teardown ... ok
+test voice::tests::inaccessible_voice_channels_use_a_lock_instead_of_the_speaker ... ok
+test user_menu::tests::start_call_allows_switch_confirmation_but_disables_current_dm_call ... ok
+test voice::tests::fullscreen_camera_fits_the_video_and_covers_the_viewport_insets ... ok
+test voice::tests::live_badge_expands_to_fit_multilingual_label ... ok
+test voice::tests::local_mutes_zero_one_speaker_and_keep_their_stored_volume ... ok
+test voice::tests::profile_join_opens_its_channel_only_once_a_switch_starts_the_join ... ok
+test voice::tests::camera_popup_selects_second_device_without_starting_capture ... ok
+test voice::tests::live_stream_section_shows_only_this_devices_capturing_share_in_the_active_call ... ok
+test video::tests::video_controls_are_explicit_bounded_and_keyboard_operable ... ok
+test voice::tests::stream_preview_watch_clears_rejected_and_completed_intents ... ok
+test voice::tests::stream_preview_cards_stay_open_with_two_streamers_in_one_channel ... ok
+test voice::tests::stream_preview_keeps_its_anchor_near_the_window_bottom ... ok
+test voice::tests::guild_voice_requires_explicit_keyboard_join_and_demo_never_emits_media ... ok
+test fonts::tests::cjk_fallback_checks_section_families_and_repaints_only_when_truncated ... ok
+test voice::tests::voice_moderation_checks_permissions_source_and_reconciles_demo_actions ... ok
+test voice::tests::large_stream_preview_tweak_doubles_the_preview ... ok
+test voice::tests::locked_voice_row_paints_the_lock_without_the_corner_badge ... ok
+test voice::tests::streaming_roster_hover_requests_preview_without_delay ... ok
+test timeline::tests::native_layout_virtualizes_preserves_anchor_and_jumps_after_scrolling ... ok
+test voice::tests::watching_a_second_stream_draws_both_textures_in_the_grid ... ok
+test voice::tests::voice_chat_shortcut_accepts_tab_and_enter_without_a_pointer ... ok
+test verification::tests::verification_requires_a_click_fits_viewport_and_cancels_with_escape ... ok
+test voice::tests::voice_moderation_menu_click_records_server_action ... ok
+test voice::tests::viewing_an_incoming_call_never_answers_and_preview_cannot_call ... ok
+test voice::tests::camera_settings_bound_layout_and_only_request_discovery_once ... ok
+test timeline::tests::shown_rows_beyond_the_frame_limit_are_reported_on_later_frames ... ok
+test voice::tests::existing_dm_call_banner_joins_without_ringing_and_disables_unavailable_actions ... ok
+test voice::tests::voice_move_controls_dispatch_and_reject_denied_destinations ... ok
+test user_menu::tests::nonfriend_message_call_and_friend_actions_use_relationship_state ... ok
+test fonts::tests::on_accent_faces_take_the_other_ramp_and_lay_out_like_their_sources ... ok
+test timeline::tests::wheel_scrolling_keeps_visible_messages_stable_during_measurement ... ok
+
+failures:
+
+---- interface_ui::tests::friends_control_swaps_the_layout_for_the_friends_page stdout ----
+
+thread 'interface_ui::tests::friends_control_swaps_the_layout_for_the_friends_page' (12240) panicked at crates\ui\src\interface_ui.rs:1713:36:
+Answer control: [("Blocked & Ignored", [[321.4 45.0] - [455.1 75.0]]), ("Minimize", [[1062.0 0.0] - [1108.0 36.0]]), ("Close", [[1154.0 0.0] - [1200.0 36.0]]), ("Pending", [[242.3 45.0] - [313.4 75.0]]), ("Forward", [[40.0 4.0] - [68.0 32.0]]), ("Maximize", [[1108.0 0.0] - [1154.0 36.0]]), ("Add Friend", [[463.1 45.0] - [550.9 75.0]]), ("User settings", [[1160.0 764.0] - [1192.0 796.0]]), ("Online", [[128.9 45.0] - [190.2 75.0]]), ("Back", [[8.0 4.0] - [36.0 32.0]]), ("Friends", [[1122.0 764.0] - [1154.0 796.0]]), ("All", [[198.2 45.0] - [234.3 75.0]])]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    interface_ui::tests::friends_control_swaps_the_layout_for_the_friends_page
+
+test result: FAILED. 663 passed; 1 failed; 4 ignored; 0 measured; 0 filtered out; finished in 1.38s
+
+error: test failed, to rerun pass `-p ui --lib`
+error: 1 target failed:
+    `-p ui --lib`

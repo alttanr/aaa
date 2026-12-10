@@ -1,140 +1,98 @@
-# aaa — Serein with mods
+<div align="center">
 
-**aaa** is a modded build of [Serein](https://github.com/ViceVerse-cz/Serein), a fast, native
-Discord client for Windows. On top of Serein it makes the app look and work more like the official
-Discord app, adds Vencord-style features, and fixes problems found while using it.
+<img src="pheme-src/packaging/windows/serein.png" alt="Pheme Logo" width="112" height="112" />
 
-It is an unofficial, personal project. It is not made by, or affiliated with, Discord or the
-Serein developers. Using third-party Discord clients is against Discord's Terms of Service, so use
-it at your own risk.
+# Pheme
 
----
+**A fast, native, open-source Discord desktop client for Windows — built in Rust.**
 
-## Using it
+[![Latest Release](https://img.shields.io/github/v/release/alttanr/aaa?style=for-the-badge&color=ec4899&label=Release)](https://github.com/alttanr/aaa/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/alttanr/aaa/releases)
+[![Built With Rust](https://img.shields.io/badge/Built%20With-Rust-f97316?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Auto Updates](https://img.shields.io/badge/Updates-Delta%20Patches-22c55e?style=for-the-badge)](https://github.com/alttanr/aaa/blob/main/CHANGELOG.md)
 
-1. Download **`aaa.exe`** from the newest release on the
-   [Releases page](https://github.com/alttanr/aaa/releases) (it's inside the zip). It's a single
-   file, so there's nothing to install.
-2. Double-click it and sign in with Discord.
-3. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. The
-   file isn't code-signed, which is why Windows warns about it.
+[Download](https://github.com/alttanr/aaa/releases/latest) •
+[Why Pheme?](#-why-pheme) •
+[Highlights](#-highlights) •
+[Quick Start](#-quick-start) •
+[Building from Source](#-building-from-source)
 
-Good to know:
-
-- **It keeps to itself.** aaa.exe keeps its login, settings and data in its own folder
-  (`%LOCALAPPDATA%\aaa`). It doesn't touch an installed Serein, and an installed Serein doesn't
-  touch it.
-- **Vencord Tweaks is built in.** The first time you sign in, the Vencord Tweaks extension is
-  installed and switched on for you. To choose which Vencord plugins you want, go to
-  **Settings > Extensions** and click the gear on Vencord Tweaks. Each plugin is a card with a
-  switch, and there's a search box. If you remove Vencord Tweaks, it stays removed.
-- **Nothing personal is built in.** Everyone starts with a clean setup.
-- **It updates itself.** aaa checks for a new version when it starts and every 6 hours, and
-  downloads it quietly: usually just a small patch with what changed, not the whole file. The
-  new version takes over the next time you close aaa, so a call is never cut off. To update
-  right away, click **Restart to update**. Settings > Updates shows your version and what's
-  new.
-- **Moving over from Serein:** close both apps, then copy everything in `%LOCALAPPDATA%\Serein`
-  into `%LOCALAPPDATA%\aaa` (rename the old `aaa` folder first if it exists). Your settings and
-  extensions come along, but you'll need to sign in once. If you want aaa to start with Windows,
-  turn that on in aaa's settings and turn it off in Serein's.
+</div>
 
 ---
 
-## What's different from plain Serein
+## ⚡ Why Pheme?
 
-### Looks and feels like Discord
+Discord's official desktop client runs inside **Electron (Chromium + Node.js)** — shipping an entire web browser just to render chat and voice. **Pheme** replaces that stack with **pure native Rust** (`egui` + `wgpu`), giving you:
 
-- Discord's own colours and themes (Dark, Light, Ash, Onyx), blurple accent and 72 px server bar.
-- Discord-style account card: click your avatar at the bottom left.
-- Message hover bar, right-click menu, "NEW" unread line, 7-minute message grouping and 16 px chat
-  text, all as in Discord.
-- Channel header with the channel topic and a notification bell.
-- Discord-style DM list, server menus, category menu, member list and incoming-call popup.
-- Hover a channel for Invite and Edit Channel buttons; hover a category for "+".
-- Upload like Discord: rename files and add alt text before sending, and drag files anywhere onto
-  the window.
-- Discord's keyboard shortcuts, such as Ctrl+P for pins and Ctrl+Shift+U to upload. You can change
-  them in Settings > Keybinds.
-- Developer Mode (Settings > General > Advanced) shows "Copy ID" in menus, as in Discord.
+| | Official Discord Client | **Pheme** |
+| :--- | :--- | :--- |
+| **Engine** | Electron (Chromium + JavaScript) | **Native Rust (`egui` + GPU-accelerated `wgpu`)** |
+| **Memory & Footprint** | Heavy multi-process browser RAM usage | **Single lightweight native binary** |
+| **Startup & Switching** | Browser boot + JS hydration | **Instant launch & snappy DM / channel switching** |
+| **CPU / Idle Usage** | Background web workers & DOM reflows | **Minimal idle wakeups & bounded caches** |
+| **Updates** | Full-client installer downloads | **Tiny binary delta patches** |
 
-### Calls and streaming
-
-- A floating call preview you can drag around or pop out into its own window.
-- Smoother watching of other people's streams, and zoom into a stream.
-- Change your stream's quality while live, from the arrow next to the share button.
-- The screen-share window remembers your quality, frame rate and audio choices.
-- AV1 screen sharing when your graphics card supports it, with automatic fallback to H.264.
-- Phone streams and cameras show the right way up.
-- One click joins a voice channel. Click someone's name for their profile, or their red LIVE pill
-  to watch their stream.
-- Drag people between voice channels (yourself, or others if you have Move Members). Drop them
-  anywhere on a channel's block.
-- Better-quality screen-share audio (192 kb/s stereo).
-- Calls survive short network drops: Serein keeps trying to reconnect for about 12 seconds
-  instead of giving up.
-- Stage channels, push-to-talk that keeps working after Alt+Tab, and voice fixes from upstream.
-
-### Extra features (Vencord-style)
-
-- **Built into the app:** role icons next to names, an Active Now list, an Inbox for mentions,
-  Streamer Mode, emoji in custom statuses, and hidden channels always shown with a lock.
-- **Switched on through Vencord Tweaks:** platform indicators, call timer, relationship alerts,
-  better sessions, Spotify controls and share commands, Decor, voice messages, and more.
-
-The full list of every change, with dates, is in [CHANGELOG.md](CHANGELOG.md).
+> [!NOTE]
+> Pheme is an independent, unofficial open-source project built on [Serein](https://github.com/ViceVerse-cz/Serein), and is not affiliated with Discord or the Serein developers. Using third-party Discord clients is against Discord's Terms of Service — use at your own risk.
 
 ---
 
-## Building it yourself
+## 🎯 Highlights
 
-You need Windows 11, Visual Studio 2022 with the C++ tools, Rust (the version pinned in
-`serein-src/rust-toolchain.toml`), CMake with Ninja, and LLVM/libclang.
+### 🎙️ Voice, Video & Screensharing
+- **Fast Screenshare Startup:** Instant keyframe requests and low-latency audio-video sync so streams appear without delay.
+- **Smooth Floating PiP & In-Grid Watching:** Watch streams right in the call grid without forced fullscreen, or drag the floating mini-player and watch it glide smoothly to any corner.
+- **High-Fidelity Media:** AV1 & H.264 screensharing, 192 kb/s stereo screen audio, DeepFilterNet neural noise suppression, and Discord DAVE end-to-end encryption.
+- **Quick Voice Reconnect:** Jump straight back into your previous voice channel with one click.
+
+### ⚡ Native Performance vs. Official Discord
+- **Zero Electron Overhead:** Runs natively in Rust with GPU-accelerated rendering — no bundled Chromium browser, no heavy JS runtime, and dramatically lower RAM usage.
+- **Instant Channel & DM Switching:** Cached sidebars, non-blocking media workers, and lightweight layout keep switching DMs, servers, and long chat histories responsive.
+- **Low Idle CPU & Fast Startup:** Launches immediately from a single portable executable with minimal background wakeups.
+
+### 🎨 Native UI & Customization
+- **Built-In Themes & `.theme.css` Import:** Ships with *Dark*, *Light*, *Ash*, and *Onyx* presets, plus direct `.theme.css` / `.css` theme importing (including BetterDiscord themes) in **Settings → Extensions → Themes**.
+- **Power-User Extensions & Tweaks:** Built-in toggle cards for Spotify Controls (with automatic token refresh), Platform Indicators, Call Timer, Relationship Alerts, Voice Messages, Decor, and Locked Hidden Channels.
+- **Full Discord Polish:** Online & offline role colors, role icons, custom status emojis, Developer Mode (`Copy ID`), and an in-app **Changelog** viewer.
+
+---
+
+## 🚀 Quick Start
+
+1. **Download** the latest `aaa-v*-Windows-X64.zip` from the [**Releases page**](https://github.com/alttanr/aaa/releases/latest) and extract `aaa.exe`.
+2. **Run `aaa.exe`** and sign in with Discord.
+   - If Windows SmartScreen appears (*"Windows protected your PC"*), click **More info → Run anyway** (the binary is not code-signed).
+3. **Automatic Delta Updates:** Pheme checks for updates on launch and every 6 hours, downloads compact binary delta patches quietly in the background, and applies them on close or via **Restart to update**.
+
+> **Isolated Data:** Pheme stores its session, settings, and extensions in `%LOCALAPPDATA%\aaa`, completely separate from any other client.
+
+---
+
+## 🛠️ Building from Source
+
+**Prerequisites (Windows 11 x64):**
+- Visual Studio 2022 (Desktop development with C++)
+- Rust toolchain (pinned in `pheme-src/rust-toolchain.toml`)
+- CMake + Ninja, and LLVM/`libclang` (e.g. `C:\MinGW\bin`)
 
 ```powershell
-# Normal build (your own copy, shares nothing with aaa.exe)
-serein-mods\tools\build-serein.cmd serein-src "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" C:\MinGW\bin
+# Verify compilation and run tests
+pheme-mods\tools\verify-serein.cmd
 
-# aaa.exe build: its own data folder, Vencord Tweaks built in, smallest size
-$env:SEREIN_MODS_AAA = '1'; $env:SEREIN_MODS_OFFICIAL_PROFILE = '1'
-serein-mods\tools\build-serein.cmd serein-src "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" C:\MinGW\bin
+# Build Pheme
+$env:SEREIN_MODS_AAA = '1'
+$env:SEREIN_MODS_OFFICIAL_PROFILE = '1'
+pheme-mods\tools\build-serein.cmd pheme-src "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" C:\MinGW\bin
 ```
 
-The program ends up in `serein-src\target\release\serein.exe` (rename it to `aaa.exe`).
-`serein-mods\tools\verify-serein.cmd` checks that everything compiles and runs the tests without
-building the program.
-
-**Releasing an update** (everyone's aaa.exe picks it up by itself):
+<details>
+<summary>Publishing a release</summary>
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File serein-mods\tools\publish-aaa.ps1 -Notes "- What changed"
+powershell -ExecutionPolicy Bypass -File pheme-mods\tools\publish-aaa.ps1 -Notes "- Summary of changes"
 ```
 
-This picks the next version number, builds aaa.exe with it, zips it (about 63 MB), makes a patch
-from the previous release (a few MB; it keeps every release's aaa.exe in
-`G:\ai\DISCORD\aaa-releases` for this), writes a checksum file, and pushes them to a temporary
-branch. Build the patch maker once with
-`cargo build --release` in `serein-mods\tools\aaa-delta`. The repository's "Publish aaa release"
-workflow then checks the checksum, creates the GitHub release and deletes the branch. Add
-`-Small` for the smaller, much slower build, or `-NoPublish` to only build and zip. Never commit
-aaa.exe itself to main: GitHub refuses pushed files over 100 MB (release files can be 2 GB).
+Automatically bumps the `1.x.x` semver tag, builds `aaa.exe`, generates a binary delta patch from the previous release via `aaa-delta`, writes `SHA256SUMS.txt`, and triggers the GitHub Actions release workflow.
 
-## What's in this repository
-
-| Folder | What it is |
-|---|---|
-| `serein-src` | The full Serein source with every change already applied. This is what gets built. |
-| `serein-mods/patches` | Every change as a numbered patch file (0001, 0002, …): a record of what was changed and why. |
-| `serein-mods/tools` | Build and test scripts. |
-| `serein-mods/plugins` | The Vencord Tweaks extension source. |
-| `serein-mods/README.md` | Detailed technical notes for each patch. |
-| `discord-ref` | Discord's web styles, used as the reference for colours and sizes. |
-| `CHANGELOG.md` | Patch notes: everything that was changed, newest first. |
-
-## Credits and licence
-
-Serein is © its authors and licensed under MIT or Apache-2.0 (see `serein-src/LICENSE-MIT` and
-`serein-src/LICENSE-APACHE`). Third-party notices are in `serein-src/THIRD_PARTY_NOTICES.md`.
-Some features come from open pull requests to Serein by its contributors; the changelog names each
-one. Feature ideas come from Discord and from [Vencord](https://vencord.dev); no Vencord code is
-used.
+</details>

@@ -1,0 +1,50 @@
+warning: unused field `rust-version` in `workspace.package`
+ --> Cargo.toml:9:1
+  |
+9 | rust-version = "1.100"
+  | ^^^^^^^^^^^^
+  |
+  = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.rust-version`
+warning: workspace (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> extensions\sdk\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+11 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+ 9 ~ serde_json.workspace = true
+10 + [lints]
+   |
+warning: `serein-extension-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> tools\tray-debug\Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+18 + [lints]
+   |
+warning: `tray-debug` (manifest) generated 1 warning
+   Compiling platform v0.1.0 (G:\ai\DISCORD\serein-src\crates\platform)
+   Compiling discord-voice v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-voice)
+   Compiling discord-gateway v0.1.0 (G:\ai\DISCORD\serein-src\crates\discord-gateway)
+   Compiling ui v0.1.0 (G:\ai\DISCORD\serein-src\crates\ui)
+   Compiling serein v0.1.0 (G:\ai\DISCORD\serein-src\apps\desktop)
+warning: linker stdout: libopenh264_sys2-3c27a1846bb84519.rlib(dct.o) : warning LNK4255: library contain multiple objects of the same name; linking object as if no debug info
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `serein` (bin "serein") generated 1 warning
+    Finished `release` profile [optimized + debuginfo] target(s) in 3m 25s

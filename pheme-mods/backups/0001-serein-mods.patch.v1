@@ -1,0 +1,332 @@
+diff --git a/apps/desktop/src/updater.rs b/apps/desktop/src/updater.rs
+index f7d7514d..ee2436b0 100644
+--- a/apps/desktop/src/updater.rs
++++ b/apps/desktop/src/updater.rs
+@@ -149,8 +149,9 @@ impl Updater {
+ 			view.supported = true;
+ 			return false;
+ 		}
+-		let supported = (cfg!(any(target_os = "macos", windows)) && !install::nix_session())
+-			|| install::appimage_session();
++		// Serein Mods: an in-app update would replace this build and drop the mods, so the
++		// Serein Mods updater rebuilds new releases instead.
++		let supported = false;
+ 		view.supported = supported;
+ 		view.flatpak = install::flatpak_session();
+ 		view.linux_update_cmd = install::linux_package_manager_update_command().map(str::to_owned);
+diff --git a/crates/extensions/src/lib.rs b/crates/extensions/src/lib.rs
+index cd987b02..ce152861 100644
+--- a/crates/extensions/src/lib.rs
++++ b/crates/extensions/src/lib.rs
+@@ -226,6 +226,10 @@ pub enum InterfaceTweak {
+ 	/// Image context menus gain "Search image with" entries that open a reverse image search
+ 	/// for the image's public link in the browser.
+ 	ReverseImageSearch,
++	/// Serein Mods (PlatformIndicators): device icons after names in member and DM lists.
++	PlatformIndicators,
++	/// Serein Mods (CallTimer): how long you have been in the current call.
++	CallTimer,
+ }
+ 
+ impl InterfaceTweak {
+@@ -254,6 +258,8 @@ impl InterfaceTweak {
+ 		Self::AnonymousUploadNames,
+ 		Self::CopyEmojiMarkup,
+ 		Self::ReverseImageSearch,
++		Self::PlatformIndicators,
++		Self::CallTimer,
+ 	];
+ }
+ 
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index 9b62c69c..b6fae84d 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -1419,7 +1419,10 @@ impl MessagingUi {
+ 												.filter(|_| !self.avatars.cosmetics.hide_clan_tags);
+ 											let trailing =
+ 												crate::profiles::server_tag_width(ui, server_tag)
+-													+ if server_tag.is_some() { 5.0 } else { 0.0 };
++													+ if server_tag.is_some() { 5.0 } else { 0.0 }
++													+ crate::mods::user_platform_width(
++														ui, state, user.id,
++													);
+ 											crate::name_styles::in_row(hovered, || {
+ 												crate::account_badge::name(
+ 													ui,
+@@ -1439,6 +1442,9 @@ impl MessagingUi {
+ 													state.demo,
+ 												);
+ 											}
++											crate::mods::user_platform_indicators(
++												ui, state, user.id,
++											);
+ 										} else {
+ 											ui.add(
+ 												egui::Label::new(
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 14a027eb..6f57c3ce 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -6,6 +6,7 @@ mod archives;
+ mod audio;
+ mod badges;
+ mod forwarding;
++mod mods;
+ mod role_names;
+ pub use audio::{AudioCommand, AudioOrigin, AudioState, AudioUi};
+ mod video;
+@@ -2507,7 +2508,10 @@ impl MessagingUi {
+ 												.filter(|_| !self.cosmetics.hide_clan_tags);
+ 											let trailing =
+ 												profiles::server_tag_width(ui, server_tag)
+-													+ if server_tag.is_some() { 5.0 } else { 0.0 };
++													+ if server_tag.is_some() { 5.0 } else { 0.0 }
++													+ crate::mods::platform_width(
++														ui, status, clients,
++													);
+ 											crate::name_styles::in_row(
+ 												response.contains_pointer() || response.has_focus(),
+ 												|| {
+@@ -2540,6 +2544,7 @@ impl MessagingUi {
+ 													state.demo,
+ 												);
+ 											}
++											crate::mods::platform_indicators(ui, status, clients);
+ 										},
+ 									);
+ 								};
+diff --git a/crates/ui/src/mods.rs b/crates/ui/src/mods.rs
+new file mode 100644
+index 00000000..a93b7797
+--- /dev/null
++++ b/crates/ui/src/mods.rs
+@@ -0,0 +1,187 @@
++//! Serein Mods: Vencord-style features added on top of Serein by the local patcher.
++//! Each one is an interface tweak, so the Vencord Tweaks plugin switches it on or off like
++//! Serein's own tweaks. Everything lives in this file; the rest of the client only calls in.
++
++use std::time::{Duration, Instant};
++
++use egui::{Color32, Rect, Sense, pos2, vec2};
++use extensions::InterfaceTweak;
++
++const ICON: f32 = 14.0;
++const ICON_GAP: f32 = 2.0;
++/// Space the row layout puts between the name and the indicators.
++const ROW_GAP: f32 = 5.0;
++
++#[derive(Clone, Copy)]
++enum Platform {
++	Desktop,
++	Mobile,
++	Web,
++	Vr,
++}
++
++impl Platform {
++	fn label(self) -> &'static str {
++		match self {
++			Self::Desktop => "Desktop",
++			Self::Mobile => "Mobile",
++			Self::Web => "Web",
++			Self::Vr => "VR",
++		}
++	}
++}
++
++/// PlatformIndicators: the devices someone is online from, when the tweak is on.
++fn platforms(
++	ctx: &egui::Context,
++	status: Option<&str>,
++	clients: model::ClientPlatforms,
++) -> Vec<Platform> {
++	let shown = status.is_some_and(|status| !matches!(status, "offline" | "invisible"))
++		&& crate::interface_tweaks::on(ctx, InterfaceTweak::PlatformIndicators);
++	if !shown {
++		return Vec::new();
++	}
++	[
++		(clients.desktop, Platform::Desktop),
++		(clients.mobile, Platform::Mobile),
++		(clients.web, Platform::Web),
++		(clients.vr, Platform::Vr),
++	]
++	.into_iter()
++	.filter_map(|(on, platform)| on.then_some(platform))
++	.collect()
++}
++
++/// Width the indicators take after a name, including the gap before them; 0 when hidden.
++pub(crate) fn platform_width(
++	ui: &egui::Ui,
++	status: Option<&str>,
++	clients: model::ClientPlatforms,
++) -> f32 {
++	let count = platforms(ui.ctx(), status, clients).len();
++	if count == 0 {
++		0.0
++	} else {
++		ROW_GAP + count as f32 * ICON + (count - 1) as f32 * ICON_GAP
++	}
++}
++
++/// Paints one small icon per platform, tinted with the member's status colour.
++pub(crate) fn platform_indicators(
++	ui: &mut egui::Ui,
++	status: Option<&str>,
++	clients: model::ClientPlatforms,
++) {
++	let shown = platforms(ui.ctx(), status, clients);
++	let Some(status) = status.filter(|_| !shown.is_empty()) else {
++		return;
++	};
++	let color = crate::profiles::presence_color(status);
++	let width = shown.len() as f32 * ICON + (shown.len() - 1) as f32 * ICON_GAP;
++	let (rect, _) = ui.allocate_exact_size(vec2(width, ICON), Sense::hover());
++	for (index, platform) in shown.into_iter().enumerate() {
++		let cell = Rect::from_min_size(
++			pos2(rect.min.x + index as f32 * (ICON + ICON_GAP), rect.min.y),
++			vec2(ICON, ICON),
++		);
++		paint_platform(ui.painter(), platform, cell, color);
++		ui.interact(
++			cell,
++			ui.scope_id().with(("serein-mods-platform", index)),
++			Sense::hover(),
++		)
++		.on_hover_text(platform.label());
++	}
++}
++
++/// The same indicators for a direct-message row, looking the user's presence up first.
++pub(crate) fn user_platform_width(
++	ui: &egui::Ui,
++	state: &client_core::State,
++	user: model::Id,
++) -> f32 {
++	let (status, clients) = user_presence(state, user);
++	platform_width(ui, status, clients)
++}
++
++pub(crate) fn user_platform_indicators(
++	ui: &mut egui::Ui,
++	state: &client_core::State,
++	user: model::Id,
++) {
++	let (status, clients) = user_presence(state, user);
++	platform_indicators(ui, status, clients);
++}
++
++fn user_presence(
++	state: &client_core::State,
++	user: model::Id,
++) -> (Option<&str>, model::ClientPlatforms) {
++	let (status, _, _, clients) = crate::profiles::presence(state, user, None);
++	(crate::profiles::shown_status(state, user, status), clients)
++}
++
++fn paint_platform(painter: &egui::Painter, platform: Platform, cell: Rect, color: Color32) {
++	match platform {
++		Platform::Mobile => {
++			crate::icons::paint(painter, crate::icons::Icon::DeviceMobile, cell, color)
++		}
++		Platform::Web => crate::icons::paint(painter, crate::icons::Icon::Globe, cell, color),
++		Platform::Desktop => {
++			// A monitor: screen, neck and foot.
++			let screen = Rect::from_min_max(
++				cell.min + vec2(1.0, 2.0),
++				pos2(cell.max.x - 1.0, cell.min.y + cell.height() * 0.68),
++			);
++			painter.rect_filled(screen, 2.0, color);
++			let neck =
++				Rect::from_center_size(pos2(cell.center().x, screen.max.y + 1.5), vec2(2.0, 3.0));
++			painter.rect_filled(neck, 0.0, color);
++			let foot = Rect::from_center_size(
++				pos2(cell.center().x, cell.max.y - 1.5),
++				vec2(cell.width() * 0.55, 1.6),
++			);
++			painter.rect_filled(foot, 0.8, color);
++		}
++		Platform::Vr => {
++			// A headset: a rounded visor with a strap line.
++			let visor = Rect::from_center_size(
++				cell.center(),
++				vec2(cell.width() - 1.0, cell.height() * 0.55),
++			);
++			painter.rect_filled(visor, 3.0, color);
++			painter.hline(
++				cell.x_range(),
++				visor.min.y + 1.0,
++				egui::Stroke::new(1.0, color),
++			);
++		}
++	}
++}
++
++/// CallTimer: "Voice Connected · 01:02:03" while connected, when the tweak is on.
++pub(crate) fn call_title(
++	ui: &egui::Ui,
++	title: &str,
++	connected: bool,
++	connected_at: Option<Instant>,
++) -> String {
++	let Some(start) = connected_at
++		.filter(|_| connected && crate::interface_tweaks::on(ui.ctx(), InterfaceTweak::CallTimer))
++	else {
++		return title.to_owned();
++	};
++	let elapsed = start.elapsed();
++	// Repaint as the next second ticks over, not every frame.
++	ui.ctx().request_repaint_after(Duration::from_millis(
++		1000 - u64::from(elapsed.subsec_millis()),
++	));
++	let seconds = elapsed.as_secs();
++	format!(
++		"{title} · {:02}:{:02}:{:02}",
++		seconds / 3600,
++		seconds / 60 % 60,
++		seconds % 60
++	)
++}
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index ca06d05e..798d2a90 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -4439,6 +4439,7 @@ impl MessagingUi {
+ 		let channel_id = call.channel;
+ 		let guild_id = call.guild;
+ 		let camera = call.camera;
++		let connected_at = call.connected_at;
+ 		let connected = matches!(phase, Phase::Connected | Phase::Waiting);
+ 		let error = call.error;
+ 		let reconnecting = call.reconnecting;
+@@ -4540,7 +4541,12 @@ impl MessagingUi {
+ 								ui.spacing_mut().item_spacing.y = 0.0;
+ 								ui.add(
+ 									egui::Label::new(
+-										design::semibold(ui, title, 15.0).color(color),
++										design::semibold(
++											ui,
++											crate::mods::call_title(ui, title, connected, connected_at),
++											15.0,
++										)
++										.color(color),
+ 									)
+ 									.truncate()
+ 									.selectable(false),
+diff --git a/extensions/sdk/src/interface_tweaks.rs b/extensions/sdk/src/interface_tweaks.rs
+index 3d445be6..e20b42d8 100644
+--- a/extensions/sdk/src/interface_tweaks.rs
++++ b/extensions/sdk/src/interface_tweaks.rs
+@@ -59,6 +59,10 @@ pub enum InterfaceTweak {
+ 	/// Image context menus gain "Search image with" entries that open a reverse image search
+ 	/// for the image's public link in the browser.
+ 	ReverseImageSearch,
++	/// Serein Mods (PlatformIndicators): device icons after names in member and DM lists.
++	PlatformIndicators,
++	/// Serein Mods (CallTimer): how long you have been in the current call.
++	CallTimer,
+ }
+ 
+ /// Activation or panel output that sets the plugin's interface tweaks, preserving `Output`
