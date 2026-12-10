@@ -6080,19 +6080,20 @@ impl MessagingUi {
 					let label_text = format!("You were disconnected from {detail}");
 					let label_rich = design::semibold(ui, &label_text, 12.5)
 						.color(egui::Color32::WHITE);
-					let label_galley = ui.painter().layout_no_wrap(
-						label_text.clone(),
-						egui::FontId::proportional(12.5),
-						egui::Color32::WHITE,
+					let label_galley = egui::WidgetText::from(label_rich.clone()).into_galley(
+						ui,
+						Some(egui::TextWrapMode::Extend),
+						f32::INFINITY,
+						egui::TextStyle::Body,
 					);
 					let button_text =
 						design::semibold(ui, "Reconnect", 12.0).color(egui::Color32::WHITE);
-					let button_w = ui
-						.painter()
-						.layout_no_wrap(
-							"Reconnect".to_owned(),
-							egui::FontId::proportional(12.0),
-							egui::Color32::WHITE,
+					let button_w = egui::WidgetText::from(button_text.clone())
+						.into_galley(
+							ui,
+							Some(egui::TextWrapMode::Extend),
+							f32::INFINITY,
+							egui::TextStyle::Body,
 						)
 						.size()
 						.x + 18.0;

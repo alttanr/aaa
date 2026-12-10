@@ -84,6 +84,14 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `.github/workflows/publish-aaa.yml`, `serein-mods/tools/publish-aaa.ps1`, `CHANGELOG.md`, `serein-src/crates/ui/src/updates.rs`
 - **Behavior:** Switched `publish-aaa.ps1` and `publish-aaa.yml` from `1.YYYYMMDD.N` to `1.X.Y` (`-Major` bumps the first `x` to `1.(X+1).0`; default bumps the second `x` to `1.X.(Y+1)`), and reformatted `CHANGELOG.md` and `AAA_CHANGELOG` to `1.x.x`. Note: existing installs running `1.20261209.x` treat `20261209 > 1`, so switching to `1.1.0` requires a one-time manual swap of `aaa-new.exe` (or removing the old `v1.202612*` tags + swapping once).
 
+### `0107-updater-ignore-legacy-date-tags.patch` — Ignore Legacy Date Tags in `select_release`
+- **Files:** `serein-src/apps/desktop/src/updater.rs`
+- **Bug fixed:** `1.20261209.6 > 1.1.0` in semver, which would cause `v1.1.0` to offer/apply a downgrade to `v1.20261209.6`. When `AAA` is set and `current.minor < 10_000`, `select_release` now filters out `version.minor >= 10_000`.
+
+### `0108-banner-exact-semibold-measure.patch` — Exact Semibold Width in Reconnect Banner
+- **Files:** `serein-src/crates/ui/src/voice.rs`
+- **Bug fixed:** Replaced `FontId::proportional` measurement with `WidgetText::into_galley` on the `design::semibold` `RichText` so the centered banner label and **Reconnect** button width match the rendered font.
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

@@ -7,6 +7,10 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.1.1 (Patches 0107–0108)
+- **Ignore legacy date tags on 1.x.x (Patch 0107):** `select_release` now ignores legacy `1.YYYYMMDD.N` releases when running a `1.x.x` build so `v1.1.0+` never tries to downgrade to `v1.20261209.6`.
+- **Exact semibold banner measurement (Patch 0108):** Measures the Reconnect to Last VC banner label and button using the actual `design::semibold` font so text is centered accurately without clipping.
+
 ### Pheme 1.1.0 (Patches 0100–0105)
 - **Rebranded to Pheme (Patches 0103, 0105):** Updated the window title, tray menu/tooltip, Settings version label, Updates page, Direct Messages button, and custom glitch chat-bubble logo (Patch 0100).
 - **Top Reconnect to Last VC banner (Patches 0102, 0104):** Centered full-width top notice bar under the title bar after a crash or restart.

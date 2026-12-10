@@ -795,10 +795,15 @@ fn select_release(
 		return Err("The release list exceeds its limit.".into());
 	}
 	// Serein Mods: every release on the channel is kept, for aaa's patch chain.
+	// Once on 1.x.x (minor < 10_000), ignore legacy 1.YYYYMMDD.N date tags so they never
+	// outrank semantic releases.
 	let published: Vec<(semver::Version, Release)> = releases
 		.into_iter()
 		.filter_map(|release| {
 			let version = release_version(&release.tag_name)?;
+			if AAA && current.minor < 10_000 && version.minor >= 10_000 {
+				return None;
+			}
 			on_channel(&release, &version, nightly).then_some((version, release))
 		})
 		.collect();
