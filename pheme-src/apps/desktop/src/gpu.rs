@@ -148,13 +148,10 @@ fn prefer_integrated(preference: GpuPreference) -> bool {
 	match preference {
 		GpuPreference::PowerSaving => true,
 		GpuPreference::HighPerformance => false,
-		// Prefer integrated graphics by default on Automatic to save power and avoid
-		// discrete-GPU game overlay detection, unless overridden via env.
-		GpuPreference::Automatic => match wgpu::PowerPreference::from_env() {
-			Some(wgpu::PowerPreference::HighPerformance) => false,
-			Some(wgpu::PowerPreference::LowPower) => true,
-			_ => cfg!(target_os = "windows"),
-		},
+		// The diagnostic override only applies when the person did not choose explicitly.
+		// Keeping Automatic on the display's primary GPU avoids cross-adapter DWM copies.
+		GpuPreference::Automatic => wgpu::PowerPreference::from_env()
+			.is_some_and(|preference| preference == wgpu::PowerPreference::LowPower),
 	}
 }
 

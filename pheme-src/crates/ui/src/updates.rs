@@ -791,9 +791,10 @@ impl MessagingUi {
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
 		"1.1.7",
-		"2026-12-09 · Patch 0121",
+		"2026-12-09 · Patches 0121–0122",
 		&[
 			"Cleaner Updates page (0121): removed the duplicate Update log section in Pheme builds, keeping only the in-app Changelog.",
+			"Smooth window dragging & DWM performance fix (0122): restored primary-GPU selection on Automatic and switched wgpu surface presentation to AutoVsync with 2-frame latency, eliminating cross-adapter DWM copies and window-drag lag.",
 		],
 	),
 	(

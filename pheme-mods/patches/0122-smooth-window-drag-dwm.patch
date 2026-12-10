@@ -1,0 +1,57 @@
+diff --git a/apps/desktop/src/gpu.rs b/apps/desktop/src/gpu.rs
+index b21c73c..507e16b 100644
+--- a/apps/desktop/src/gpu.rs
++++ b/apps/desktop/src/gpu.rs
+@@ -148,13 +148,10 @@ fn prefer_integrated(preference: GpuPreference) -> bool {
+ 	match preference {
+ 		GpuPreference::PowerSaving => true,
+ 		GpuPreference::HighPerformance => false,
+-		// Prefer integrated graphics by default on Automatic to save power and avoid
+-		// discrete-GPU game overlay detection, unless overridden via env.
+-		GpuPreference::Automatic => match wgpu::PowerPreference::from_env() {
+-			Some(wgpu::PowerPreference::HighPerformance) => false,
+-			Some(wgpu::PowerPreference::LowPower) => true,
+-			_ => cfg!(target_os = "windows"),
+-		},
++		// The diagnostic override only applies when the person did not choose explicitly.
++		// Keeping Automatic on the display's primary GPU avoids cross-adapter DWM copies.
++		GpuPreference::Automatic => wgpu::PowerPreference::from_env()
++			.is_some_and(|preference| preference == wgpu::PowerPreference::LowPower),
+ 	}
+ }
+ 
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index a75d533..3b5ba2a 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -626,9 +626,12 @@ fn main() -> eframe::Result {
+ 				graphics_api,
+ 				transparency_available,
+ 			)),
+-			// Keep cursor-driven redraws synchronized even where AutoVsync selects FifoRelaxed.
++			// Use AutoVsync with default frame latency so dragging/resizing the window on Windows
++			// does not stall on synchronous 1-frame Fifo waits.
+ 			surface: eframe::egui_wgpu::SurfaceConfig {
+-				present_mode: eframe::wgpu::PresentMode::Fifo,
++				present_mode: eframe::wgpu::PresentMode::AutoVsync,
++				desired_maximum_frame_latency: Some(2),
++				pre_present_notify: false,
+ 				..eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY
+ 			},
+ 			..Default::default()
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 5117b0b..e0d2576 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -791,9 +791,10 @@ impl MessagingUi {
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
+ 	(
+ 		"1.1.7",
+-		"2026-12-09 · Patch 0121",
++		"2026-12-09 · Patches 0121–0122",
+ 		&[
+ 			"Cleaner Updates page (0121): removed the duplicate Update log section in Pheme builds, keeping only the in-app Changelog.",
++			"Smooth window dragging & DWM performance fix (0122): restored primary-GPU selection on Automatic and switched wgpu surface presentation to AutoVsync with 2-frame latency, eliminating cross-adapter DWM copies and window-drag lag.",
+ 		],
+ 	),
+ 	(

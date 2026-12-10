@@ -626,9 +626,12 @@ fn main() -> eframe::Result {
 				graphics_api,
 				transparency_available,
 			)),
-			// Keep cursor-driven redraws synchronized even where AutoVsync selects FifoRelaxed.
+			// Use AutoVsync with default frame latency so dragging/resizing the window on Windows
+			// does not stall on synchronous 1-frame Fifo waits.
 			surface: eframe::egui_wgpu::SurfaceConfig {
-				present_mode: eframe::wgpu::PresentMode::Fifo,
+				present_mode: eframe::wgpu::PresentMode::AutoVsync,
+				desired_maximum_frame_latency: Some(2),
+				pre_present_notify: false,
 				..eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY
 			},
 			..Default::default()

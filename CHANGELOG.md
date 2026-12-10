@@ -7,8 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
-### 1.1.7 (Patch 0121)
+### 1.1.7 (Patches 0121–0122)
 - **Cleaner Updates page (Patch 0121):** Removed the duplicate **Update log** section in Pheme builds, keeping only the in-app **Changelog**.
+- **Smooth window dragging & DWM performance fix (Patch 0122):** Restored primary-GPU selection on `Automatic` (eliminating cross-adapter iGPU→dGPU DWM copies) and switched `wgpu` surface presentation from synchronous 1-frame `Fifo` to `AutoVsync` with 2-frame latency.
 
 ### 1.1.6 (Patch 0120)
 - **BetterDiscord / ClearVision `.theme.css` import fix (Patch 0120):** Fixed `:is(.theme-dark, .theme-light .theme-dark)` selector classification, added ClearVision & BetterDiscord CSS variable mappings (`--normal-text`, `--muted-text`, `--background-shading`, `--card-shading`, `--success-color`, `--danger-color`, etc.) with RGBA surface compositing, and automatically fetches `@import` CSS sheets and `--background-image` wallpapers when importing a theme.
