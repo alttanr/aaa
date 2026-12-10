@@ -7,7 +7,8 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
-### 1.1.2 (Patches 0109–0112)
+### 1.1.2 (Patches 0109–0114)
+- **Pheme tray icon (Patch 0114):** Windows tray icon now uses the new Pheme logo when idle/unmuted, lights up with a green speaking ring when talking, and keeps the red mute/deafen icons.
 - **Double-click `+` to upload (Patch 0109, #1415):** Double-clicking the composer `+` button opens the file picker directly.
 - **Faster Windows process detection (Patch 0110, #1417):** Enumerates Windows processes natively without spawning `tasklist.exe`.
 - **Server banner header contrast (Patch 0111, #1419):** Uses light server-name text and consistent shadows when a server banner is enabled.

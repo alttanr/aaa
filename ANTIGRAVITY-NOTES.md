@@ -97,7 +97,9 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - `0110-upstream-windows-processes-no-tasklist.patch` (`#1417`): Native Windows process enumeration without spawning `tasklist.exe`.
 - `0111-upstream-banner-server-name-color.patch` (`#1419`): Light server name color and consistent shadows with server banners.
 - `0112-upstream-tray-taskbar-theme.patch` (`#1403`): Tray icon follows system taskbar theme.
-- **Bridge release:** Published `v1.20261209.7` (`10.8 MB` delta from `v1.20261209.6`) delivering the `1.1.1` binary so legacy `1.20261209.x` installs migrate automatically onto `1.1.x`.
+### `0114-pheme-tray-icon.patch` — Windows Tray Icon Based on Pheme Logo
+- **Files:** `serein-src/crates/platform/src/tray.rs`
+- **Behavior:** Uses a 32×32 downscale of `packaging/windows/serein.png` for `unmuted_dark_taskbar` and `unmuted_light_taskbar` (with separate `HICON` handles so `Drop` never double-destroys), adds a bright green speaking ring + brightness boost for `VoiceState::Speaking`, and keeps the red mute/deafen icons.
 
 ---
 

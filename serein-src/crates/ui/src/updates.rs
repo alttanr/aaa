@@ -789,8 +789,9 @@ impl MessagingUi {
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
 		"1.1.2",
-		"2026-12-09 · Patches 0109–0112",
+		"2026-12-09 · Patches 0109–0114",
 		&[
+			"Pheme tray icon (0114): Windows tray icon uses the new Pheme logo, lights up with a green speaking ring when talking, and keeps red mute/deafen icons.",
 			"Double-click + to upload (0109, #1415): double-clicking the composer + button opens the file picker.",
 			"Faster Windows process detection (0110, #1417): enumerates Windows processes natively without spawning tasklist.exe.",
 			"Server banner header contrast (0111, #1419): light server-name text and consistent shadows when a server banner is enabled.",

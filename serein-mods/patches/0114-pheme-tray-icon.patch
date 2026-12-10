@@ -1,0 +1,86 @@
+diff --git a/crates/platform/src/tray.rs b/crates/platform/src/tray.rs
+index eaea095..8095243 100644
+--- a/crates/platform/src/tray.rs
++++ b/crates/platform/src/tray.rs
+@@ -358,6 +358,7 @@ mod native {
+ 	const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+ 	const UNAVAILABLE: &str = "The Windows tray is unavailable. The window will remain accessible.";
+ 	const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
++	const PHEME_TRAY_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
+ 	const ICON_SIZE: usize = 32;
+ 	const PERSONALIZE: PCWSTR =
+ 		w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+@@ -941,6 +942,58 @@ mod native {
+ 				unsafe { create_hicon_from_bgra(ICON_SIZE as u32, ICON_SIZE as u32, &bgra) }
+ 			};
+ 
++		let pheme_logo_hicon = |speaking: bool| -> Option<HICON> {
++			let logo = image::load_from_memory_with_format(
++				PHEME_TRAY_LOGO,
++				image::ImageFormat::Png,
++			)
++			.ok()?
++			.into_rgba8();
++			let resized = image::imageops::resize(
++				&logo,
++				ICON_SIZE as u32,
++				ICON_SIZE as u32,
++				image::imageops::FilterType::Lanczos3,
++			);
++			let mut bgra = [0u8; ICON_SIZE * ICON_SIZE * 4];
++			let half = (ICON_SIZE as f32 - 1.0) * 0.5;
++			for dy in 0..ICON_SIZE {
++				for dx in 0..ICON_SIZE {
++					let mut px = *resized.get_pixel(dx as u32, dy as u32);
++					if speaking {
++						// Brighten the logo slightly and add a crisp green speaking ring.
++						let dist_x = (dx as f32 - half).abs();
++						let dist_y = (dy as f32 - half).abs();
++						let edge = dist_x.max(dist_y);
++						if edge >= half - 2.2 && px[3] > 24 {
++							px = image::Rgba([35, 215, 110, 255]);
++						} else if px[3] > 0 {
++							px[0] = px[0].saturating_add(20);
++							px[1] = px[1].saturating_add(20);
++							px[2] = px[2].saturating_add(20);
++						}
++					}
++					let idx = (dy * ICON_SIZE + dx) * 4;
++					let a = px[3] as u16;
++					bgra[idx] = ((px[2] as u16 * a) / 255) as u8;
++					bgra[idx + 1] = ((px[1] as u16 * a) / 255) as u8;
++					bgra[idx + 2] = ((px[0] as u16 * a) / 255) as u8;
++					bgra[idx + 3] = px[3];
++				}
++			}
++			unsafe { create_hicon_from_bgra(ICON_SIZE as u32, ICON_SIZE as u32, &bgra) }
++		};
++
++		if option_env!("SEREIN_MODS_AAA").is_some() {
++			return Icons {
++				unmuted_dark_taskbar: pheme_logo_hicon(false),
++				unmuted_light_taskbar: pheme_logo_hicon(false),
++				speaking: pheme_logo_hicon(true),
++				muted: extract(4, [242, 63, 67]),
++				deafened: extract(6, [242, 63, 67]),
++			};
++		}
++
+ 		Icons {
+ 			unmuted_dark_taskbar: extract(58, UNMUTED_DARK_TASKBAR),
+ 			unmuted_light_taskbar: extract(58, DARK_MARK_RGB),
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 3ba638b..2715d15 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -789,8 +789,9 @@ impl MessagingUi {
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
+ 	(
+ 		"1.1.2",
+-		"2026-12-09 · Patches 0109–0112",
++		"2026-12-09 · Patches 0109–0114",
+ 		&[
++			"Pheme tray icon (0114): Windows tray icon uses the new Pheme logo, lights up with a green speaking ring when talking, and keeps red mute/deafen icons.",
+ 			"Double-click + to upload (0109, #1415): double-clicking the composer + button opens the file picker.",
+ 			"Faster Windows process detection (0110, #1417): enumerates Windows processes natively without spawning tasklist.exe.",
+ 			"Server banner header contrast (0111, #1419): light server-name text and consistent shadows when a server banner is enabled.",
