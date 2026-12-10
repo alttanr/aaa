@@ -358,7 +358,12 @@ mod native {
 	const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 	const UNAVAILABLE: &str = "The Windows tray is unavailable. The window will remain accessible.";
 	const ATLAS: &[u8] = include_bytes!("../../../assets/icons/atlas.png");
-	const PHEME_TRAY_LOGO: &[u8] = include_bytes!("../../../packaging/windows/serein.png");
+	const PHEME_TRAY_IDLE: &[u8] = include_bytes!("../../../assets/brand/tray-pheme-idle.png");
+	const PHEME_TRAY_SPEAKING: &[u8] =
+		include_bytes!("../../../assets/brand/tray-pheme-speaking.png");
+	const PHEME_TRAY_MUTED: &[u8] = include_bytes!("../../../assets/brand/tray-pheme-muted.png");
+	const PHEME_TRAY_DEAFENED: &[u8] =
+		include_bytes!("../../../assets/brand/tray-pheme-deafened.png");
 	const ICON_SIZE: usize = 32;
 	const PERSONALIZE: PCWSTR =
 		w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -942,13 +947,10 @@ mod native {
 				unsafe { create_hicon_from_bgra(ICON_SIZE as u32, ICON_SIZE as u32, &bgra) }
 			};
 
-		let pheme_logo_hicon = |speaking: bool| -> Option<HICON> {
-			let logo = image::load_from_memory_with_format(
-				PHEME_TRAY_LOGO,
-				image::ImageFormat::Png,
-			)
-			.ok()?
-			.into_rgba8();
+		let pheme_hicon = |bytes: &[u8]| -> Option<HICON> {
+			let logo = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+				.ok()?
+				.into_rgba8();
 			let resized = image::imageops::resize(
 				&logo,
 				ICON_SIZE as u32,
@@ -956,23 +958,9 @@ mod native {
 				image::imageops::FilterType::Lanczos3,
 			);
 			let mut bgra = [0u8; ICON_SIZE * ICON_SIZE * 4];
-			let half = (ICON_SIZE as f32 - 1.0) * 0.5;
 			for dy in 0..ICON_SIZE {
 				for dx in 0..ICON_SIZE {
-					let mut px = *resized.get_pixel(dx as u32, dy as u32);
-					if speaking {
-						// Brighten the logo slightly and add a crisp green speaking ring.
-						let dist_x = (dx as f32 - half).abs();
-						let dist_y = (dy as f32 - half).abs();
-						let edge = dist_x.max(dist_y);
-						if edge >= half - 2.2 && px[3] > 24 {
-							px = image::Rgba([35, 215, 110, 255]);
-						} else if px[3] > 0 {
-							px[0] = px[0].saturating_add(20);
-							px[1] = px[1].saturating_add(20);
-							px[2] = px[2].saturating_add(20);
-						}
-					}
+					let px = *resized.get_pixel(dx as u32, dy as u32);
 					let idx = (dy * ICON_SIZE + dx) * 4;
 					let a = px[3] as u16;
 					bgra[idx] = ((px[2] as u16 * a) / 255) as u8;
@@ -986,11 +974,11 @@ mod native {
 
 		if option_env!("SEREIN_MODS_AAA").is_some() {
 			return Icons {
-				unmuted_dark_taskbar: pheme_logo_hicon(false),
-				unmuted_light_taskbar: pheme_logo_hicon(false),
-				speaking: pheme_logo_hicon(true),
-				muted: extract(4, [242, 63, 67]),
-				deafened: extract(6, [242, 63, 67]),
+				unmuted_dark_taskbar: pheme_hicon(PHEME_TRAY_IDLE),
+				unmuted_light_taskbar: pheme_hicon(PHEME_TRAY_IDLE),
+				speaking: pheme_hicon(PHEME_TRAY_SPEAKING),
+				muted: pheme_hicon(PHEME_TRAY_MUTED),
+				deafened: pheme_hicon(PHEME_TRAY_DEAFENED),
 			};
 		}
 

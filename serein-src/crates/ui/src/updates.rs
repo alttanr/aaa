@@ -788,6 +788,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.1.3",
+		"2026-12-09 · Patch 0115",
+		&[
+			"Custom 4-state glitch tray icons (0115): isolated glitch speech bubble for Idle/Unmuted, green glow for Speaking, and crimson slashed-mic / slashed-headphones badges for Muted and Deafened.",
+		],
+	),
+	(
 		"1.1.2",
 		"2026-12-09 · Patches 0109–0114",
 		&[

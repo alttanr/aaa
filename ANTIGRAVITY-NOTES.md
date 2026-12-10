@@ -101,6 +101,10 @@ Handoff notes for Claude / future sessions in `G:\ai\DISCORD\aaa` (`alttanr/aaa`
 - **Files:** `serein-src/crates/platform/src/tray.rs`
 - **Behavior:** Uses a 32×32 downscale of `packaging/windows/serein.png` for `unmuted_dark_taskbar` and `unmuted_light_taskbar` (with separate `HICON` handles so `Drop` never double-destroys), adds a bright green speaking ring + brightness boost for `VoiceState::Speaking`, and keeps the red mute/deafen icons.
 
+### `0115-custom-glitch-tray-icons.patch` — 4-State Concept-1 Glitch Bubble Tray Icons
+- **Files:** `serein-src/crates/platform/src/tray.rs`, `serein-src/assets/brand/tray-pheme-*.png`, `serein-src/crates/ui/src/updates.rs`
+- **Behavior:** Replaces the dark-squircle tray icons with the isolated Concept-1 glitch speech bubble (`idle`, `speaking` with emerald outer glow, `muted` with crimson mic-slash badge, `deafened` with crimson headphones-slash badge).
+
 ---
 
 ## 3. Upstream `ViceVerse-cz/Serein` Review Notes

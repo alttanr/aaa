@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.1.3 (Patch 0115)
+- **Custom 4-state glitch tray icons (Patch 0115):** Switched the Windows tray icon to the isolated Concept-1 glitch speech bubble across all 4 states: Idle/Unmuted, Speaking (bright green glow), Muted (crimson slashed-mic badge), and Deafened (crimson slashed-headphones badge).
+
 ### 1.1.2 (Patches 0109–0114)
 - **Pheme tray icon (Patch 0114):** Windows tray icon now uses the new Pheme logo when idle/unmuted, lights up with a green speaking ring when talking, and keeps the red mute/deafen icons.
 - **Double-click `+` to upload (Patch 0109, #1415):** Double-clicking the composer `+` button opens the file picker directly.
