@@ -118,6 +118,8 @@ pub struct Updater {
 	prepare_failed: bool,
 	/// Serein Mods (aaa): reopen aaa after installing (Restart to update), not just on close.
 	relaunch: bool,
+	/// Serein Mods (aaa): files left by earlier updates were swept this session.
+	swept: bool,
 }
 impl Updater {
 	pub fn new(demo: bool) -> Self {
@@ -141,6 +143,7 @@ impl Updater {
 			preparing: false,
 			prepare_failed: false,
 			relaunch: false,
+			swept: false,
 		}
 	}
 
@@ -233,6 +236,13 @@ impl Updater {
 			}
 			.into();
 			return false;
+		}
+		if supported && !std::mem::replace(&mut self.swept, true) {
+			runtime.spawn(async {
+				// The helper that just installed this version finishes its own cleanup first.
+				tokio::time::sleep(Duration::from_secs(20)).await;
+				let _ = tokio::task::spawn_blocking(install::sweep_leftovers).await;
+			});
 		}
 		if self.channel != Some(view.nightly) {
 			if let Some(job) = &self.job {

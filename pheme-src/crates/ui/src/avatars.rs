@@ -15,7 +15,8 @@ pub(crate) use media::{Quality, Surface, blur_for_spoiler};
 
 pub type GifFrames = Vec<(Duration, std::sync::Arc<ColorImage>)>;
 const ANIMATIONS: usize = 64;
-const ANIMATION_BYTES: usize = 24 * 1024 * 1024;
+/// Holds the largest single animation, a 64 MiB profile effect; idle frames are freed.
+const ANIMATION_BYTES: usize = 64 * 1024 * 1024;
 const ANIMATION_INTERVAL: Duration = Duration::from_millis(16);
 /// Decoded frames unplayed for this long are released; the still stays, and the frames are decoded
 /// again from the disk cache once the artwork would play. Off-screen GIFs and hover-only avatars
@@ -343,10 +344,11 @@ impl Avatars {
 		self.fit_bytes = 0;
 		self.active_animations.clear();
 		self.next_paint_only = None;
-		for animation in self.animations.values() {
+		// Marked released, like idle frames, so the artwork animates again once it is shown.
+		for (key, animation) in std::mem::take(&mut self.animations) {
 			freed = freed.saturating_add(animation.bytes);
+			self.release(key);
 		}
-		self.animations.clear();
 		freed = freed.saturating_add(self.media.release_idle(Instant::now() + IDLE_TEXTURES));
 		self.freed_bytes = self.freed_bytes.saturating_add(freed);
 	}

@@ -810,6 +810,14 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.8",
+		"2026-12-10 · Patches 0136–0137",
+		&[
+			"GIFs play again (0136): large GIFs no longer stay frozen, the GIF under the pointer always plays, and animated pictures come back after minimizing.",
+			"No files left after an update (0137): the update lock file and temporary folder are removed, including leftovers from older versions.",
+		],
+	),
+	(
 		"1.2.7",
 		"2026-12-10 · Patches 0133–0135",
 		&[

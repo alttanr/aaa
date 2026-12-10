@@ -21,9 +21,15 @@ const SIZING: [&str; 7] = [
 ];
 const INLINE_STILL_BYTES: usize = 24 * 1024 * 1024;
 const INLINE_STILLS: usize = 192;
-const INLINE_FRAME_BYTES: usize = 24 * 1024 * 1024;
+/// Decoded frames of playing chat GIFs. They are freed 5 s after they stop playing, so this
+/// costs memory only while GIFs play.
+const INLINE_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const INLINE_ANIMATIONS: usize = 48;
-const VIEWER_BYTES: usize = 48 * 1024 * 1024;
+const VIEWER_BYTES: usize = 128 * 1024 * 1024;
+// Serein Mods: a pool smaller than one GIF's own budget (plus its still) can never keep that
+// GIF, which then never plays.
+const _: () = assert!(INLINE_FRAME_BYTES >= Lane::Inline.frame_bytes() + 16 * 1024 * 1024);
+const _: () = assert!(VIEWER_BYTES >= Lane::Viewer.frame_bytes() + 16 * 1024 * 1024);
 const SLOTS: usize = 2048;
 const CANONICAL: usize = 4096;
 const HELD: usize = 4;
@@ -571,9 +577,22 @@ pub(crate) struct MediaLibrary {
 	/// Renditions the chat took back from the viewer this frame, rebalanced at its end.
 	returned: Vec<(Source, Motion, Size)>,
 	active_animations: Vec<Source>,
+	/// Serein Mods: the chat GIF under the pointer and the pass that saw it there. It plays even
+	/// when the frame pool is full, in place of one that is not pointed at.
+	hovered: Option<(Source, u64)>,
 }
 
 impl MediaLibrary {
+	fn hover(&mut self, source: &Source, pass: u64) {
+		self.hovered = Some((source.clone(), pass));
+	}
+
+	fn is_hovered(&self, source: &Source) -> bool {
+		self.hovered.as_ref().is_some_and(|(hovered, pass)| {
+			hovered == source && pass.saturating_add(1) >= self.swept_pass
+		})
+	}
+
 	fn source(&mut self, raw: &str) -> Option<Source> {
 		if let Some(source) = self.canonical.get(raw) {
 			return source.clone();
@@ -611,6 +630,7 @@ impl MediaLibrary {
 		lane: Lane,
 		now: Instant,
 	) -> (Rendition, Choice) {
+		let hovered = self.is_hovered(source);
 		let slot = self.slot(source);
 		// Temporary failures show a still during backoff, then retry this rendition.
 		let animation_failed = matches!(
@@ -623,8 +643,9 @@ impl MediaLibrary {
 			Motion::Still
 		};
 		let mut choice = choose(slot, motion, size, now);
-		// Crowding is an inline-pool verdict; the viewer plays from its own budget.
-		if lane == Lane::Viewer
+		// Crowding is an inline-pool verdict; the viewer plays from its own budget, and a
+		// hovered GIF takes another one's place.
+		if (lane == Lane::Viewer || hovered)
 			&& choice.quality != Quality::Full
 			&& matches!(slot.attempt(motion, size), Some(Attempt::Crowded(_)))
 		{
@@ -914,6 +935,7 @@ impl MediaLibrary {
 
 	fn evict(&mut self, pool: Pool, keep: (&Source, Motion, Size)) {
 		let (byte_limit, count_limit) = pool.limits();
+		let hovered = pool == Pool::Frames && self.is_hovered(keep.0);
 		let mut demoted = false;
 		loop {
 			let (mut bytes, mut count) = (0, 0);
@@ -942,8 +964,11 @@ impl MediaLibrary {
 				break;
 			}
 			let target = match oldest {
-				Some(((visible, _), source, index)) if pool != Pool::Frames || !visible => {
-					Some((source.clone(), index))
+				// A visible GIF stops for the hovered one only, and waits like any crowded GIF.
+				Some(((visible, _), source, index))
+					if pool != Pool::Frames || !visible || hovered =>
+				{
+					Some((source.clone(), index, visible))
 				}
 				// Every other animation is on screen, so the newcomer waits as a still.
 				_ if pool == Pool::Frames => self
@@ -951,10 +976,10 @@ impl MediaLibrary {
 					.get(keep.0)
 					.and_then(|slot| slot.index(keep.1, keep.2))
 					.filter(|&index| self.slots[keep.0].held[index].pool() == pool)
-					.map(|index| (keep.0.clone(), index)),
+					.map(|index| (keep.0.clone(), index, true)),
 				_ => None,
 			};
-			let Some((source, index)) = target else {
+			let Some((source, index, crowded)) = target else {
 				break;
 			};
 			let Some(slot) = self.slots.get_mut(&source) else {
@@ -969,8 +994,9 @@ impl MediaLibrary {
 			if let Pixels::Playing { still, .. } = &held.pixels {
 				held.pixels = Pixels::Still(still.clone());
 			}
-			if source == *keep.0 && held.motion == keep.1 && held.size == keep.2 {
-				slot.record(keep.1, keep.2, Attempt::Crowded(Instant::now()));
+			if crowded {
+				let (motion, size) = (held.motion, held.size);
+				slot.record(motion, size, Attempt::Crowded(Instant::now()));
 			}
 			demoted = true;
 		}
@@ -1649,6 +1675,69 @@ mod retention_tests {
 		assert!(frames <= INLINE_ANIMATIONS);
 	}
 
+	/// Serein Mods: a GIF at nearly its full decode budget plays (a smaller shared pool froze
+	/// it for good), and one the pool has no room for plays while it is hovered.
+	#[test]
+	fn a_large_gif_plays_and_a_crowded_one_plays_on_hover() {
+		let ctx = egui::Context::default();
+		let mut library = MediaLibrary::default();
+		let size = Size::Exact {
+			width: 512,
+			height: 512,
+		};
+		// One shared 1 MiB picture, counted once per frame: 38 MiB with the playback texture.
+		let image = Arc::new(ColorImage::filled([512, 512], Color32::WHITE));
+		let frames = || vec![(Duration::from_millis(50), image.clone()); 37];
+		let load = |library: &mut MediaLibrary, index: usize| {
+			let source = library
+				.source(&format!(
+					"https://cdn.discordapp.com/attachments/1/{index}/large.gif"
+				))
+				.unwrap();
+			let (rendition, _) = library.want(&source, true, size, Lane::Inline, Instant::now());
+			library
+				.slot(&source)
+				.record(Motion::Animated, size, Attempt::Pending);
+			assert!(library.accept_still(&ctx, rendition.clone(), Some((*image).clone())));
+			library.accept_frames(rendition.clone(), frames());
+			rendition
+		};
+		let playing =
+			|library: &MediaLibrary, card: &Rendition| library.find(card).is_some_and(Held::playing);
+		let wants = |library: &mut MediaLibrary, card: &Rendition| {
+			library
+				.want(&card.source, true, size, Lane::Inline, Instant::now())
+				.1
+				.request
+		};
+		let first = load(&mut library, 1);
+		assert!(playing(&library, &first), "One large GIF always fits");
+		let second = load(&mut library, 2);
+		assert!(playing(&library, &first) && !playing(&library, &second));
+		assert!(!wants(&mut library, &second), "A crowded GIF waits");
+
+		library.hover(&second.source, library.swept_pass);
+		assert!(wants(&mut library, &second), "Hovering asks for it at once");
+		library
+			.slot(&second.source)
+			.record(Motion::Animated, size, Attempt::Pending);
+		library.accept_frames(second.clone(), frames());
+		assert!(playing(&library, &second), "The hovered GIF plays");
+		assert!(!playing(&library, &first));
+		assert!(
+			library.texture_id(&first).is_some(),
+			"The GIF that made room keeps its still"
+		);
+		assert!(
+			!wants(&mut library, &first),
+			"It waits instead of decoding again at once"
+		);
+
+		// Once the pointer has left, the old hover no longer takes places.
+		library.swept_pass += 2;
+		assert!(!library.is_hovered(&second.source));
+	}
+
 	#[test]
 	#[ignore = "release retained-texture workload; no window, network or account"]
 	fn still_memory_workload() {
@@ -1984,6 +2073,11 @@ impl Avatars {
 		let size = size_for(native, heic);
 		let lane = surface.lane();
 		self.media.viewer_painted |= viewer;
+		let focused = ui.ctx().input(|input| input.focused);
+		// Serein Mods: the GIF under the pointer always gets to play.
+		if may_animate && !viewer && !demo && focused && ui.rect_contains_pointer(rect) {
+			self.media.hover(&source, pass);
+		}
 		let (want, choice) = self
 			.media
 			.want(&source, may_animate && !demo, size, lane, now);
@@ -1994,7 +2088,6 @@ impl Avatars {
 		} else {
 			choice
 		};
-		let focused = ui.ctx().input(|input| input.focused);
 		let playing = self.animate_gifs && focused;
 		// A shown still waits for playback before asking for frames, so an unfocused window
 		// does not decode frames that would only be released again unplayed.
@@ -2031,6 +2124,9 @@ impl Avatars {
 			.filter(|(_, may_animate)| *may_animate)
 			.and_then(|(raw, _)| self.media.source(raw))
 			.map(|source| {
+				if !viewer {
+					self.media.hover(&source, pass);
+				}
 				let native = motion.map_or(native, native_size);
 				self.media
 					.want(&source, true, size_for(native, false), lane, now)

@@ -306,6 +306,131 @@ fn aaa_exe_name() -> Result<String, String> {
 		.ok_or_else(|| "Cannot read aaa.exe's file name.".to_owned())
 }
 
+const LOCK_FILE: &str = ".serein-update.lock";
+const STAGE_PREFIX: &str = ".serein-update-";
+/// Keeps this process's own update work apart; the lock file does so between processes.
+static STORAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serein Mods: exclusive use of the update storage in one folder. Its lock file is needed only
+/// while this is held and is removed with it, so no update leaves it behind.
+struct StorageLock {
+	path: PathBuf,
+	file: Option<fs::File>,
+	_storage: std::sync::MutexGuard<'static, ()>,
+}
+impl StorageLock {
+	fn acquire(parent: &Path) -> Result<Self, String> {
+		let storage = STORAGE
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		let path = parent.join(LOCK_FILE);
+		if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
+			return Err("Unexpected update lock file.".into());
+		}
+		let file = fs::OpenOptions::new()
+			.read(true)
+			.write(true)
+			.create(true)
+			.truncate(false)
+			.open(&path)
+			.map_err(|_| "The installation folder is not writable.".to_owned())?;
+		file.try_lock()
+			.map_err(|_| "Another Serein instance is preparing update storage.".to_owned())?;
+		Ok(Self {
+			path,
+			file: Some(file),
+			_storage: storage,
+		})
+	}
+}
+impl Drop for StorageLock {
+	fn drop(&mut self) {
+		// Removed while still locked, so no other process can lock the file being removed.
+		if fs::remove_file(&self.path).is_err() {
+			drop(self.file.take());
+			let _ = fs::remove_file(&self.path);
+		}
+	}
+}
+
+/// The process a stage's folder name says it belongs to.
+fn stage_owner(name: &str) -> Option<u32> {
+	name.strip_prefix(STAGE_PREFIX)
+		.and_then(|pid| pid.parse::<u32>().ok())
+		.filter(|pid| *pid > 0)
+}
+
+/// Whether a stage's install helper is still running.
+fn helper_alive(stage: &Path) -> bool {
+	fs::read_to_string(stage.join("helper-ready"))
+		.ok()
+		.filter(|s| s.len() <= 16)
+		.and_then(|s| s.trim().parse::<u32>().ok())
+		.is_some_and(process_alive)
+}
+
+/// Serein Mods (aaa): whether an interrupted stage holds nothing still needed: the program it
+/// was replacing is in place, so its backup is only a spare.
+fn backup_unneeded(parent: &Path, stage: &Path) -> bool {
+	let previous = stage.join("previous");
+	if fs::read_dir(&previous).map_or(true, |mut entries| entries.next().is_none()) {
+		return true;
+	}
+	fs::read(stage.join("plan.json"))
+		.ok()
+		.and_then(|plan| serde_json::from_slice::<serde_json::Value>(&plan).ok())
+		.and_then(|plan| {
+			let name = plan.get("exe")?.as_str()?;
+			(!name.is_empty() && !name.contains(['/', '\\', ':'])).then(|| parent.join(name))
+		})
+		.is_some_and(|exe| exe.is_file())
+}
+
+/// Serein Mods (aaa): removes what earlier updates left beside the program: an old lock file,
+/// and the stages of updates that a crash or shutdown interrupted.
+pub(super) fn sweep_leftovers() {
+	if let Ok(parent) = installation() {
+		sweep(&parent);
+	}
+}
+fn sweep(parent: &Path) {
+	let Ok(entries) = fs::read_dir(parent) else {
+		return;
+	};
+	let found: Vec<_> = entries
+		.take(16_384)
+		.flatten()
+		.filter(|entry| {
+			let name = entry.file_name();
+			let name = name.to_string_lossy();
+			name == LOCK_FILE || stage_owner(&name).is_some()
+		})
+		.collect();
+	if found.is_empty() {
+		return;
+	}
+	let Ok(_lock) = StorageLock::acquire(parent) else {
+		return;
+	};
+	for entry in found {
+		let stage = entry.path();
+		let Some(pid) = stage_owner(&entry.file_name().to_string_lossy()) else {
+			continue;
+		};
+		// This process's own stage is the update it is working on now.
+		if pid == std::process::id()
+			|| !entry.file_type().is_ok_and(|kind| kind.is_dir())
+			|| fs::read(stage.join("owner")).ok().as_deref() != Some(b"serein-updater-v1")
+			|| helper_alive(&stage)
+			|| process_alive(pid)
+			|| !(stage.join("installed").is_file() || backup_unneeded(parent, &stage))
+		{
+			continue;
+		}
+		cleanup(&stage);
+	}
+}
+
 pub(super) fn create_stage() -> Result<Staged, String> {
 	let installation = installation()?;
 	let parent = if cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -315,19 +440,7 @@ pub(super) fn create_stage() -> Result<Staged, String> {
 	} else {
 		installation.as_path()
 	};
-	let lock_path = parent.join(".serein-update.lock");
-	if fs::symlink_metadata(&lock_path).is_ok_and(|metadata| !metadata.is_file()) {
-		return Err("Unexpected update lock file.".into());
-	}
-	let lock = fs::OpenOptions::new()
-		.read(true)
-		.write(true)
-		.create(true)
-		.truncate(false)
-		.open(&lock_path)
-		.map_err(|_| "The installation folder is not writable.".to_owned())?;
-	lock.try_lock()
-		.map_err(|_| "Another Serein instance is preparing update storage.".to_owned())?;
+	let _lock = StorageLock::acquire(parent)?;
 	// One bounded staging directory per installation; discard leftovers only after their owner exits.
 	let mut count = 0;
 	for entry in
@@ -340,11 +453,7 @@ pub(super) fn create_stage() -> Result<Staged, String> {
 		let entry = entry.map_err(|_| "Cannot inspect update storage.".to_owned())?;
 		let name = entry.file_name();
 		let name = name.to_string_lossy();
-		let Some(pid) = name
-			.strip_prefix(".serein-update-")
-			.and_then(|pid| pid.parse::<u32>().ok())
-			.filter(|pid| *pid > 0)
-		else {
+		let Some(pid) = stage_owner(&name) else {
 			continue;
 		};
 		if !entry
@@ -354,12 +463,7 @@ pub(super) fn create_stage() -> Result<Staged, String> {
 		{
 			return Err("An unexpected file is occupying update storage.".into());
 		}
-		let helper_alive = fs::read_to_string(entry.path().join("helper-ready"))
-			.ok()
-			.filter(|s| s.len() <= 16)
-			.and_then(|s| s.trim().parse::<u32>().ok())
-			.is_some_and(process_alive);
-		if helper_alive || (pid != std::process::id() && process_alive(pid)) {
+		if helper_alive(&entry.path()) || (pid != std::process::id() && process_alive(pid)) {
 			return Err(
 				"Another Serein instance is preparing an update. Close it and try again.".into(),
 			);
@@ -370,7 +474,8 @@ pub(super) fn create_stage() -> Result<Staged, String> {
 					.into(),
 			);
 		}
-		let installed = entry.path().join("installed").is_file();
+		let installed = entry.path().join("installed").is_file()
+			|| (super::AAA && cfg!(windows) && backup_unneeded(parent, &entry.path()));
 		if !installed
 			&& (entry.path().join("previous.app").exists()
 				|| entry.path().join("previous").exists()
@@ -389,7 +494,7 @@ pub(super) fn create_stage() -> Result<Staged, String> {
 			);
 		}
 	}
-	let directory = parent.join(format!(".serein-update-{}", std::process::id()));
+	let directory = parent.join(format!("{STAGE_PREFIX}{}", std::process::id()));
 	let builder = fs::DirBuilder::new();
 	#[cfg(unix)]
 	let mut builder = builder;
@@ -483,14 +588,6 @@ pub(super) fn cleanup(directory: &Path) {
 	}
 	if fs::remove_dir(directory).is_err() {
 		let _ = fs::write(owner, b"serein-updater-v1");
-		return;
-	}
-	if let Some(lock_path) = directory.parent().map(|parent| parent.join(".serein-update.lock"))
-		&& let Ok(lock) = fs::OpenOptions::new().read(true).write(true).open(&lock_path)
-		&& lock.try_lock().is_ok()
-	{
-		drop(lock);
-		let _ = fs::remove_file(lock_path);
 	}
 }
 
@@ -1109,17 +1206,37 @@ const LINUX_HELPER: &str = include_str!("updater_linux.sh");
 /// Serein Mods: aaa's install helper. It waits, hidden, until aaa exits after writing the
 /// commit marker ("close" or "restart"); a marker-less exit (crash, shutdown) installs nothing.
 /// It swaps in the new aaa.exe, keeping the old one until the new one is in place, and reopens
-/// aaa only for "restart" (or to put things back after a failed swap).
+/// aaa only for "restart" (or to put things back after a failed swap). It removes the whole
+/// stage in every case, unless a failed swap left the only copy of the old aaa.exe there.
 #[cfg(windows)]
 const AAA_HELPER: &str = r#"$ErrorActionPreference = 'Stop'
 $stage = $PSScriptRoot
 $plan = Get-Content -LiteralPath (Join-Path $stage 'plan.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $installation = [string]$plan.installation
 $exe = [string]$plan.exe
+function Clear-Stage {
+  $ErrorActionPreference = 'SilentlyContinue'
+  Get-ChildItem -LiteralPath $stage -Force |
+    Where-Object { $_.Name -notin @('owner', 'installed') } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  $remaining = @(Get-ChildItem -LiteralPath $stage -Force |
+    Where-Object { $_.Name -notin @('owner', 'installed') })
+  if ($remaining.Count -eq 0) {
+    Remove-Item -LiteralPath (Join-Path $stage 'installed') -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath (Join-Path $stage 'installed')) { return }
+    Remove-Item -LiteralPath (Join-Path $stage 'owner') -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath (Join-Path $stage 'owner')) { return }
+    Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $stage) {
+      [IO.File]::WriteAllText((Join-Path $stage 'owner'), 'serein-updater-v1')
+    }
+  }
+}
 [IO.File]::WriteAllText((Join-Path $stage 'helper-ready'), [string]$PID)
 while (!(Test-Path -LiteralPath $plan.marker)) {
   if (!(Get-Process -Id $plan.parent -ErrorAction SilentlyContinue)) {
     if (Test-Path -LiteralPath $plan.marker) { break }
+    Clear-Stage
     exit
   }
   Start-Sleep -Seconds 1
@@ -1147,27 +1264,14 @@ try {
     Move-Item -LiteralPath $saved -Destination $target -ErrorAction SilentlyContinue
   }
   if ($reopen) { Start-Process -FilePath $target -WorkingDirectory $installation -ErrorAction SilentlyContinue }
+  if ((Test-Path -LiteralPath $target) -and !(Test-Path -LiteralPath $saved)) { Clear-Stage }
   exit 1
 }
 try {
   [IO.File]::WriteAllText((Join-Path $stage 'installed'), '')
 } catch {
 }
-Get-ChildItem -LiteralPath $stage -Force |
-  Where-Object { $_.Name -notin @('owner', 'installed') } |
-  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-$remaining = @(Get-ChildItem -LiteralPath $stage -Force |
-  Where-Object { $_.Name -notin @('owner', 'installed') })
-if ($remaining.Count -eq 0) {
-  Remove-Item -LiteralPath (Join-Path $stage 'installed') -Force -ErrorAction SilentlyContinue
-  if (Test-Path -LiteralPath (Join-Path $stage 'installed')) { exit 0 }
-  Remove-Item -LiteralPath (Join-Path $stage 'owner') -Force -ErrorAction SilentlyContinue
-  if (Test-Path -LiteralPath (Join-Path $stage 'owner')) { exit 0 }
-  Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
-  if (Test-Path -LiteralPath $stage) {
-    [IO.File]::WriteAllText((Join-Path $stage 'owner'), 'serein-updater-v1')
-  }
-}
+Clear-Stage
 "#;
 
 #[cfg(windows)]
@@ -1396,5 +1500,121 @@ mod tests {
 	#[test]
 	fn guarded_zip_reader_and_archive_limits() {
 		super::debug_check().unwrap();
+	}
+
+	#[cfg(windows)]
+	struct Folder(std::path::PathBuf);
+	#[cfg(windows)]
+	impl Folder {
+		fn new(label: &str) -> Self {
+			let mut nonce = [0_u8; 8];
+			getrandom::fill(&mut nonce).unwrap();
+			let path = std::env::temp_dir().join(format!(
+				"pheme-update-{label}-{:016x}",
+				u64::from_ne_bytes(nonce)
+			));
+			std::fs::create_dir(&path).unwrap();
+			std::fs::write(path.join("pheme.exe"), b"old").unwrap();
+			Self(path)
+		}
+		fn names(&self) -> Vec<String> {
+			let mut names: Vec<_> = std::fs::read_dir(&self.0)
+				.unwrap()
+				.map(|entry| entry.unwrap().file_name().into_string().unwrap())
+				.collect();
+			names.sort();
+			names
+		}
+		/// A verified update for `pheme.exe`, owned by the process `pid`.
+		fn stage(&self, pid: u32) -> std::path::PathBuf {
+			let stage = self.0.join(format!("{}{pid}", super::STAGE_PREFIX));
+			std::fs::create_dir_all(stage.join("package")).unwrap();
+			std::fs::write(stage.join("owner"), b"serein-updater-v1").unwrap();
+			std::fs::write(stage.join("package/pheme.exe"), b"new").unwrap();
+			let plan = serde_json::json!({
+				"installation": self.0,
+				"parent": pid,
+				"exe": "pheme.exe",
+				"marker": stage.join("commit"),
+			});
+			std::fs::write(stage.join("plan.json"), plan.to_string()).unwrap();
+			stage
+		}
+	}
+	#[cfg(windows)]
+	impl Drop for Folder {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+	/// The ID of a process that has already exited.
+	#[cfg(windows)]
+	fn exited() -> u32 {
+		let mut child = super::powershell()
+			.args(["-NoProfile", "-Command", "exit"])
+			.spawn()
+			.unwrap();
+		child.wait().unwrap();
+		child.id()
+	}
+
+	/// Serein Mods: runs the real install helper. Whether the update installs, the app crashed
+	/// before closing normally, or the swap fails, only the program is left in its folder.
+	#[cfg(windows)]
+	#[test]
+	fn the_install_helper_leaves_only_the_program() {
+		for (label, marker, package, expected) in [
+			("installed", true, true, "new"),
+			("crashed", false, true, "old"),
+			("failed", true, false, "old"),
+		] {
+			let folder = Folder::new(label);
+			let stage = folder.stage(exited());
+			if marker {
+				std::fs::write(stage.join("commit"), b"close").unwrap();
+			}
+			if !package {
+				std::fs::remove_file(stage.join("package/pheme.exe")).unwrap();
+			}
+			let script = stage.join("install.ps1");
+			std::fs::write(&script, super::AAA_HELPER).unwrap();
+			super::powershell()
+				.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+				.arg(&script)
+				.current_dir(std::env::temp_dir())
+				.status()
+				.unwrap();
+			assert_eq!(folder.names(), ["pheme.exe"], "{label}");
+			let program = std::fs::read_to_string(folder.0.join("pheme.exe")).unwrap();
+			assert_eq!(program, expected, "{label}");
+		}
+	}
+
+	/// Serein Mods: the lock file goes with its lock, and leftovers of earlier updates are
+	/// swept, except this process's own update and the only copy of a program.
+	#[cfg(windows)]
+	#[test]
+	fn locks_and_leftovers_do_not_stay_behind() {
+		let folder = Folder::new("sweep");
+		let lock = super::StorageLock::acquire(&folder.0).unwrap();
+		assert!(folder.0.join(super::LOCK_FILE).is_file());
+		drop(lock);
+		assert_eq!(folder.names(), ["pheme.exe"]);
+
+		std::fs::write(folder.0.join(super::LOCK_FILE), b"").unwrap();
+		let old = folder.stage(exited());
+		std::fs::create_dir(old.join("previous")).unwrap();
+		std::fs::write(old.join("previous/pheme.exe"), b"older").unwrap();
+		let own = folder.stage(std::process::id());
+		super::sweep(&folder.0);
+		assert!(!old.exists() && own.is_dir());
+		assert!(!folder.0.join(super::LOCK_FILE).exists());
+		std::fs::remove_dir_all(own).unwrap();
+
+		let only = folder.stage(exited());
+		std::fs::create_dir(only.join("previous")).unwrap();
+		std::fs::rename(folder.0.join("pheme.exe"), only.join("previous/pheme.exe")).unwrap();
+		super::sweep(&folder.0);
+		assert!(only.join("previous/pheme.exe").is_file(), "The only copy is kept");
 	}
 }

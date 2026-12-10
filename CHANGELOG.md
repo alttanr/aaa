@@ -7,6 +7,13 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### 1.2.8 (Patches 0136–0137)
+- **GIFs play again (Patch 0136):** The memory limits lowered in 0119 were smaller than one large GIF needs, so those GIFs stayed frozen. The shared limits now always fit the largest GIF, and the build fails if they are ever set too low again. GIF frames are still freed 5 seconds after they stop playing.
+- **Hovering always plays a GIF (Patch 0136):** When too many GIFs are on screen to play at once, the one under the pointer starts right away and another one pauses. This works with Animate GIFs on or off.
+- **Animations come back after minimizing (Patch 0136):** Animated pictures dropped by 0135 while the window was hidden are now marked to load again when shown.
+- **No files left after an update (Patch 0137):** `.serein-update.lock` is deleted as soon as it is no longer needed. The `.serein-update-<number>` folder is also removed after a failed or interrupted update, unless it holds the only copy of the program. About 20 seconds after launch, Pheme also clears leftovers from older versions.
+- Updated four old tests that still expected the 2-stream watch limit (now 16) and the emoji and sticker sizes from before 0127.
+
 ### Project tidy-up (no app change)
 - The README now tells people to download `pheme-<version>.zip` and run `pheme.exe` instead of `aaa.exe`.
 - `.gitignore` now uses the `pheme-src` / `pheme-mods` folder names, so old build logs, patch backups and the local state file are no longer tracked. The files stay on disk.

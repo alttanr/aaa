@@ -747,7 +747,7 @@ mod tests {
 		);
 		assert!(watches[1].pending.is_some());
 		assert_eq!(
-			state.voice.active.as_ref().unwrap().watching,
+			state.voice.active.as_ref().unwrap().watching[..2],
 			[None, Some(Id(3))]
 		);
 	}

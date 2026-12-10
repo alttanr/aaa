@@ -26,7 +26,11 @@ const ANIMATION_CANVAS: u32 = 2048;
 // GIF decoding can hold a persistent canvas, a frame and a composited canvas.
 const ANIMATION_ALLOC: u64 = 3 * 2048 * 2048 * 4;
 const QUEUED: usize = 1024;
-const RESULT_BYTES: usize = 32 * 1024 * 1024;
+/// Decoded pixels on their way to the interface; a result above this is dropped.
+const RESULT_BYTES: usize = 128 * 1024 * 1024;
+// Serein Mods: the largest GIF a lane may decode, with its still, must fit, or it never plays.
+const _: () = assert!(RESULT_BYTES >= Lane::Viewer.frame_bytes() + 16 * 1024 * 1024);
+const _: () = assert!(RESULT_BYTES >= Lane::Inline.frame_bytes() + 16 * 1024 * 1024);
 fn is_animated_key(key: &str) -> bool {
 	key.starts_with("anim:")
 		|| Cosmetic::parse(key).is_some_and(Cosmetic::animated)
@@ -3140,7 +3144,10 @@ mod tests {
 					"https://cdn.discordapp.com/stickers/7.png"
 				};
 				assert_eq!(super::cdn_url(&key).as_deref(), Some(expected));
-				assert_eq!(super::decode_edge(&key), ui::EMBED_EDGE);
+				// Stickers are 320 px, but their files need the larger embed limits.
+				let budget = super::budget(&key);
+				assert_eq!(budget.fit, 320);
+				assert_eq!(budget.canvas, Budget::legacy(ui::EMBED_EDGE).canvas);
 				assert!(super::disk_key(&key).unwrap().starts_with("embed-"));
 			}
 		}
@@ -3285,7 +3292,7 @@ mod tests {
 		{
 			assert_eq!(
 				super::cdn_url("emoji-9001").as_deref(),
-				Some("https://cdn.discordapp.com/emojis/9001.png?size=64")
+				Some("https://cdn.discordapp.com/emojis/9001.webp?size=48")
 			);
 			for key in [
 				"emoji-0",
