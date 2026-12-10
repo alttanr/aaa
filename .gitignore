@@ -1,14 +1,15 @@
 # Build output
 **/target/
+**/__pycache__/
 *.pdb
 # Local leftovers that are not source
 wt/
-serein-mods/logs/
-serein-mods/backups/
-serein-mods/state.json
+pheme-mods/logs/
+pheme-mods/backups/
+pheme-mods/state.json
 # Built programs are published separately
 *.exe
-!serein-src/**/*.exe
+!pheme-src/**/*.exe
 
 # Discord's own CSS, kept locally for reference only (their copyrighted code)
 discord-ref/

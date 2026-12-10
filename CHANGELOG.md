@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### Project tidy-up (no app change)
+- `.gitignore` now uses the `pheme-src` / `pheme-mods` folder names, so old build logs, patch backups and the local state file are no longer tracked. The files stay on disk.
+
 ### 1.2.7 (Patches 0133–0135)
 - **Sticker display fix (Patches 0133–0134):** Fixed `budget(key)` giving `anim:sticker-` / `embed:sticker-` the `256px` / `512 KB` avatar budget (`Budget::legacy(320) < ui::EMBED_EDGE`), which rejected 320x320 Discord stickers; raised `encoded_limit` for `embed:sticker-` to `MAX_ANIMATED_ENCODED`; and added a midpoint frame fallback in `render_lottie` when `in_point` (frame 0) is completely transparent.
 - **Lower idle & font RAM usage (Patch 0135):** Immediately purged transient CPU image buffers (`sources`, `fits`, and idle animation frames) when hidden to tray or minimized, and avoided duplicating heavy fallback font faces (CJK/Noto/default) in `fonts::add_on_accent`.
