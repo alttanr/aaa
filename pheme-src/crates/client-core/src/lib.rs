@@ -4596,7 +4596,9 @@ impl State {
 		self.permissions.forget_channels(removed);
 		for id in removed {
 			self.permissions.channels.remove(id);
-			self.end_voice_channel(*id);
+			if !self.placed_in(*id) {
+				self.end_voice_channel(*id);
+			}
 			self.read_state.forget(*id);
 			self.forget_direct_inbox(*id);
 		}

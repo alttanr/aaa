@@ -790,6 +790,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.1.8",
+		"2026-12-09 · Patch 0123",
+		&[
+			"Moved hidden/no-permission voice channel fix (0123): kept the active voice call alive when Event::Unavailable arrives for a channel Discord moved this device into (placed_in), preventing client-core from wiping the call before media connects.",
+		],
+	),
+	(
 		"1.1.7",
 		"2026-12-09 · Patches 0121–0122",
 		&[

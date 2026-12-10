@@ -1,0 +1,33 @@
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index 7c56fe9..9224e2e 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -4596,7 +4596,9 @@ impl State {
+ 		self.permissions.forget_channels(removed);
+ 		for id in removed {
+ 			self.permissions.channels.remove(id);
+-			self.end_voice_channel(*id);
++			if !self.placed_in(*id) {
++				self.end_voice_channel(*id);
++			}
+ 			self.read_state.forget(*id);
+ 			self.forget_direct_inbox(*id);
+ 		}
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index e0d2576..c8b821d 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -789,6 +789,13 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.1.8",
++		"2026-12-09 · Patch 0123",
++		&[
++			"Moved hidden/no-permission voice channel fix (0123): kept the active voice call alive when Event::Unavailable arrives for a channel Discord moved this device into (placed_in), preventing client-core from wiping the call before media connects.",
++		],
++	),
+ 	(
+ 		"1.1.7",
+ 		"2026-12-09 · Patches 0121–0122",

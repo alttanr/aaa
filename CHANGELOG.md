@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.1.8 (Patch 0123)
+- **Moved hidden/no-permission voice channel fix (Patch 0123):** `remove_channels` in `client-core` now preserves the active voice call when `self.placed_in(id)` is true, preventing `Event::Unavailable` for a moved-into hidden/locked channel from wiping `voice.active` and disconnecting the call.
+
 ### 1.1.7 (Patches 0121–0122)
 - **Cleaner Updates page (Patch 0121):** Removed the duplicate **Update log** section in Pheme builds, keeping only the in-app **Changelog**.
 - **Smooth window dragging & DWM performance fix (Patch 0122):** Restored primary-GPU selection on `Automatic` (eliminating cross-adapter iGPU→dGPU DWM copies) and switched `wgpu` surface presentation from synchronous 1-frame `Fifo` to `AutoVsync` with 2-frame latency.
