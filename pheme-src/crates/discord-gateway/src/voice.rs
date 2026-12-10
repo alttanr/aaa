@@ -107,6 +107,7 @@ impl Calls {
 		self.active = None;
 		self.active_guild = None;
 		self.active_session = None;
+		self.followed = None;
 		self.negotiation_server = None;
 		self.early_servers.clear();
 		self.session_confirmed = false;
@@ -146,6 +147,7 @@ impl Calls {
 			self.active = None;
 			self.active_guild = None;
 			self.active_session = None;
+			self.followed = None;
 			self.negotiation_server = None;
 			self.early_servers.clear();
 			self.session_confirmed = false;
@@ -436,6 +438,7 @@ impl Calls {
 				}
 				self.departing_session = None;
 				self.active = Some((channel, request));
+				self.followed = None;
 				self.stream = None;
 				self.watches.clear();
 				self.active_guild = guild;
@@ -453,6 +456,7 @@ impl Calls {
 					self.active = None;
 					self.active_guild = None;
 					self.active_session = None;
+					self.followed = None;
 					self.negotiation_server = None;
 					self.early_servers.clear();
 					self.session_confirmed = false;
@@ -474,6 +478,7 @@ impl Calls {
 					return Ok(None);
 				}
 				self.departing = self.active.take();
+				self.followed = None;
 				self.departing_session = self
 					.active_session
 					.take()
@@ -1157,6 +1162,7 @@ impl Calls {
 			let (channel, request) = self.active.take().expect("confirmed active call");
 			self.active_guild = None;
 			self.active_session = None;
+			self.followed = None;
 			self.negotiation_server = None;
 			self.early_servers.clear();
 			self.session_confirmed = false;
@@ -1213,6 +1219,7 @@ impl Calls {
 			self.active = None;
 			self.active_guild = None;
 			self.active_session = None;
+			self.followed = None;
 			self.negotiation_server = None;
 			self.early_servers.clear();
 			self.session_confirmed = false;

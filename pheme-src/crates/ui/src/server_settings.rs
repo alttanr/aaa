@@ -14,6 +14,7 @@ enum Page {
 	Profile,
 	Engagement,
 	Safety,
+	Boosts,
 	Emoji,
 	Stickers,
 	Members,
@@ -21,6 +22,8 @@ enum Page {
 	Invites,
 	Integrations,
 	AuditLog,
+	AutoMod,
+	Bans,
 }
 impl Page {
 	/// Title and supporting line of the pages laid out here; the other pages head themselves.
@@ -44,6 +47,7 @@ impl Page {
 	fn allowed(self, state: &State, guild: Id) -> bool {
 		match self {
 			Self::Profile | Self::Engagement | Self::Safety => state.can_manage_guild(guild),
+			Self::Boosts => true,
 			Self::Emoji => state.can_open_emoji_settings(guild),
 			Self::Stickers => state.can_open_sticker_settings(guild),
 			Self::Members => state.can_open_member_settings(guild),
@@ -51,6 +55,8 @@ impl Page {
 			Self::Invites => state.can_open_invite_settings(guild),
 			Self::Integrations => state.can_open_integration_settings(guild),
 			Self::AuditLog => state.can_open_audit_log_settings(guild),
+			Self::AutoMod => state.can_manage_guild(guild),
+			Self::Bans => state.can_open_member_settings(guild) || state.can_manage_guild(guild),
 		}
 	}
 	fn label(self) -> &'static str {
@@ -58,6 +64,7 @@ impl Page {
 			Self::Profile => "server-settings-page-profile",
 			Self::Engagement => "server-settings-page-engagement",
 			Self::Safety => "server-settings-page-safety",
+			Self::Boosts => "Server Boosts",
 			Self::Emoji => "server-settings-page-emoji",
 			Self::Stickers => "server-settings-page-stickers",
 			Self::Members => "server-settings-page-members",
@@ -65,6 +72,8 @@ impl Page {
 			Self::Invites => "server-settings-page-invites",
 			Self::Integrations => "server-settings-page-integrations",
 			Self::AuditLog => "server-settings-page-audit-log",
+			Self::AutoMod => "AutoMod",
+			Self::Bans => "Bans",
 		}
 	}
 }
@@ -596,10 +605,11 @@ impl Editor {
 		avatars: &mut Avatars,
 		commands: &mut Vec<Command>,
 	) {
-		const PAGES: [Page; 10] = [
+		const PAGES: [Page; 13] = [
 			Page::Profile,
 			Page::Engagement,
 			Page::Safety,
+			Page::Boosts,
 			Page::Emoji,
 			Page::Stickers,
 			Page::Members,
@@ -607,6 +617,8 @@ impl Editor {
 			Page::Invites,
 			Page::Integrations,
 			Page::AuditLog,
+			Page::AutoMod,
+			Page::Bans,
 		];
 		let colors = design::palette(ui);
 		if compact {
@@ -844,6 +856,18 @@ impl Editor {
 		match self.page {
 			Page::AuditLog => {
 				self.audit_log.show(ui, state, guild, avatars, commands);
+				return;
+			}
+			Page::AutoMod => {
+				crate::mods::show_guild_automod(ui, guild);
+				return;
+			}
+			Page::Bans => {
+				crate::mods::show_guild_bans(ui, guild);
+				return;
+			}
+			Page::Boosts => {
+				crate::mods::show_guild_boosts(ui, guild);
 				return;
 			}
 			Page::Integrations => {
@@ -1306,13 +1330,16 @@ fn pending_page(ui: &mut egui::Ui, page: Page, guild: Id) {
 		Page::Engagement => pending_engagement(ui, label),
 		Page::Safety => pending_safety(ui, label),
 		// These pages load their own data and sketch it themselves.
-		Page::Emoji
+		Page::Boosts
+		| Page::Emoji
 		| Page::Stickers
 		| Page::Members
 		| Page::Roles
 		| Page::Invites
 		| Page::Integrations
-		| Page::AuditLog => {}
+		| Page::AuditLog
+		| Page::AutoMod
+		| Page::Bans => {}
 	}
 }
 

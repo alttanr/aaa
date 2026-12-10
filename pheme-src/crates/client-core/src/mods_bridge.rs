@@ -21,6 +21,35 @@ pub enum Request {
 	VoiceStart,
 	/// VoiceMessages: stop; send the recording to `channel`, or discard it with `None`.
 	VoiceStop { channel: Option<Id> },
+	/// Server Bans: load banned members for `guild`.
+	GuildBans(Id),
+	/// Server Bans: unban `user` from `guild`.
+	UnbanUser { guild: Id, user: Id },
+	/// AutoMod: load auto-moderation rules for `guild`.
+	AutoModRules(Id),
+	/// AutoMod: toggle an auto-moderation rule on or off.
+	ToggleAutoMod { guild: Id, rule: Id, enabled: bool },
+	/// AutoMod: create a keyword block rule.
+	CreateAutoMod { guild: Id, name: String, keywords: Vec<String> },
+	/// AutoMod: delete an auto-moderation rule.
+	DeleteAutoMod { guild: Id, rule: Id },
+	/// Server Boosts: load boost tier, count, and user's boost slots.
+	GuildBoosts(Id),
+	/// Server Boosts: apply a boost slot to `guild`.
+	ApplyBoost { guild: Id, slot: Id },
+	/// Server Boosts: remove a boost slot from `guild`.
+	RemoveBoost { guild: Id, slot: Id },
+	/// Scheduled Events: load upcoming events for `guild`.
+	ScheduledEvents(Id),
+	/// Scheduled Events: RSVP interested/uninterested.
+	RsvpEvent { guild: Id, event: Id, interested: bool },
+	/// Scheduled Events: delete/cancel an event.
+	DeleteEvent { guild: Id, event: Id },
+	/// Profile: update banner (data URI or null) and/or Nitro two-color theme.
+	SetProfileExtras {
+		banner: Option<Option<String>>,
+		theme_colors: Option<Option<[u32; 2]>>,
+	},
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +105,41 @@ pub struct Playback {
 	pub repeat: Repeat,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuildBan {
+	pub user_id: Id,
+	pub username: String,
+	pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoModRule {
+	pub id: Id,
+	pub name: String,
+	pub enabled: bool,
+	pub trigger_type: u8,
+	pub keywords: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuildBoostInfo {
+	pub tier: u8,
+	pub count: u32,
+	pub guild_slot_ids: Vec<Id>,
+	pub free_slot_ids: Vec<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledEvent {
+	pub id: Id,
+	pub name: String,
+	pub description: String,
+	pub start_time: String,
+	pub location: String,
+	pub user_count: u32,
+	pub interested: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Response {
 	Sessions(Result<Vec<Session>, String>),
@@ -87,6 +151,15 @@ pub enum Response {
 	DecorImage(String, Option<Image>),
 	VoiceStarted(Result<(), String>),
 	VoiceSent(Result<(), String>),
+	GuildBans(Id, Result<Vec<GuildBan>, String>),
+	Unbanned(Id, Id, Result<(), String>),
+	AutoModRules(Id, Result<Vec<AutoModRule>, String>),
+	AutoModDone(Id, Result<(), String>),
+	GuildBoosts(Id, Result<GuildBoostInfo, String>),
+	BoostDone(Id, Result<(), String>),
+	ScheduledEvents(Id, Result<Vec<ScheduledEvent>, String>),
+	EventDone(Id, Result<(), String>),
+	ProfileExtrasSaved(Result<(), String>),
 }
 
 use std::collections::VecDeque;

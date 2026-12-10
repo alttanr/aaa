@@ -113,6 +113,50 @@ async fn handle(api: &discord_api::DiscordApi, ctx: &eframe::egui::Context, requ
 			Response::DecorImage(hash, image)
 		}
 		Request::VoiceStart | Request::VoiceStop { .. } => return,
+		Request::GuildBans(guild) => Response::GuildBans(guild, mods::guild_bans(api, guild).await),
+		Request::UnbanUser { guild, user } => {
+			Response::Unbanned(guild, user, mods::unban_user(api, guild, user).await)
+		}
+		Request::AutoModRules(guild) => {
+			Response::AutoModRules(guild, mods::automod_rules(api, guild).await)
+		}
+		Request::ToggleAutoMod {
+			guild,
+			rule,
+			enabled,
+		} => Response::AutoModDone(guild, mods::toggle_automod(api, guild, rule, enabled).await),
+		Request::CreateAutoMod {
+			guild,
+			name,
+			keywords,
+		} => Response::AutoModDone(guild, mods::create_automod(api, guild, name, keywords).await),
+		Request::DeleteAutoMod { guild, rule } => {
+			Response::AutoModDone(guild, mods::delete_automod(api, guild, rule).await)
+		}
+		Request::GuildBoosts(guild) => {
+			Response::GuildBoosts(guild, mods::guild_boosts(api, guild).await)
+		}
+		Request::ApplyBoost { guild, slot } => {
+			Response::BoostDone(guild, mods::apply_boost(api, guild, slot).await)
+		}
+		Request::RemoveBoost { guild, slot } => {
+			Response::BoostDone(guild, mods::remove_boost(api, guild, slot).await)
+		}
+		Request::ScheduledEvents(guild) => {
+			Response::ScheduledEvents(guild, mods::scheduled_events(api, guild).await)
+		}
+		Request::RsvpEvent {
+			guild,
+			event,
+			interested,
+		} => Response::EventDone(guild, mods::rsvp_event(api, guild, event, interested).await),
+		Request::DeleteEvent { guild, event } => {
+			Response::EventDone(guild, mods::delete_event(api, guild, event).await)
+		}
+		Request::SetProfileExtras {
+			banner,
+			theme_colors,
+		} => Response::ProfileExtrasSaved(mods::set_profile_extras(api, banner, theme_colors).await),
 	};
 	reply_now(ctx, response);
 }

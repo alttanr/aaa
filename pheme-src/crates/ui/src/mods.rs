@@ -345,7 +345,10 @@ fn relationships(
 
 // ---- Shared state for the network mods -----------------------------------------------------------
 
-use client_core::mods_bridge::{self, Playback, Repeat, Request, Response, Session, SpotifyCommand};
+use client_core::mods_bridge::{
+	self, AutoModRule, GuildBan, GuildBoostInfo, Playback, Repeat, Request, Response,
+	ScheduledEvent, Session, SpotifyCommand,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -382,6 +385,19 @@ struct Mods {
 	decor_textures: BTreeMap<String, Option<egui::TextureHandle>>,
 	// VoiceMessages
 	voice: Voice,
+	// Server Bans, AutoMod, Boosts, Events
+	bans: BTreeMap<model::Id, Result<Vec<GuildBan>, String>>,
+	bans_loading: BTreeSet<model::Id>,
+	ban_search: String,
+	automod: BTreeMap<model::Id, Result<Vec<AutoModRule>, String>>,
+	automod_loading: BTreeSet<model::Id>,
+	automod_name: String,
+	automod_keywords: String,
+	boosts: BTreeMap<model::Id, Result<GuildBoostInfo, String>>,
+	boosts_loading: BTreeSet<model::Id>,
+	events: BTreeMap<model::Id, Result<Vec<ScheduledEvent>, String>>,
+	events_loading: BTreeSet<model::Id>,
+	active_guild: Option<model::Id>,
 }
 
 static MODS: LazyLock<Mutex<Mods>> = LazyLock::new(Default::default);
@@ -418,6 +434,10 @@ pub(crate) fn frame(
 	}
 	let now = Instant::now();
 	let account = state.user.as_ref().map(|user| user.id);
+	mods.active_guild = state
+		.selected
+		.and_then(|id| state.channel(id))
+		.and_then(|c| c.guild);
 	if mods.account != account {
 		mods.account = account;
 		mods.known_sessions = None;
@@ -567,6 +587,59 @@ fn apply(mods: &mut Mods, ctx: &egui::Context, response: Response, toasts: &mut 
 				Err(error) => toasts.push(Level::Error, format!("Voice message not sent: {error}")),
 			}
 		}
+		Response::GuildBans(guild, res) => {
+			mods.bans_loading.remove(&guild);
+			mods.bans.insert(guild, res);
+		}
+		Response::Unbanned(guild, user, res) => match res {
+			Ok(()) => {
+				if let Some(Ok(list)) = mods.bans.get_mut(&guild) {
+					list.retain(|b| b.user_id != user);
+				}
+				toasts.push(Level::Success, "User unbanned");
+			}
+			Err(error) => toasts.push(Level::Error, format!("Could not unban: {error}")),
+		},
+		Response::AutoModRules(guild, res) => {
+			mods.automod_loading.remove(&guild);
+			mods.automod.insert(guild, res);
+		}
+		Response::AutoModDone(guild, res) => {
+			match res {
+				Ok(()) => toasts.push(Level::Success, "AutoMod updated"),
+				Err(error) => toasts.push(Level::Error, format!("AutoMod failed: {error}")),
+			}
+			mods.automod_loading.insert(guild);
+			mods_bridge::request(Request::AutoModRules(guild));
+		}
+		Response::GuildBoosts(guild, res) => {
+			mods.boosts_loading.remove(&guild);
+			mods.boosts.insert(guild, res);
+		}
+		Response::BoostDone(guild, res) => {
+			match res {
+				Ok(()) => toasts.push(Level::Success, "Server Boost updated"),
+				Err(error) => toasts.push(Level::Error, format!("Boost failed: {error}")),
+			}
+			mods.boosts_loading.insert(guild);
+			mods_bridge::request(Request::GuildBoosts(guild));
+		}
+		Response::ScheduledEvents(guild, res) => {
+			mods.events_loading.remove(&guild);
+			mods.events.insert(guild, res);
+		}
+		Response::EventDone(guild, res) => {
+			match res {
+				Ok(()) => toasts.push(Level::Success, "Event updated"),
+				Err(error) => toasts.push(Level::Error, format!("Event failed: {error}")),
+			}
+			mods.events_loading.insert(guild);
+			mods_bridge::request(Request::ScheduledEvents(guild));
+		}
+		Response::ProfileExtrasSaved(res) => match res {
+			Ok(()) => toasts.push(Level::Success, "Profile banner / theme saved"),
+			Err(error) => toasts.push(Level::Error, format!("Profile update failed: {error}")),
+		},
 	}
 }
 
@@ -714,6 +787,10 @@ fn window(mods: &mut Mods, ctx: &egui::Context) {
 			ui.label(
 				"To log a device out, use Discord's own Devices settings: Discord can ask for 				 your password or 2FA code there, which Pheme can't answer.",
 			);
+			if let Some(guild) = mods.active_guild {
+				ui.separator();
+				show_events_section(ui, mods, guild, true);
+			}
 		});
 	mods.window_open = open;
 }
@@ -1285,6 +1362,268 @@ pub(crate) fn dismiss_last_voice() {
 	let account = tracker.account;
 	tracker.saved = None;
 	write_last_voice_to_sessions(account, None);
+}
+
+// ---- Server Settings & Scheduled Events UI --------------------------------------------------------
+
+fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can_manage: bool) {
+	ui.horizontal(|ui| {
+		ui.heading("Scheduled Events");
+		if ui.button("Refresh").clicked() && !mods.events_loading.contains(&guild) {
+			mods.events_loading.insert(guild);
+			mods_bridge::request(Request::ScheduledEvents(guild));
+		}
+	});
+	if !mods.events.contains_key(&guild) && !mods.events_loading.contains(&guild) {
+		mods.events_loading.insert(guild);
+		mods_bridge::request(Request::ScheduledEvents(guild));
+	}
+	if mods.events_loading.contains(&guild) && !mods.events.contains_key(&guild) {
+		ui.label("Loading scheduled events...");
+		return;
+	}
+	match mods.events.get(&guild) {
+		Some(Ok(list)) if list.is_empty() => {
+			ui.label("No upcoming scheduled events in this server.");
+		}
+		Some(Ok(list)) => {
+			for ev in list {
+				ui.group(|ui| {
+					ui.strong(&ev.name);
+					if !ev.start_time.is_empty() {
+						ui.small(format!("Starts: {}", ev.start_time));
+					}
+					if !ev.location.is_empty() {
+						ui.small(format!("Where: {}", ev.location));
+					}
+					if !ev.description.is_empty() {
+						ui.label(&ev.description);
+					}
+					ui.horizontal(|ui| {
+						ui.small(format!("{} interested", ev.user_count));
+						if ui.button("Interested").clicked() {
+							mods_bridge::request(Request::RsvpEvent {
+								guild,
+								event: ev.id,
+								interested: true,
+							});
+						}
+						if ui.button("Uninterested").clicked() {
+							mods_bridge::request(Request::RsvpEvent {
+								guild,
+								event: ev.id,
+								interested: false,
+							});
+						}
+						if can_manage && ui.button("Delete").clicked() {
+							mods_bridge::request(Request::DeleteEvent {
+								guild,
+								event: ev.id,
+							});
+						}
+					});
+				});
+			}
+		}
+		Some(Err(err)) => {
+			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
+		}
+		None => {}
+	}
+}
+
+pub(crate) fn show_guild_bans(ui: &mut egui::Ui, guild: model::Id) {
+	let mut mods = mods();
+	ui.horizontal(|ui| {
+		ui.heading("Server Bans");
+		if ui.button("Refresh").clicked() && !mods.bans_loading.contains(&guild) {
+			mods.bans_loading.insert(guild);
+			mods_bridge::request(Request::GuildBans(guild));
+		}
+	});
+	ui.horizontal(|ui| {
+		ui.label("Filter:");
+		ui.text_edit_singleline(&mut mods.ban_search);
+	});
+	if !mods.bans.contains_key(&guild) && !mods.bans_loading.contains(&guild) {
+		mods.bans_loading.insert(guild);
+		mods_bridge::request(Request::GuildBans(guild));
+	}
+	if mods.bans_loading.contains(&guild) && !mods.bans.contains_key(&guild) {
+		ui.label("Loading bans...");
+		return;
+	}
+	let query = mods.ban_search.trim().to_ascii_lowercase();
+	match mods.bans.get(&guild) {
+		Some(Ok(list)) if list.is_empty() => {
+			ui.label("No banned users.");
+		}
+		Some(Ok(list)) => {
+			let mut unban_target = None;
+			egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+				for ban in list {
+					if !query.is_empty()
+						&& !ban.username.to_ascii_lowercase().contains(&query)
+						&& !ban.reason.to_ascii_lowercase().contains(&query)
+					{
+						continue;
+					}
+					ui.group(|ui| {
+						ui.horizontal(|ui| {
+							ui.vertical(|ui| {
+								ui.strong(&ban.username);
+								if !ban.reason.is_empty() {
+									ui.small(format!("Reason: {}", ban.reason));
+								}
+							});
+							if ui.button("Unban").clicked() {
+								unban_target = Some(ban.user_id);
+							}
+						});
+					});
+				}
+			});
+			if let Some(user) = unban_target {
+				mods_bridge::request(Request::UnbanUser { guild, user });
+			}
+		}
+		Some(Err(err)) => {
+			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
+		}
+		None => {}
+	}
+}
+
+pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
+	let mut mods = mods();
+	ui.horizontal(|ui| {
+		ui.heading("AutoMod Rules");
+		if ui.button("Refresh").clicked() && !mods.automod_loading.contains(&guild) {
+			mods.automod_loading.insert(guild);
+			mods_bridge::request(Request::AutoModRules(guild));
+		}
+	});
+	ui.group(|ui| {
+		ui.strong("Create Keyword Rule");
+		ui.horizontal(|ui| {
+			ui.label("Name:");
+			ui.text_edit_singleline(&mut mods.automod_name);
+		});
+		ui.horizontal(|ui| {
+			ui.label("Keywords (comma-separated):");
+			ui.text_edit_singleline(&mut mods.automod_keywords);
+		});
+		let can_create =
+			!mods.automod_name.trim().is_empty() && !mods.automod_keywords.trim().is_empty();
+		if ui.add_enabled(can_create, egui::Button::new("Create Rule")).clicked() {
+			let name = mods.automod_name.trim().to_owned();
+			let keywords: Vec<String> = mods
+				.automod_keywords
+				.split(',')
+				.map(str::trim)
+				.filter(|s| !s.is_empty())
+				.map(str::to_owned)
+				.collect();
+			if !keywords.is_empty() {
+				mods_bridge::request(Request::CreateAutoMod {
+					guild,
+					name,
+					keywords,
+				});
+				mods.automod_name.clear();
+				mods.automod_keywords.clear();
+			}
+		}
+	});
+	if !mods.automod.contains_key(&guild) && !mods.automod_loading.contains(&guild) {
+		mods.automod_loading.insert(guild);
+		mods_bridge::request(Request::AutoModRules(guild));
+	}
+	if mods.automod_loading.contains(&guild) && !mods.automod.contains_key(&guild) {
+		ui.label("Loading AutoMod rules...");
+		return;
+	}
+	match mods.automod.get(&guild) {
+		Some(Ok(list)) if list.is_empty() => {
+			ui.label("No AutoMod rules configured.");
+		}
+		Some(Ok(list)) => {
+			egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+				for rule in list {
+					ui.group(|ui| {
+						ui.horizontal(|ui| {
+							ui.strong(&rule.name);
+							let toggle_label = if rule.enabled { "Disable" } else { "Enable" };
+							if ui.button(toggle_label).clicked() {
+								mods_bridge::request(Request::ToggleAutoMod {
+									guild,
+									rule: rule.id,
+									enabled: !rule.enabled,
+								});
+							}
+							if ui.button("Delete").clicked() {
+								mods_bridge::request(Request::DeleteAutoMod {
+									guild,
+									rule: rule.id,
+								});
+							}
+						});
+						if !rule.keywords.is_empty() {
+							ui.small(format!("Keywords: {}", rule.keywords.join(", ")));
+						}
+					});
+				}
+			});
+		}
+		Some(Err(err)) => {
+			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
+		}
+		None => {}
+	}
+}
+
+pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
+	let mut mods = mods();
+	ui.horizontal(|ui| {
+		ui.heading("Server Boosts");
+		if ui.button("Refresh").clicked() && !mods.boosts_loading.contains(&guild) {
+			mods.boosts_loading.insert(guild);
+			mods_bridge::request(Request::GuildBoosts(guild));
+		}
+	});
+	if !mods.boosts.contains_key(&guild) && !mods.boosts_loading.contains(&guild) {
+		mods.boosts_loading.insert(guild);
+		mods_bridge::request(Request::GuildBoosts(guild));
+	}
+	if mods.boosts_loading.contains(&guild) && !mods.boosts.contains_key(&guild) {
+		ui.label("Loading boost status...");
+		return;
+	}
+	match mods.boosts.get(&guild) {
+		Some(Ok(info)) => {
+			ui.label(format!("Current Level: Tier {} ({} boosts)", info.tier, info.count));
+			ui.small("Tier 1 (2 boosts): 100 emoji, 128 kbps audio, custom invite background");
+			ui.small("Tier 2 (7 boosts): 150 emoji, 256 kbps audio, 50 MB uploads, server banner");
+			ui.small("Tier 3 (14 boosts): 250 emoji, 384 kbps audio, 100 MB uploads, vanity URL");
+			ui.add_space(6.0);
+			ui.horizontal(|ui| {
+				if let Some(&slot) = info.free_slot_ids.first()
+					&& ui.button(format!("Boost This Server ({} free)", info.free_slot_ids.len())).clicked()
+				{
+					mods_bridge::request(Request::ApplyBoost { guild, slot });
+				}
+				if let Some(&sub_id) = info.guild_slot_ids.first()
+					&& ui.button(format!("Remove My Boost ({} active)", info.guild_slot_ids.len())).clicked()
+				{
+					mods_bridge::request(Request::RemoveBoost { guild, slot: sub_id });
+				}
+			});
+		}
+		Some(Err(err)) => {
+			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
+		}
+		None => {}
+	}
 }
 
 #[cfg(test)]

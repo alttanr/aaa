@@ -410,6 +410,8 @@ fn main() -> eframe::Result {
 	let mut instance = if demo {
 		platform::single_instance::Instance::default()
 	} else {
+		#[cfg(target_os = "windows")]
+		let _ = platform::url_protocol::register_discord_protocol();
 		match platform::single_instance::claim() {
 			platform::single_instance::Launch::Primary(instance) => instance,
 			platform::single_instance::Launch::Forwarded => return Ok(()),
@@ -1244,6 +1246,7 @@ struct Desktop {
 	app_menu: Option<(platform::app_menu::AppMenu, ui::i18n::Language)>,
 	/// Show requests from later launches and macOS Dock reopens.
 	instance: platform::single_instance::Instance,
+	pending_discord_link: Option<platform::url_protocol::DiscordLink>,
 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
 	#[cfg(feature = "demo")]
 	demo_typing: bool,
@@ -2966,6 +2969,9 @@ impl Desktop {
 			#[cfg(target_os = "macos")]
 			app_menu,
 			instance: Default::default(),
+			pending_discord_link: std::env::args()
+				.skip(1)
+				.find_map(|arg| platform::url_protocol::parse_discord_url(&arg)),
 			hotkeys,
 			ptt_release: None,
 			ptt_chords: (true, Vec::new()),
@@ -6013,6 +6019,20 @@ impl Desktop {
 				&& let Some(connection) = &self.connection
 			{
 				connection.gateway_recovered();
+			}
+			if ready
+				&& let Some(link) = self.pending_discord_link.take()
+			{
+				match link {
+					platform::url_protocol::DiscordLink::Channel { channel, .. } => {
+						if let Some(cmd) = self.state.select(model::Id(channel)) {
+							self.command(cmd);
+						}
+					}
+					platform::url_protocol::DiscordLink::Invite(code) => {
+						self.messaging.open_rpc_invite(self.state.generation, code);
+					}
+				}
 			}
 			let confirmed_channel = confirmed_recovery_channel(&self.state, &event.event);
 			let deleted_shortcut = match &event.event {

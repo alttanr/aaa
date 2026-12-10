@@ -790,6 +790,15 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.0",
+		"2026-12-09 · Patch 0126",
+		&[
+			"Encrypted saved logins (0126): wrapped Windows Credential Manager tokens in per-user DPAPI + app entropy (CryptProtectData/CryptUnprotectData) and disabled plaintext token fallback on Windows.",
+			"New Server & Profile features (0126): added Server Settings > Bans (view/filter/unban), AutoMod (list/toggle/create/delete keyword rules), Server Boosts (tier/count/apply/remove), Scheduled Events (in Pheme Mods), Profile Theme two-color Nitro gradient & Banner removal, and discord:// deep-link protocol handler.",
+			"Obscure bug & interaction fixes (0126): fixed GUILD_MEMBER_UPDATE role updates dropped when timeout_until is absent, cleared Calls::followed on leave/reset/takeover, fixed BetterDiscord CSS parser (@import strings, @media blocks, data: URLs, descendant selectors), allowed modifier/F-key voice shortcuts while typing, excluded hidden channels from admits in CHANNEL_CREATE/UPDATE/GUILD_CREATE, preserved guild name/icon/banner on GUILD_CREATE refresh, filtered # channel autocomplete by can_view + voice/stage channels, and reserved :emoji: autocomplete slots for standard Unicode emojis.",
+		],
+	),
+	(
 		"1.1.9",
 		"2026-12-09 · Patch 0125",
 		&[

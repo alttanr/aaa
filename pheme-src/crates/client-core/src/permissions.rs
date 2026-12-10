@@ -407,7 +407,7 @@ impl Permissions {
 				if let Patch::Value(roles) = roles {
 					if let Some(member) = &mut guild.member {
 						member.roles = roles;
-					} else if !matches!(timeout_until, Patch::Absent) {
+					} else {
 						guild.member = Some(p::Member {
 							roles,
 							timeout_until: None,

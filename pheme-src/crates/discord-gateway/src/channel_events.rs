@@ -136,15 +136,16 @@ pub(super) fn admit_call(channel: &Channel, guilds: &BTreeSet<Id>, calls: &mut C
 pub(super) fn create(
 	bytes: &[u8],
 	inbox: &mut Inbox,
-) -> Result<(Event, Option<Id>, Option<Id>), Failure> {
+) -> Result<(Event, Option<Id>, Option<Id>, bool), Failure> {
 	let channel: ChannelDto = decode(bytes).map_err(|_| Failure::Protocol)?;
+	let admit = !channel.is_obfuscated();
 	if !inbox.observe(&channel) {
-		return Ok((created(channel), None, None));
+		return Ok((created(channel), None, None, admit));
 	}
 	let visible = !channel.is_obfuscated();
 	let request = (visible && channel.pending_message_request()).then_some(channel.id);
 	let spam = (visible && channel.pending_spam_direct()).then_some(channel.id);
-	Ok((created(channel), request, spam))
+	Ok((created(channel), request, spam, admit))
 }
 
 pub(super) fn permission_metadata(bytes: &[u8], user: Id) -> Result<Option<Event>, Failure> {
@@ -173,6 +174,7 @@ pub(super) fn created(channel: ChannelDto) -> Event {
 
 pub(super) struct Update {
 	pub restored: Option<Channel>,
+	pub admit_call: bool,
 	pub event: Event,
 	pub message_request: Option<(Id, bool)>,
 	pub spam_direct: Option<(Id, bool)>,
@@ -202,6 +204,7 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
 		}
 		return Ok(Update {
 			restored: Some(restored),
+			admit_call: false,
 			event: Event::ChannelChanged(changed),
 			message_request,
 			spam_direct,
@@ -210,6 +213,7 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
 	if patch.is_obfuscated() {
 		return Ok(Update {
 			restored: None,
+			admit_call: false,
 			event: Event::Unavailable(patch.id),
 			message_request,
 			spam_direct,
@@ -230,6 +234,7 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
 		.map(ChannelDto::into_model);
 	Ok(Update {
 		restored,
+		admit_call: true,
 		event: Event::ChannelChanged(patch.into_model()),
 		message_request,
 		spam_direct,
@@ -288,15 +293,16 @@ mod tests {
 		// whether it arrives hidden or turns hidden; a hidden thread still goes away.
 		assert!(matches!(
 			create(hidden, &mut Inbox::default()).unwrap(),
-			(Event::ChannelCreated(ref c), None, None) if c.id == Id(3)
+			(Event::ChannelCreated(ref c), None, None, false) if c.id == Id(3)
 		));
 		let update = super::update(hidden, &mut Inbox::default()).unwrap();
+		assert!(!update.admit_call);
 		assert!(matches!(update.event, Event::ChannelChanged(ref p) if p.id == Id(3)));
 		assert_eq!(update.restored.unwrap().id, Id(3));
 		let thread = br#"{"id":"4","guild_id":"1","parent_id":"3","type":11,"flags":131072}"#;
 		assert!(matches!(
 			create(thread, &mut Inbox::default()).unwrap(),
-			(Event::Unavailable(Id(4)), None, None)
+			(Event::Unavailable(Id(4)), None, None, false)
 		));
 		let permissions = permission_metadata(hidden, Id(9)).unwrap().unwrap();
 		assert!(matches!(
@@ -313,7 +319,7 @@ mod tests {
 				&mut Inbox::default()
 			)
 			.unwrap(),
-			(Event::ChannelCreated(_), None, None)
+			(Event::ChannelCreated(_), None, None, true)
 		));
 		for flags in ["", ",\"flags\":0", ",\"flags\":16"] {
 			let body = format!(r#"{{"id":"3","guild_id":"1","type":0,"name":"Restored"{flags}}}"#);

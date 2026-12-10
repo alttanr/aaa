@@ -50,7 +50,10 @@ pub fn parse_css_package_with_extras(bytes: &[u8], extra_css: &[Vec<u8>]) -> Res
 	dark_vars.extend(td);
 	light_vars.extend(tl.clone());
 
-	let has_bg_url = extract_background_image_url(bytes).is_some();
+	let has_bg_url = extract_background_image_url(bytes).is_some()
+		|| extra_css
+			.iter()
+			.any(|extra| extract_background_image_url(extra).is_some());
 
 	let mut merged_dark = root_vars.clone();
 	merged_dark.extend(dark_vars);
@@ -96,20 +99,38 @@ pub fn extract_import_urls(bytes: &[u8]) -> Vec<String> {
 		return Vec::new();
 	};
 	let cleaned = strip_css_comments(text);
+	let lower = cleaned.to_ascii_lowercase();
 	let mut urls = Vec::new();
-	for line in cleaned.lines() {
-		let trimmed = line.trim();
-		if !trimmed.to_ascii_lowercase().starts_with("@import") {
-			continue;
-		}
-		if let Some(url) = extract_url_token(trimmed)
+	let mut pos = 0usize;
+	while let Some(rel) = lower[pos..].find("@import") {
+		let start = pos + rel + "@import".len();
+		let rest = &cleaned[start..];
+		let end = rest.find(';').unwrap_or(rest.len());
+		let stmt = rest[..end].trim();
+		let url = extract_url_token(stmt).or_else(|| extract_quoted_token(stmt));
+		if let Some(url) = url
 			&& url.starts_with("https://")
-			&& urls.len() < 4
+			&& !urls.contains(&url)
 		{
 			urls.push(url);
+			if urls.len() >= 4 {
+				break;
+			}
 		}
+		pos = start + end.min(rest.len());
 	}
 	urls
+}
+
+fn extract_quoted_token(stmt: &str) -> Option<String> {
+	let first = stmt.chars().next()?;
+	if first != '"' && first != '\'' {
+		return None;
+	}
+	let rest = &stmt[first.len_utf8()..];
+	let end = rest.find(first)?;
+	let inner = rest[..end].trim();
+	(!inner.is_empty()).then(|| inner.to_owned())
 }
 
 pub fn extract_background_image_url(bytes: &[u8]) -> Option<String> {
@@ -226,26 +247,46 @@ fn strip_css_comments(text: &str) -> String {
 	out
 }
 
-/// Classify a CSS selector cleanly, including `:is(.theme-dark, .theme-light .theme-dark)`.
+/// Classify a CSS selector cleanly, including `:is(.theme-dark, .theme-light .theme-dark)`
+/// and comma-separated selectors like `:root, .theme-dark` or `.theme-dark, .theme-light`.
 fn classify_selector(selector: &str) -> Option<u8> {
 	let s = selector.trim().to_ascii_lowercase();
-	// Check the primary branch inside `:is(first, ...)` or first comma-separated selector.
-	let primary = s
+	let inner = s
 		.strip_prefix(":is(")
-		.and_then(|rest| rest.split(',').next())
-		.unwrap_or_else(|| s.split(',').next().unwrap_or(&s))
-		.trim();
-	if primary.contains(".theme-darker")
-		|| primary.contains(".theme-midnight")
-		|| primary.contains(".theme-dark")
-	{
-		Some(1)
-	} else if primary.contains(".theme-light") {
-		Some(2)
-	} else if primary.contains(":root") || primary.contains("body") || primary.contains("html") {
-		Some(0)
-	} else {
-		None
+		.and_then(|rest| rest.strip_suffix(')'))
+		.unwrap_or(&s);
+	let mut has_dark = false;
+	let mut has_light = false;
+	let mut has_root = false;
+	for branch in inner.split(',') {
+		let b = branch.trim();
+		let dark_pos = [".theme-darker", ".theme-midnight", ".theme-dark"]
+			.into_iter()
+			.filter_map(|pat| b.rfind(pat))
+			.max();
+		let light_pos = b.rfind(".theme-light");
+		match (dark_pos, light_pos) {
+			(Some(d), Some(l)) => {
+				if l > d {
+					has_light = true;
+				} else {
+					has_dark = true;
+				}
+			}
+			(Some(_), None) => has_dark = true,
+			(None, Some(_)) => has_light = true,
+			(None, None) => {
+				if b.contains(":root") || b.contains("body") || b.contains("html") {
+					has_root = true;
+				}
+			}
+		}
+	}
+	match (has_dark, has_light, has_root) {
+		(true, false, _) => Some(1),
+		(false, true, _) => Some(2),
+		(true, true, _) | (false, false, true) => Some(0),
+		(false, false, false) => None,
 	}
 }
 
@@ -264,35 +305,74 @@ fn extract_css_vars(
 	let bytes = cleaned.as_bytes();
 	let mut i = 0;
 	let mut sel_start = 0;
-	let mut depth = 0usize;
-	let mut active_target: Option<u8> = None; // 0=root, 1=dark, 2=light
-	let mut block_start = 0;
+	let mut scope_stack: Vec<(bool, Option<u8>, usize)> = Vec::new();
+	let mut quote: Option<u8> = None;
+	let mut url_parens = 0usize;
 
 	while i < bytes.len() {
-		match bytes[i] {
+		let b = bytes[i];
+		if let Some(q) = quote {
+			if b == b'\\' && i + 1 < bytes.len() {
+				i += 2;
+				continue;
+			}
+			if b == q {
+				quote = None;
+			}
+			i += 1;
+			continue;
+		}
+		if b == b'"' || b == b'\'' {
+			quote = Some(b);
+			i += 1;
+			continue;
+		}
+		if url_parens == 0
+			&& bytes[i..].len() >= 4
+			&& bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
+		{
+			url_parens = 1;
+			i += 4;
+			continue;
+		}
+		if url_parens > 0 {
+			if b == b'(' {
+				url_parens += 1;
+			} else if b == b')' {
+				url_parens -= 1;
+			}
+			i += 1;
+			continue;
+		}
+		match b {
 			b'{' => {
-				if depth == 0 {
-					active_target = classify_selector(&cleaned[sel_start..i]);
-					block_start = i + 1;
-				}
-				depth += 1;
+				let selector = cleaned[sel_start..i].trim();
+				let is_at_rule = selector.starts_with('@');
+				let in_at_rule_only = scope_stack.iter().all(|(at, _, _)| *at);
+				let target = if !is_at_rule && in_at_rule_only {
+					classify_selector(selector)
+				} else {
+					None
+				};
+				scope_stack.push((is_at_rule, target, i + 1));
+				sel_start = i + 1;
 			}
-			b'}' if depth > 0 => {
-				depth -= 1;
-				if depth == 0 {
-					if let Some(target) = active_target.take() {
-						let body = &cleaned[block_start..i];
-						let map = match target {
-							1 => &mut dark,
-							2 => &mut light,
-							_ => &mut root,
-						};
-						parse_declarations(body, map);
-					}
-					sel_start = i + 1;
+			b'}' => {
+				if let Some((is_at_rule, target, block_start)) = scope_stack.pop()
+					&& !is_at_rule
+					&& let Some(target) = target
+				{
+					let body = &cleaned[block_start..i];
+					let map = match target {
+						1 => &mut dark,
+						2 => &mut light,
+						_ => &mut root,
+					};
+					parse_declarations(body, map);
 				}
+				sel_start = i + 1;
 			}
-			b';' if depth == 0 => {
+			b';' if scope_stack.iter().all(|(at, _, _)| *at) => {
 				sel_start = i + 1;
 			}
 			_ => {}
@@ -303,18 +383,48 @@ fn extract_css_vars(
 }
 
 fn parse_declarations(body: &str, map: &mut HashMap<String, String>) {
-	for decl in body.split(';') {
-		let decl = decl.trim();
-		if !decl.starts_with("--") {
-			continue;
-		}
-		if let Some((name, value)) = decl.split_once(':') {
-			let key = name.trim().to_ascii_lowercase();
-			let val = value.trim().trim_end_matches("!important").trim();
-			if !val.is_empty() {
-				map.insert(key, val.to_owned());
+	let bytes = body.as_bytes();
+	let mut start = 0usize;
+	let mut i = 0usize;
+	let mut quote: Option<u8> = None;
+	let mut paren_depth = 0usize;
+	while i <= bytes.len() {
+		let at_end = i == bytes.len();
+		let mut split = at_end;
+		if !at_end {
+			let b = bytes[i];
+			if let Some(q) = quote {
+				if b == b'\\' && i + 1 < bytes.len() {
+					i += 2;
+					continue;
+				}
+				if b == q {
+					quote = None;
+				}
+			} else if b == b'"' || b == b'\'' {
+				quote = Some(b);
+			} else if b == b'(' {
+				paren_depth += 1;
+			} else if b == b')' && paren_depth > 0 {
+				paren_depth -= 1;
+			} else if b == b';' && paren_depth == 0 {
+				split = true;
 			}
 		}
+		if split {
+			let decl = body[start..i].trim();
+			if decl.starts_with("--")
+				&& let Some((name, value)) = decl.split_once(':')
+			{
+				let key = name.trim().to_ascii_lowercase();
+				let val = value.trim().trim_end_matches("!important").trim();
+				if !val.is_empty() {
+					map.insert(key, val.to_owned());
+				}
+			}
+			start = i + 1;
+		}
+		i += 1;
 	}
 }
 

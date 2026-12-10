@@ -7,6 +7,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.2.0 (Patch 0126)
+- **Encrypted saved logins (Patch 0126):** Wrapped Windows Credential Manager tokens in per-user DPAPI + app entropy (`CryptProtectData` / `CryptUnprotectData`) and disabled plaintext login fallback on Windows.
+- **New features (Patch 0126):** Added **Server Settings > Bans** (view/filter/unban), **AutoMod** (list/toggle/create/delete keyword rules), **Server Boosts** (tier/count/apply/remove), **Scheduled Events** (upcoming events + Interested/Uninterested RSVP + delete in Pheme Mods), **Profile Theme** two-color Nitro gradient & banner removal, and `discord://` URL protocol registration + deep-link navigation.
+- **Obscure bug & interaction fixes (Patch 0126):** Fixed `GUILD_MEMBER_UPDATE` dropping role updates when `timeout_until` is absent; cleared `Calls::followed` on join/leave/abandon/takeover/reset; fixed BetterDiscord CSS `@import "..."`, `@media` blocks, `data:` URLs, and descendant selectors; allowed modifier/F-key `ToggleMute`/`ToggleDeafen`/`PTT`/`PTM` chords while typing; excluded hidden channels from `admit_call` in `CHANNEL_CREATE`/`UPDATE`/`GUILD_CREATE`; preserved guild `name`/`icon`/`banner` on `GUILD_CREATE` refresh; filtered `#` channel autocomplete by `can_view` and included voice/stage channels; reserved `:emoji:` autocomplete slots for standard Unicode emojis.
+
 ### 1.1.9 (Patch 0125)
 - **Voice channel drag/move confirmation fix (Patch 0125):** Updated `connection.rs` to track `voice::Event::Moved` and update `voice_request` to the destination channel, fixing `"Call confirmation expired; no action was sent"` (`queue_confirmation` / `ring_action`) when dragged into any voice channel.
 - **Screenshare capture rate cap (Patch 0125):** Tightened Windows Graphics Capture's `MinimumUpdateIntervalSettings` to `1 / (fps + 2)` seconds so capture only requests at most ~2 fps above the selected share FPS.

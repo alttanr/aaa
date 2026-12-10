@@ -1,0 +1,2185 @@
+diff --git a/apps/desktop/src/extensions.rs b/apps/desktop/src/extensions.rs
+index 998a6e0..1962152 100644
+--- a/apps/desktop/src/extensions.rs
++++ b/apps/desktop/src/extensions.rs
+@@ -1116,6 +1116,7 @@ fn enable(
+ 	if !digest(&bytes).eq_ignore_ascii_case(&sha256) {
+ 		return Err("Extension package checksum changed; inspect the release again".into());
+ 	}
++	let mut extra_css_for_bg = Vec::new();
+ 	let mut package = if path_is_css_or_non_json(&bytes) {
+ 		let mut extra_css = Vec::new();
+ 		for url in extensions::css_theme::extract_import_urls(&bytes) {
+@@ -1123,8 +1124,10 @@ fn enable(
+ 				extra_css.push(css_bytes);
+ 			}
+ 		}
+-		extensions::css_theme::parse_css_package_with_extras(&bytes, &extra_css)
+-			.map_err(|e| e.to_string())?
++		let pkg = extensions::css_theme::parse_css_package_with_extras(&bytes, &extra_css)
++			.map_err(|e| e.to_string())?;
++		extra_css_for_bg = extra_css;
++		pkg
+ 	} else {
+ 		extensions::parse_package(&bytes).map_err(|e| e.to_string())?
+ 	};
+@@ -1134,6 +1137,11 @@ fn enable(
+ 	if package.manifest.kind == ExtensionKind::Theme
+ 		&& package.background_image.is_empty()
+ 		&& let Some(bg_url) = extensions::css_theme::extract_background_image_url(&bytes)
++			.or_else(|| {
++				extra_css_for_bg
++					.iter()
++					.find_map(|c| extensions::css_theme::extract_background_image_url(c))
++			})
+ 		&& let Ok(img_bytes) = download(
+ 			&bg_url,
+ 			extensions::MAX_BACKGROUND_BYTES,
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 3b5ba2a..91d9a25 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -410,6 +410,8 @@ fn main() -> eframe::Result {
+ 	let mut instance = if demo {
+ 		platform::single_instance::Instance::default()
+ 	} else {
++		#[cfg(target_os = "windows")]
++		let _ = platform::url_protocol::register_discord_protocol();
+ 		match platform::single_instance::claim() {
+ 			platform::single_instance::Launch::Primary(instance) => instance,
+ 			platform::single_instance::Launch::Forwarded => return Ok(()),
+@@ -1244,6 +1246,7 @@ struct Desktop {
+ 	app_menu: Option<(platform::app_menu::AppMenu, ui::i18n::Language)>,
+ 	/// Show requests from later launches and macOS Dock reopens.
+ 	instance: platform::single_instance::Instance,
++	pending_discord_link: Option<platform::url_protocol::DiscordLink>,
+ 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
+ 	#[cfg(feature = "demo")]
+ 	demo_typing: bool,
+@@ -2966,6 +2969,9 @@ impl Desktop {
+ 			#[cfg(target_os = "macos")]
+ 			app_menu,
+ 			instance: Default::default(),
++			pending_discord_link: std::env::args()
++				.skip(1)
++				.find_map(|arg| platform::url_protocol::parse_discord_url(&arg)),
+ 			hotkeys,
+ 			ptt_release: None,
+ 			ptt_chords: (true, Vec::new()),
+@@ -6014,6 +6020,20 @@ impl Desktop {
+ 			{
+ 				connection.gateway_recovered();
+ 			}
++			if ready
++				&& let Some(link) = self.pending_discord_link.take()
++			{
++				match link {
++					platform::url_protocol::DiscordLink::Channel { channel, .. } => {
++						if let Some(cmd) = self.state.select(model::Id(channel)) {
++							self.command(cmd);
++						}
++					}
++					platform::url_protocol::DiscordLink::Invite(code) => {
++						self.messaging.open_rpc_invite(self.state.generation, code);
++					}
++				}
++			}
+ 			let confirmed_channel = confirmed_recovery_channel(&self.state, &event.event);
+ 			let deleted_shortcut = match &event.event {
+ 				Event::Unavailable(channel)
+diff --git a/apps/desktop/src/mods_net.rs b/apps/desktop/src/mods_net.rs
+index 6d04d11..8864e28 100644
+--- a/apps/desktop/src/mods_net.rs
++++ b/apps/desktop/src/mods_net.rs
+@@ -113,6 +113,50 @@ async fn handle(api: &discord_api::DiscordApi, ctx: &eframe::egui::Context, requ
+ 			Response::DecorImage(hash, image)
+ 		}
+ 		Request::VoiceStart | Request::VoiceStop { .. } => return,
++		Request::GuildBans(guild) => Response::GuildBans(guild, mods::guild_bans(api, guild).await),
++		Request::UnbanUser { guild, user } => {
++			Response::Unbanned(guild, user, mods::unban_user(api, guild, user).await)
++		}
++		Request::AutoModRules(guild) => {
++			Response::AutoModRules(guild, mods::automod_rules(api, guild).await)
++		}
++		Request::ToggleAutoMod {
++			guild,
++			rule,
++			enabled,
++		} => Response::AutoModDone(guild, mods::toggle_automod(api, guild, rule, enabled).await),
++		Request::CreateAutoMod {
++			guild,
++			name,
++			keywords,
++		} => Response::AutoModDone(guild, mods::create_automod(api, guild, name, keywords).await),
++		Request::DeleteAutoMod { guild, rule } => {
++			Response::AutoModDone(guild, mods::delete_automod(api, guild, rule).await)
++		}
++		Request::GuildBoosts(guild) => {
++			Response::GuildBoosts(guild, mods::guild_boosts(api, guild).await)
++		}
++		Request::ApplyBoost { guild, slot } => {
++			Response::BoostDone(guild, mods::apply_boost(api, guild, slot).await)
++		}
++		Request::RemoveBoost { guild, slot } => {
++			Response::BoostDone(guild, mods::remove_boost(api, guild, slot).await)
++		}
++		Request::ScheduledEvents(guild) => {
++			Response::ScheduledEvents(guild, mods::scheduled_events(api, guild).await)
++		}
++		Request::RsvpEvent {
++			guild,
++			event,
++			interested,
++		} => Response::EventDone(guild, mods::rsvp_event(api, guild, event, interested).await),
++		Request::DeleteEvent { guild, event } => {
++			Response::EventDone(guild, mods::delete_event(api, guild, event).await)
++		}
++		Request::SetProfileExtras {
++			banner,
++			theme_colors,
++		} => Response::ProfileExtrasSaved(mods::set_profile_extras(api, banner, theme_colors).await),
+ 	};
+ 	reply_now(ctx, response);
+ }
+diff --git a/crates/client-core/src/mods_bridge.rs b/crates/client-core/src/mods_bridge.rs
+index c5c3f1c..e4935d8 100644
+--- a/crates/client-core/src/mods_bridge.rs
++++ b/crates/client-core/src/mods_bridge.rs
+@@ -21,6 +21,35 @@ pub enum Request {
+ 	VoiceStart,
+ 	/// VoiceMessages: stop; send the recording to `channel`, or discard it with `None`.
+ 	VoiceStop { channel: Option<Id> },
++	/// Server Bans: load banned members for `guild`.
++	GuildBans(Id),
++	/// Server Bans: unban `user` from `guild`.
++	UnbanUser { guild: Id, user: Id },
++	/// AutoMod: load auto-moderation rules for `guild`.
++	AutoModRules(Id),
++	/// AutoMod: toggle an auto-moderation rule on or off.
++	ToggleAutoMod { guild: Id, rule: Id, enabled: bool },
++	/// AutoMod: create a keyword block rule.
++	CreateAutoMod { guild: Id, name: String, keywords: Vec<String> },
++	/// AutoMod: delete an auto-moderation rule.
++	DeleteAutoMod { guild: Id, rule: Id },
++	/// Server Boosts: load boost tier, count, and user's boost slots.
++	GuildBoosts(Id),
++	/// Server Boosts: apply a boost slot to `guild`.
++	ApplyBoost { guild: Id, slot: Id },
++	/// Server Boosts: remove a boost slot from `guild`.
++	RemoveBoost { guild: Id, slot: Id },
++	/// Scheduled Events: load upcoming events for `guild`.
++	ScheduledEvents(Id),
++	/// Scheduled Events: RSVP interested/uninterested.
++	RsvpEvent { guild: Id, event: Id, interested: bool },
++	/// Scheduled Events: delete/cancel an event.
++	DeleteEvent { guild: Id, event: Id },
++	/// Profile: update banner (data URI or null) and/or Nitro two-color theme.
++	SetProfileExtras {
++		banner: Option<Option<String>>,
++		theme_colors: Option<Option<[u32; 2]>>,
++	},
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -76,6 +105,41 @@ pub struct Playback {
+ 	pub repeat: Repeat,
+ }
+ 
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct GuildBan {
++	pub user_id: Id,
++	pub username: String,
++	pub reason: String,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AutoModRule {
++	pub id: Id,
++	pub name: String,
++	pub enabled: bool,
++	pub trigger_type: u8,
++	pub keywords: Vec<String>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct GuildBoostInfo {
++	pub tier: u8,
++	pub count: u32,
++	pub guild_slot_ids: Vec<Id>,
++	pub free_slot_ids: Vec<Id>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ScheduledEvent {
++	pub id: Id,
++	pub name: String,
++	pub description: String,
++	pub start_time: String,
++	pub location: String,
++	pub user_count: u32,
++	pub interested: bool,
++}
++
+ #[derive(Clone, Debug)]
+ pub enum Response {
+ 	Sessions(Result<Vec<Session>, String>),
+@@ -87,6 +151,15 @@ pub enum Response {
+ 	DecorImage(String, Option<Image>),
+ 	VoiceStarted(Result<(), String>),
+ 	VoiceSent(Result<(), String>),
++	GuildBans(Id, Result<Vec<GuildBan>, String>),
++	Unbanned(Id, Id, Result<(), String>),
++	AutoModRules(Id, Result<Vec<AutoModRule>, String>),
++	AutoModDone(Id, Result<(), String>),
++	GuildBoosts(Id, Result<GuildBoostInfo, String>),
++	BoostDone(Id, Result<(), String>),
++	ScheduledEvents(Id, Result<Vec<ScheduledEvent>, String>),
++	EventDone(Id, Result<(), String>),
++	ProfileExtrasSaved(Result<(), String>),
+ }
+ 
+ use std::collections::VecDeque;
+diff --git a/crates/client-core/src/permissions.rs b/crates/client-core/src/permissions.rs
+index d75477c..9f86957 100644
+--- a/crates/client-core/src/permissions.rs
++++ b/crates/client-core/src/permissions.rs
+@@ -407,7 +407,7 @@ impl Permissions {
+ 				if let Patch::Value(roles) = roles {
+ 					if let Some(member) = &mut guild.member {
+ 						member.roles = roles;
+-					} else if !matches!(timeout_until, Patch::Absent) {
++					} else {
+ 						guild.member = Some(p::Member {
+ 							roles,
+ 							timeout_until: None,
+diff --git a/crates/discord-api/src/mods.rs b/crates/discord-api/src/mods.rs
+index aeb84a5..61d3926 100644
+--- a/crates/discord-api/src/mods.rs
++++ b/crates/discord-api/src/mods.rs
+@@ -1,7 +1,10 @@
+ //! Serein Mods network calls: BetterSessions, Spotify controls, Decor and voice messages.
+ //! Discord routes go through the client's own rate-limited, authenticated request path.
+ use crate::{DiscordApi, Failure};
+-use client_core::mods_bridge::{Playback, Repeat, Session, SpotifyCommand};
++use client_core::mods_bridge::{
++	AutoModRule, GuildBan, GuildBoostInfo, Playback, Repeat, ScheduledEvent, Session,
++	SpotifyCommand,
++};
+ use model::Id;
+ use serde_json::{Value, json};
+ use std::sync::Mutex;
+@@ -381,3 +384,322 @@ pub async fn send_voice_message(
+ 	.await
+ 	.map(|_| ())
+ }
++
++fn parse_id(value: &Value, key: &str) -> Option<Id> {
++	value
++		.get(key)
++		.and_then(Value::as_str)
++		.and_then(|s| s.parse::<u64>().ok())
++		.filter(|&id| id != 0)
++		.map(Id)
++}
++
++// ---- Server Bans ----
++
++pub async fn guild_bans(api: &DiscordApi, guild: Id) -> Result<Vec<GuildBan>, String> {
++	let value = discord(
++		api,
++		Method::GET,
++		&format!("/guilds/{}/bans?limit=100", guild.0),
++		None,
++	)
++	.await?;
++	let list = value
++		.as_array()
++		.ok_or("Discord returned unexpected ban list")?;
++	Ok(list
++		.iter()
++		.filter_map(|item| {
++			let user = item.get("user")?;
++			let user_id = parse_id(user, "id")?;
++			let global = text(user, "global_name");
++			let name = text(user, "username");
++			let username = if global.is_empty() {
++				name
++			} else if name.is_empty() {
++				global
++			} else {
++				format!("{global} (@{name})")
++			};
++			Some(GuildBan {
++				user_id,
++				username,
++				reason: text(item, "reason"),
++			})
++		})
++		.collect())
++}
++
++pub async fn unban_user(api: &DiscordApi, guild: Id, user: Id) -> Result<(), String> {
++	discord(
++		api,
++		Method::DELETE,
++		&format!("/guilds/{}/bans/{}", guild.0, user.0),
++		None,
++	)
++	.await
++	.map(|_| ())
++}
++
++// ---- AutoMod ----
++
++pub async fn automod_rules(api: &DiscordApi, guild: Id) -> Result<Vec<AutoModRule>, String> {
++	let value = discord(
++		api,
++		Method::GET,
++		&format!("/guilds/{}/auto-moderation/rules", guild.0),
++		None,
++	)
++	.await?;
++	let list = value
++		.as_array()
++		.ok_or("Discord returned unexpected AutoMod list")?;
++	Ok(list
++		.iter()
++		.filter_map(|item| {
++			let id = parse_id(item, "id")?;
++			let keywords = item
++				.get("trigger_metadata")
++				.and_then(|m| m.get("keyword_filter"))
++				.and_then(Value::as_array)
++				.map(|arr| {
++					arr.iter()
++						.filter_map(Value::as_str)
++						.map(str::to_owned)
++						.collect()
++				})
++				.unwrap_or_default();
++			Some(AutoModRule {
++				id,
++				name: text(item, "name"),
++				enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(true),
++				trigger_type: item
++					.get("trigger_type")
++					.and_then(Value::as_u64)
++					.unwrap_or(1) as u8,
++				keywords,
++			})
++		})
++		.collect())
++}
++
++pub async fn toggle_automod(
++	api: &DiscordApi,
++	guild: Id,
++	rule: Id,
++	enabled: bool,
++) -> Result<(), String> {
++	discord(
++		api,
++		Method::PATCH,
++		&format!("/guilds/{}/auto-moderation/rules/{}", guild.0, rule.0),
++		Some(json!({ "enabled": enabled })),
++	)
++	.await
++	.map(|_| ())
++}
++
++pub async fn create_automod(
++	api: &DiscordApi,
++	guild: Id,
++	name: String,
++	keywords: Vec<String>,
++) -> Result<(), String> {
++	discord(
++		api,
++		Method::POST,
++		&format!("/guilds/{}/auto-moderation/rules", guild.0),
++		Some(json!({
++			"name": name,
++			"event_type": 1,
++			"trigger_type": 1,
++			"trigger_metadata": { "keyword_filter": keywords },
++			"actions": [{ "type": 1 }],
++			"enabled": true,
++		})),
++	)
++	.await
++	.map(|_| ())
++}
++
++pub async fn delete_automod(api: &DiscordApi, guild: Id, rule: Id) -> Result<(), String> {
++	discord(
++		api,
++		Method::DELETE,
++		&format!("/guilds/{}/auto-moderation/rules/{}", guild.0, rule.0),
++		None,
++	)
++	.await
++	.map(|_| ())
++}
++
++// ---- Server Boosts ----
++
++pub async fn guild_boosts(api: &DiscordApi, guild: Id) -> Result<GuildBoostInfo, String> {
++	let g = discord(api, Method::GET, &format!("/guilds/{}", guild.0), None).await?;
++	let tier = g.get("premium_tier").and_then(Value::as_u64).unwrap_or(0) as u8;
++	let count = g
++		.get("premium_subscription_count")
++		.and_then(Value::as_u64)
++		.unwrap_or(0) as u32;
++	let mut guild_slot_ids = Vec::new();
++	let mut free_slot_ids = Vec::new();
++	if let Ok(slots) = discord(
++		api,
++		Method::GET,
++		"/users/@me/guilds/premium/subscription-slots",
++		None,
++	)
++	.await
++		&& let Some(arr) = slots.as_array()
++	{
++		for slot in arr {
++			let Some(slot_id) = parse_id(slot, "id") else {
++				continue;
++			};
++			let sub_guild = slot
++				.get("premium_guild_subscription")
++				.and_then(|s| parse_id(s, "guild_id"));
++			if sub_guild == Some(guild) {
++				if let Some(sub_id) = slot
++					.get("premium_guild_subscription")
++					.and_then(|s| parse_id(s, "id"))
++				{
++					guild_slot_ids.push(sub_id);
++				}
++			} else if sub_guild.is_none()
++				&& !slot
++					.get("canceled")
++					.and_then(Value::as_bool)
++					.unwrap_or(false)
++			{
++				free_slot_ids.push(slot_id);
++			}
++		}
++	}
++	Ok(GuildBoostInfo {
++		tier,
++		count,
++		guild_slot_ids,
++		free_slot_ids,
++	})
++}
++
++pub async fn apply_boost(api: &DiscordApi, guild: Id, slot: Id) -> Result<(), String> {
++	discord(
++		api,
++		Method::PUT,
++		&format!("/guilds/{}/premium/subscriptions", guild.0),
++		Some(json!({ "user_premium_guild_subscription_slot_ids": [slot.0.to_string()] })),
++	)
++	.await
++	.map(|_| ())
++}
++
++pub async fn remove_boost(api: &DiscordApi, guild: Id, sub_id: Id) -> Result<(), String> {
++	discord(
++		api,
++		Method::DELETE,
++		&format!("/guilds/{}/premium/subscriptions/{}", guild.0, sub_id.0),
++		None,
++	)
++	.await
++	.map(|_| ())
++}
++
++// ---- Scheduled Events ----
++
++pub async fn scheduled_events(api: &DiscordApi, guild: Id) -> Result<Vec<ScheduledEvent>, String> {
++	let value = discord(
++		api,
++		Method::GET,
++		&format!("/guilds/{}/scheduled-events?with_user_count=true", guild.0),
++		None,
++	)
++	.await?;
++	let list = value
++		.as_array()
++		.ok_or("Discord returned unexpected scheduled events list")?;
++	Ok(list
++		.iter()
++		.filter_map(|item| {
++			let id = parse_id(item, "id")?;
++			let location = item
++				.get("entity_metadata")
++				.and_then(|m| m.get("location"))
++				.and_then(Value::as_str)
++				.map(str::to_owned)
++				.or_else(|| {
++					parse_id(item, "channel_id").map(|ch| format!("Voice/Stage #{ch}"))
++				})
++				.unwrap_or_default();
++			Some(ScheduledEvent {
++				id,
++				name: text(item, "name"),
++				description: text(item, "description"),
++				start_time: text(item, "scheduled_start_time"),
++				location,
++				user_count: item.get("user_count").and_then(Value::as_u64).unwrap_or(0) as u32,
++				interested: false,
++			})
++		})
++		.collect())
++}
++
++pub async fn rsvp_event(
++	api: &DiscordApi,
++	guild: Id,
++	event: Id,
++	interested: bool,
++) -> Result<(), String> {
++	discord(
++		api,
++		if interested { Method::PUT } else { Method::DELETE },
++		&format!(
++			"/guilds/{}/scheduled-events/{}/users/@me",
++			guild.0, event.0
++		),
++		None,
++	)
++	.await
++	.map(|_| ())
++}
++
++pub async fn delete_event(api: &DiscordApi, guild: Id, event: Id) -> Result<(), String> {
++	discord(
++		api,
++		Method::DELETE,
++		&format!("/guilds/{}/scheduled-events/{}", guild.0, event.0),
++		None,
++	)
++	.await
++	.map(|_| ())
++}
++
++// ---- Profile Extras ----
++
++pub async fn set_profile_extras(
++	api: &DiscordApi,
++	banner: Option<Option<String>>,
++	theme_colors: Option<Option<[u32; 2]>>,
++) -> Result<(), String> {
++	if let Some(banner) = banner {
++		discord(
++			api,
++			Method::PATCH,
++			"/users/@me",
++			Some(json!({ "banner": banner })),
++		)
++		.await?;
++	}
++	if let Some(colors) = theme_colors {
++		discord(
++			api,
++			Method::PATCH,
++			"/users/@me/profile",
++			Some(json!({ "theme_colors": colors })),
++		)
++		.await?;
++	}
++	Ok(())
++}
+diff --git a/crates/discord-gateway/src/channel_events.rs b/crates/discord-gateway/src/channel_events.rs
+index c6d57fa..99bee6f 100644
+--- a/crates/discord-gateway/src/channel_events.rs
++++ b/crates/discord-gateway/src/channel_events.rs
+@@ -136,15 +136,16 @@ pub(super) fn admit_call(channel: &Channel, guilds: &BTreeSet<Id>, calls: &mut C
+ pub(super) fn create(
+ 	bytes: &[u8],
+ 	inbox: &mut Inbox,
+-) -> Result<(Event, Option<Id>, Option<Id>), Failure> {
++) -> Result<(Event, Option<Id>, Option<Id>, bool), Failure> {
+ 	let channel: ChannelDto = decode(bytes).map_err(|_| Failure::Protocol)?;
++	let admit = !channel.is_obfuscated();
+ 	if !inbox.observe(&channel) {
+-		return Ok((created(channel), None, None));
++		return Ok((created(channel), None, None, admit));
+ 	}
+ 	let visible = !channel.is_obfuscated();
+ 	let request = (visible && channel.pending_message_request()).then_some(channel.id);
+ 	let spam = (visible && channel.pending_spam_direct()).then_some(channel.id);
+-	Ok((created(channel), request, spam))
++	Ok((created(channel), request, spam, admit))
+ }
+ 
+ pub(super) fn permission_metadata(bytes: &[u8], user: Id) -> Result<Option<Event>, Failure> {
+@@ -173,6 +174,7 @@ pub(super) fn created(channel: ChannelDto) -> Event {
+ 
+ pub(super) struct Update {
+ 	pub restored: Option<Channel>,
++	pub admit_call: bool,
+ 	pub event: Event,
+ 	pub message_request: Option<(Id, bool)>,
+ 	pub spam_direct: Option<(Id, bool)>,
+@@ -202,6 +204,7 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
+ 		}
+ 		return Ok(Update {
+ 			restored: Some(restored),
++			admit_call: false,
+ 			event: Event::ChannelChanged(changed),
+ 			message_request,
+ 			spam_direct,
+@@ -210,6 +213,7 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
+ 	if patch.is_obfuscated() {
+ 		return Ok(Update {
+ 			restored: None,
++			admit_call: false,
+ 			event: Event::Unavailable(patch.id),
+ 			message_request,
+ 			spam_direct,
+@@ -230,6 +234,7 @@ pub(super) fn update(bytes: &[u8], inbox: &mut Inbox) -> Result<Update, Failure>
+ 		.map(ChannelDto::into_model);
+ 	Ok(Update {
+ 		restored,
++		admit_call: true,
+ 		event: Event::ChannelChanged(patch.into_model()),
+ 		message_request,
+ 		spam_direct,
+@@ -288,15 +293,16 @@ mod tests {
+ 		// whether it arrives hidden or turns hidden; a hidden thread still goes away.
+ 		assert!(matches!(
+ 			create(hidden, &mut Inbox::default()).unwrap(),
+-			(Event::ChannelCreated(ref c), None, None) if c.id == Id(3)
++			(Event::ChannelCreated(ref c), None, None, false) if c.id == Id(3)
+ 		));
+ 		let update = super::update(hidden, &mut Inbox::default()).unwrap();
++		assert!(!update.admit_call);
+ 		assert!(matches!(update.event, Event::ChannelChanged(ref p) if p.id == Id(3)));
+ 		assert_eq!(update.restored.unwrap().id, Id(3));
+ 		let thread = br#"{"id":"4","guild_id":"1","parent_id":"3","type":11,"flags":131072}"#;
+ 		assert!(matches!(
+ 			create(thread, &mut Inbox::default()).unwrap(),
+-			(Event::Unavailable(Id(4)), None, None)
++			(Event::Unavailable(Id(4)), None, None, false)
+ 		));
+ 		let permissions = permission_metadata(hidden, Id(9)).unwrap().unwrap();
+ 		assert!(matches!(
+@@ -313,7 +319,7 @@ mod tests {
+ 				&mut Inbox::default()
+ 			)
+ 			.unwrap(),
+-			(Event::ChannelCreated(_), None, None)
++			(Event::ChannelCreated(_), None, None, true)
+ 		));
+ 		for flags in ["", ",\"flags\":0", ",\"flags\":16"] {
+ 			let body = format!(r#"{{"id":"3","guild_id":"1","type":0,"name":"Restored"{flags}}}"#);
+diff --git a/crates/discord-gateway/src/lib.rs b/crates/discord-gateway/src/lib.rs
+index 1123690..cf4bdfb 100644
+--- a/crates/discord-gateway/src/lib.rs
++++ b/crates/discord-gateway/src/lib.rs
+@@ -2552,10 +2552,10 @@ async fn run_session(
+ 									"CHANNEL_DELETE" => { let c: ChannelDto = decode(packet.d.get().as_bytes()).map_err(|_| Failure::Protocol)?; inbox.forget(c.id); calls.invalidate(c.id); emit(Event::Unavailable(c.id))?; }
+ 									"CHANNEL_CREATE" => {
+ 										let permissions=owner_id.map(|owner|channel_events::permission_metadata(packet.d.get().as_bytes(),owner)).transpose()?.flatten();
+-										let (event, request, spam)=channel_events::create(packet.d.get().as_bytes(),&mut inbox)?;
++										let (event, request, spam, admit)=channel_events::create(packet.d.get().as_bytes(),&mut inbox)?;
+ 										match &event {
+ 											Event::ChannelCreated(c) => {
+-												channel_events::admit_call(c,&known_guilds,&mut calls);
++												if admit { channel_events::admit_call(c,&known_guilds,&mut calls); }
+ 												if c.guild.is_none() && matches!(c.kind,1|3) { for user in &c.recipients { shared_presence.add_recipient(user.id); } }
+ 											}
+ 											Event::Unavailable(id) => calls.invalidate(*id),
+@@ -2573,7 +2573,7 @@ async fn run_session(
+ 									"CHANNEL_UPDATE" => {
+ 										let permissions=owner_id.map(|owner|channel_events::permission_metadata(packet.d.get().as_bytes(),owner)).transpose()?.flatten();
+ 										let update=channel_events::update(packet.d.get().as_bytes(),&mut inbox)?;
+-										if let Some(channel)=update.restored {channel_events::admit_call(&channel,&known_guilds,&mut calls);emit(Event::ChannelRestored(channel))?;}
++										if let Some(channel)=update.restored {if update.admit_call {channel_events::admit_call(&channel,&known_guilds,&mut calls);}emit(Event::ChannelRestored(channel))?;}
+ 										if let Event::Unavailable(id)=&update.event {calls.invalidate(*id);}
+ 										if let Event::ChannelChanged(patch)=&update.event && let model::Patch::Value(kind)=patch.kind && !matches!(kind,1..=3 | 13) {calls.invalidate(patch.id);}
+ 										emit(update.event)?;
+@@ -2602,24 +2602,25 @@ async fn run_session(
+ 										let permissions=owner_id.map(|owner|permissions::guild(packet.d.get().as_bytes(),owner)).transpose().map_err(|_|Failure::ProtocolAt("Gateway guild refresh: invalid permission metadata"))?;
+ 										let mut guild: GuildDto = decode_gateway(packet.d.get().as_bytes()).map_err(|_| Failure::ProtocolAt("Gateway guild refresh: unsupported guild payload"))?;
+ 										if guild.channels.len() + calls.allowed.len() > MAX_NAV { return Err(Failure::Capacity); }
++										let name: String = guild.properties.as_ref().and_then(|p| match &p.name { model::Patch::Value(name) => Some(name), _ => None }).unwrap_or(&guild.name).chars().take(128).collect();
++										let icon = guild.properties.as_ref().and_then(|p| match &p.icon { model::Patch::Value(icon) => Some(icon.clone()), _ => None }).or_else(|| guild.icon.clone()).filter(|h| model::valid_avatar_hash(h));
++										let banner = guild.properties.as_ref().and_then(|p| match &p.banner { model::Patch::Value(banner) => Some(banner.clone()), _ => None }).or_else(|| guild.banner.clone()).filter(|h| model::valid_avatar_hash(h));
+ 										if !known_guilds.contains(&guild.id) {
+ 											if known_guilds.len() >= MAX_NAV { return Err(Failure::Capacity); }
+ 											known_guilds.insert(guild.id);
+-											let name = guild.properties.as_ref().and_then(|p| match &p.name { model::Patch::Value(name) => Some(name), _ => None }).unwrap_or(&guild.name).chars().take(128).collect();
+-											let icon = guild.properties.as_ref().and_then(|p| match &p.icon { model::Patch::Value(icon) => Some(icon.clone()), _ => None }).or_else(|| guild.icon.clone()).filter(|h| model::valid_avatar_hash(h));
+-											let banner = guild.properties.as_ref().and_then(|p| match &p.banner { model::Patch::Value(banner) => Some(banner.clone()), _ => None }).or_else(|| guild.banner.clone()).filter(|h| model::valid_avatar_hash(h));
+-											emit(Event::GuildJoined(model::Guild { banner, default_message_notifications: guild.default_notification_level(), id: guild.id, name, icon, stickers: None, emojis: None }))?;
++											emit(Event::GuildJoined(model::Guild { banner: banner.clone(), default_message_notifications: guild.default_notification_level(), id: guild.id, name: name.clone(), icon: icon.clone(), stickers: None, emojis: None }))?;
+ 										}
+-									emit(Event::GuildChanged(model::GuildPatch { banner: model::Patch::Absent, id: guild.id, name: model::Patch::Absent, icon: model::Patch::Absent, default_message_notifications: guild.default_notification_patch() }))?;
++										emit(Event::GuildChanged(model::GuildPatch { banner: banner.map(model::Patch::Value).unwrap_or(model::Patch::Absent), id: guild.id, name: if name.is_empty() { model::Patch::Absent } else { model::Patch::Value(name) }, icon: icon.map(model::Patch::Value).unwrap_or(model::Patch::Absent), default_message_notifications: guild.default_notification_patch() }))?;
+ 
+ 										if let Some(permissions)=permissions {emit(Event::Permissions(client_core::permissions::Event::Snapshot(permissions)))?;}
+ 										if let Some(gate)=owner_id.and_then(|owner|onboarding::guild(packet.d.get().as_bytes(),owner)) {emit(Event::Onboarding(client_core::onboarding::Event::Gates { snapshot: false, gates: vec![gate] }))?;}
+ 										let hidden:std::collections::BTreeSet<_>=guild.channels.iter().filter(|c|c.is_obfuscated()).map(|c|c.id).collect();
+ 										for mut channel in std::mem::take(&mut guild.channels) {
+ 											channel.guild_id = Some(guild.id);
++											let is_hidden = hidden.contains(&channel.id);
+ 											let event=if matches!(channel.kind,10..=12) && channel.parent_id.is_some_and(|id|hidden.contains(&id)) {Event::Unavailable(channel.id)} else {channel_events::created(channel)};
+ 											match &event {
+-												Event::ChannelCreated(channel)=>channel_events::admit_call(channel,&known_guilds,&mut calls),
++												Event::ChannelCreated(channel) if !is_hidden => channel_events::admit_call(channel,&known_guilds,&mut calls),
+ 												Event::Unavailable(id)=>calls.invalidate(*id),
+ 												_=>{}
+ 											}
+diff --git a/crates/discord-gateway/src/voice.rs b/crates/discord-gateway/src/voice.rs
+index 14b1a57..084a3fd 100644
+--- a/crates/discord-gateway/src/voice.rs
++++ b/crates/discord-gateway/src/voice.rs
+@@ -107,6 +107,7 @@ impl Calls {
+ 		self.active = None;
+ 		self.active_guild = None;
+ 		self.active_session = None;
++		self.followed = None;
+ 		self.negotiation_server = None;
+ 		self.early_servers.clear();
+ 		self.session_confirmed = false;
+@@ -146,6 +147,7 @@ impl Calls {
+ 			self.active = None;
+ 			self.active_guild = None;
+ 			self.active_session = None;
++			self.followed = None;
+ 			self.negotiation_server = None;
+ 			self.early_servers.clear();
+ 			self.session_confirmed = false;
+@@ -436,6 +438,7 @@ impl Calls {
+ 				}
+ 				self.departing_session = None;
+ 				self.active = Some((channel, request));
++				self.followed = None;
+ 				self.stream = None;
+ 				self.watches.clear();
+ 				self.active_guild = guild;
+@@ -453,6 +456,7 @@ impl Calls {
+ 					self.active = None;
+ 					self.active_guild = None;
+ 					self.active_session = None;
++					self.followed = None;
+ 					self.negotiation_server = None;
+ 					self.early_servers.clear();
+ 					self.session_confirmed = false;
+@@ -474,6 +478,7 @@ impl Calls {
+ 					return Ok(None);
+ 				}
+ 				self.departing = self.active.take();
++				self.followed = None;
+ 				self.departing_session = self
+ 					.active_session
+ 					.take()
+@@ -1157,6 +1162,7 @@ impl Calls {
+ 			let (channel, request) = self.active.take().expect("confirmed active call");
+ 			self.active_guild = None;
+ 			self.active_session = None;
++			self.followed = None;
+ 			self.negotiation_server = None;
+ 			self.early_servers.clear();
+ 			self.session_confirmed = false;
+@@ -1213,6 +1219,7 @@ impl Calls {
+ 			self.active = None;
+ 			self.active_guild = None;
+ 			self.active_session = None;
++			self.followed = None;
+ 			self.negotiation_server = None;
+ 			self.early_servers.clear();
+ 			self.session_confirmed = false;
+diff --git a/crates/extensions/src/css_theme.rs b/crates/extensions/src/css_theme.rs
+index 26a08b2..4db17d4 100644
+--- a/crates/extensions/src/css_theme.rs
++++ b/crates/extensions/src/css_theme.rs
+@@ -50,7 +50,10 @@ pub fn parse_css_package_with_extras(bytes: &[u8], extra_css: &[Vec<u8>]) -> Res
+ 	dark_vars.extend(td);
+ 	light_vars.extend(tl.clone());
+ 
+-	let has_bg_url = extract_background_image_url(bytes).is_some();
++	let has_bg_url = extract_background_image_url(bytes).is_some()
++		|| extra_css
++			.iter()
++			.any(|extra| extract_background_image_url(extra).is_some());
+ 
+ 	let mut merged_dark = root_vars.clone();
+ 	merged_dark.extend(dark_vars);
+@@ -96,22 +99,40 @@ pub fn extract_import_urls(bytes: &[u8]) -> Vec<String> {
+ 		return Vec::new();
+ 	};
+ 	let cleaned = strip_css_comments(text);
++	let lower = cleaned.to_ascii_lowercase();
+ 	let mut urls = Vec::new();
+-	for line in cleaned.lines() {
+-		let trimmed = line.trim();
+-		if !trimmed.to_ascii_lowercase().starts_with("@import") {
+-			continue;
+-		}
+-		if let Some(url) = extract_url_token(trimmed)
++	let mut pos = 0usize;
++	while let Some(rel) = lower[pos..].find("@import") {
++		let start = pos + rel + "@import".len();
++		let rest = &cleaned[start..];
++		let end = rest.find(';').unwrap_or(rest.len());
++		let stmt = rest[..end].trim();
++		let url = extract_url_token(stmt).or_else(|| extract_quoted_token(stmt));
++		if let Some(url) = url
+ 			&& url.starts_with("https://")
+-			&& urls.len() < 4
++			&& !urls.contains(&url)
+ 		{
+ 			urls.push(url);
++			if urls.len() >= 4 {
++				break;
++			}
+ 		}
++		pos = start + end.min(rest.len());
+ 	}
+ 	urls
+ }
+ 
++fn extract_quoted_token(stmt: &str) -> Option<String> {
++	let first = stmt.chars().next()?;
++	if first != '"' && first != '\'' {
++		return None;
++	}
++	let rest = &stmt[first.len_utf8()..];
++	let end = rest.find(first)?;
++	let inner = rest[..end].trim();
++	(!inner.is_empty()).then(|| inner.to_owned())
++}
++
+ pub fn extract_background_image_url(bytes: &[u8]) -> Option<String> {
+ 	let text = std::str::from_utf8(bytes).ok()?;
+ 	let (root, dark, _) = extract_css_vars(text);
+@@ -226,26 +247,46 @@ fn strip_css_comments(text: &str) -> String {
+ 	out
+ }
+ 
+-/// Classify a CSS selector cleanly, including `:is(.theme-dark, .theme-light .theme-dark)`.
++/// Classify a CSS selector cleanly, including `:is(.theme-dark, .theme-light .theme-dark)`
++/// and comma-separated selectors like `:root, .theme-dark` or `.theme-dark, .theme-light`.
+ fn classify_selector(selector: &str) -> Option<u8> {
+ 	let s = selector.trim().to_ascii_lowercase();
+-	// Check the primary branch inside `:is(first, ...)` or first comma-separated selector.
+-	let primary = s
++	let inner = s
+ 		.strip_prefix(":is(")
+-		.and_then(|rest| rest.split(',').next())
+-		.unwrap_or_else(|| s.split(',').next().unwrap_or(&s))
+-		.trim();
+-	if primary.contains(".theme-darker")
+-		|| primary.contains(".theme-midnight")
+-		|| primary.contains(".theme-dark")
+-	{
+-		Some(1)
+-	} else if primary.contains(".theme-light") {
+-		Some(2)
+-	} else if primary.contains(":root") || primary.contains("body") || primary.contains("html") {
+-		Some(0)
+-	} else {
+-		None
++		.and_then(|rest| rest.strip_suffix(')'))
++		.unwrap_or(&s);
++	let mut has_dark = false;
++	let mut has_light = false;
++	let mut has_root = false;
++	for branch in inner.split(',') {
++		let b = branch.trim();
++		let dark_pos = [".theme-darker", ".theme-midnight", ".theme-dark"]
++			.into_iter()
++			.filter_map(|pat| b.rfind(pat))
++			.max();
++		let light_pos = b.rfind(".theme-light");
++		match (dark_pos, light_pos) {
++			(Some(d), Some(l)) => {
++				if l > d {
++					has_light = true;
++				} else {
++					has_dark = true;
++				}
++			}
++			(Some(_), None) => has_dark = true,
++			(None, Some(_)) => has_light = true,
++			(None, None) => {
++				if b.contains(":root") || b.contains("body") || b.contains("html") {
++					has_root = true;
++				}
++			}
++		}
++	}
++	match (has_dark, has_light, has_root) {
++		(true, false, _) => Some(1),
++		(false, true, _) => Some(2),
++		(true, true, _) | (false, false, true) => Some(0),
++		(false, false, false) => None,
+ 	}
+ }
+ 
+@@ -264,35 +305,74 @@ fn extract_css_vars(
+ 	let bytes = cleaned.as_bytes();
+ 	let mut i = 0;
+ 	let mut sel_start = 0;
+-	let mut depth = 0usize;
+-	let mut active_target: Option<u8> = None; // 0=root, 1=dark, 2=light
+-	let mut block_start = 0;
++	let mut scope_stack: Vec<(bool, Option<u8>, usize)> = Vec::new();
++	let mut quote: Option<u8> = None;
++	let mut url_parens = 0usize;
+ 
+ 	while i < bytes.len() {
+-		match bytes[i] {
++		let b = bytes[i];
++		if let Some(q) = quote {
++			if b == b'\\' && i + 1 < bytes.len() {
++				i += 2;
++				continue;
++			}
++			if b == q {
++				quote = None;
++			}
++			i += 1;
++			continue;
++		}
++		if b == b'"' || b == b'\'' {
++			quote = Some(b);
++			i += 1;
++			continue;
++		}
++		if url_parens == 0
++			&& bytes[i..].len() >= 4
++			&& bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
++		{
++			url_parens = 1;
++			i += 4;
++			continue;
++		}
++		if url_parens > 0 {
++			if b == b'(' {
++				url_parens += 1;
++			} else if b == b')' {
++				url_parens -= 1;
++			}
++			i += 1;
++			continue;
++		}
++		match b {
+ 			b'{' => {
+-				if depth == 0 {
+-					active_target = classify_selector(&cleaned[sel_start..i]);
+-					block_start = i + 1;
+-				}
+-				depth += 1;
++				let selector = cleaned[sel_start..i].trim();
++				let is_at_rule = selector.starts_with('@');
++				let in_at_rule_only = scope_stack.iter().all(|(at, _, _)| *at);
++				let target = if !is_at_rule && in_at_rule_only {
++					classify_selector(selector)
++				} else {
++					None
++				};
++				scope_stack.push((is_at_rule, target, i + 1));
++				sel_start = i + 1;
+ 			}
+-			b'}' if depth > 0 => {
+-				depth -= 1;
+-				if depth == 0 {
+-					if let Some(target) = active_target.take() {
+-						let body = &cleaned[block_start..i];
+-						let map = match target {
+-							1 => &mut dark,
+-							2 => &mut light,
+-							_ => &mut root,
+-						};
+-						parse_declarations(body, map);
+-					}
+-					sel_start = i + 1;
++			b'}' => {
++				if let Some((is_at_rule, target, block_start)) = scope_stack.pop()
++					&& !is_at_rule
++					&& let Some(target) = target
++				{
++					let body = &cleaned[block_start..i];
++					let map = match target {
++						1 => &mut dark,
++						2 => &mut light,
++						_ => &mut root,
++					};
++					parse_declarations(body, map);
+ 				}
++				sel_start = i + 1;
+ 			}
+-			b';' if depth == 0 => {
++			b';' if scope_stack.iter().all(|(at, _, _)| *at) => {
+ 				sel_start = i + 1;
+ 			}
+ 			_ => {}
+@@ -303,18 +383,48 @@ fn extract_css_vars(
+ }
+ 
+ fn parse_declarations(body: &str, map: &mut HashMap<String, String>) {
+-	for decl in body.split(';') {
+-		let decl = decl.trim();
+-		if !decl.starts_with("--") {
+-			continue;
++	let bytes = body.as_bytes();
++	let mut start = 0usize;
++	let mut i = 0usize;
++	let mut quote: Option<u8> = None;
++	let mut paren_depth = 0usize;
++	while i <= bytes.len() {
++		let at_end = i == bytes.len();
++		let mut split = at_end;
++		if !at_end {
++			let b = bytes[i];
++			if let Some(q) = quote {
++				if b == b'\\' && i + 1 < bytes.len() {
++					i += 2;
++					continue;
++				}
++				if b == q {
++					quote = None;
++				}
++			} else if b == b'"' || b == b'\'' {
++				quote = Some(b);
++			} else if b == b'(' {
++				paren_depth += 1;
++			} else if b == b')' && paren_depth > 0 {
++				paren_depth -= 1;
++			} else if b == b';' && paren_depth == 0 {
++				split = true;
++			}
+ 		}
+-		if let Some((name, value)) = decl.split_once(':') {
+-			let key = name.trim().to_ascii_lowercase();
+-			let val = value.trim().trim_end_matches("!important").trim();
+-			if !val.is_empty() {
+-				map.insert(key, val.to_owned());
++		if split {
++			let decl = body[start..i].trim();
++			if decl.starts_with("--")
++				&& let Some((name, value)) = decl.split_once(':')
++			{
++				let key = name.trim().to_ascii_lowercase();
++				let val = value.trim().trim_end_matches("!important").trim();
++				if !val.is_empty() {
++					map.insert(key, val.to_owned());
++				}
+ 			}
++			start = i + 1;
+ 		}
++		i += 1;
+ 	}
+ }
+ 
+diff --git a/crates/platform/Cargo.toml b/crates/platform/Cargo.toml
+index e775ace..3a5a97b 100644
+--- a/crates/platform/Cargo.toml
++++ b/crates/platform/Cargo.toml
+@@ -49,7 +49,7 @@ unsafe_code = "deny"
+ [target.'cfg(target_os = "windows")'.dependencies]
+ tauri-winrt-notification = "=0.7.3"
+ windows-core = "=0.61.2"
+-windows = { version = "=0.61.3", features = ["UI_Notifications", "Win32_Security", "Win32_Security_Authorization", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
++windows = { version = "=0.61.3", features = ["UI_Notifications", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+ dirs.workspace = true
+diff --git a/crates/platform/src/dpapi.rs b/crates/platform/src/dpapi.rs
+new file mode 100644
+index 0000000..3b85b50
+--- /dev/null
++++ b/crates/platform/src/dpapi.rs
+@@ -0,0 +1,120 @@
++#![allow(unsafe_code)]
++
++use crate::CredentialError;
++use windows::Win32::{
++	Foundation::{HLOCAL, LocalFree},
++	Security::Cryptography::{
++		CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
++	},
++};
++use zeroize::Zeroize;
++
++const PREFIX: &str = "pheme-dpapi:v1:";
++const ENTROPY: &[u8] = b"pheme.session.dpapi.v1";
++
++pub(crate) fn protect(plaintext: &str) -> Result<String, CredentialError> {
++	let mut input = plaintext.as_bytes().to_vec();
++	let mut entropy = ENTROPY.to_vec();
++	let in_blob = CRYPT_INTEGER_BLOB {
++		cbData: u32::try_from(input.len()).map_err(|_| CredentialError::Invalid)?,
++		pbData: input.as_mut_ptr(),
++	};
++	let entropy_blob = CRYPT_INTEGER_BLOB {
++		cbData: u32::try_from(entropy.len()).map_err(|_| CredentialError::Invalid)?,
++		pbData: entropy.as_mut_ptr(),
++	};
++	let mut out_blob = CRYPT_INTEGER_BLOB::default();
++	// SAFETY: `in_blob` and `entropy_blob` point to valid initialized buffers for the call.
++	let ok = unsafe {
++		CryptProtectData(
++			&in_blob,
++			None,
++			Some(&entropy_blob),
++			None,
++			None,
++			CRYPTPROTECT_UI_FORBIDDEN,
++			&mut out_blob,
++		)
++	};
++	input.zeroize();
++	entropy.zeroize();
++	if ok.is_err() || out_blob.pbData.is_null() {
++		return Err(CredentialError::Unavailable);
++	}
++	// SAFETY: `CryptProtectData` allocated `out_blob.pbData` of `cbData` bytes via `LocalAlloc`.
++	let bytes = unsafe {
++		let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
++		let encoded = encode_hex(slice);
++		let _ = LocalFree(Some(HLOCAL(out_blob.pbData.cast())));
++		encoded
++	};
++	Ok(format!("{PREFIX}{bytes}"))
++}
++
++pub(crate) fn unprotect(stored: &str) -> Result<String, CredentialError> {
++	let Some(hex) = stored.strip_prefix(PREFIX) else {
++		// Seamless upgrade path for existing unprefixed Windows Credential Manager entries.
++		return Ok(stored.to_owned());
++	};
++	let mut cipher = decode_hex(hex).ok_or(CredentialError::Invalid)?;
++	let mut entropy = ENTROPY.to_vec();
++	let in_blob = CRYPT_INTEGER_BLOB {
++		cbData: u32::try_from(cipher.len()).map_err(|_| CredentialError::Invalid)?,
++		pbData: cipher.as_mut_ptr(),
++	};
++	let entropy_blob = CRYPT_INTEGER_BLOB {
++		cbData: u32::try_from(entropy.len()).map_err(|_| CredentialError::Invalid)?,
++		pbData: entropy.as_mut_ptr(),
++	};
++	let mut out_blob = CRYPT_INTEGER_BLOB::default();
++	// SAFETY: `in_blob` and `entropy_blob` point to valid initialized buffers for the call.
++	let ok = unsafe {
++		CryptUnprotectData(
++			&in_blob,
++			None,
++			Some(&entropy_blob),
++			None,
++			None,
++			CRYPTPROTECT_UI_FORBIDDEN,
++			&mut out_blob,
++		)
++	};
++	cipher.zeroize();
++	entropy.zeroize();
++	if ok.is_err() || out_blob.pbData.is_null() {
++		return Err(CredentialError::Unavailable);
++	}
++	// SAFETY: `CryptUnprotectData` allocated `out_blob.pbData` of `cbData` bytes via `LocalAlloc`.
++	let result = unsafe {
++		let slice = std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize);
++		let text = std::str::from_utf8(slice).map(str::to_owned);
++		slice.zeroize();
++		let _ = LocalFree(Some(HLOCAL(out_blob.pbData.cast())));
++		text.map_err(|_| CredentialError::Invalid)
++	};
++	result
++}
++
++fn encode_hex(bytes: &[u8]) -> String {
++	const HEX: &[u8; 16] = b"0123456789abcdef";
++	let mut out = String::with_capacity(bytes.len() * 2);
++	for &b in bytes {
++		out.push(HEX[(b >> 4) as usize] as char);
++		out.push(HEX[(b & 0x0f) as usize] as char);
++	}
++	out
++}
++
++fn decode_hex(hex: &str) -> Option<Vec<u8>> {
++	if !hex.len().is_multiple_of(2) {
++		return None;
++	}
++	let bytes = hex.as_bytes();
++	let mut out = Vec::with_capacity(bytes.len() / 2);
++	for pair in bytes.chunks_exact(2) {
++		let hi = (pair[0] as char).to_digit(16)? as u8;
++		let lo = (pair[1] as char).to_digit(16)? as u8;
++		out.push((hi << 4) | lo);
++	}
++	Some(out)
++}
+diff --git a/crates/platform/src/lib.rs b/crates/platform/src/lib.rs
+index f3e1866..ace5db7 100644
+--- a/crates/platform/src/lib.rs
++++ b/crates/platform/src/lib.rs
+@@ -1,6 +1,8 @@
+ //! Credential persistence and temporary owner-operated login/verification surfaces.
+ #[cfg(target_os = "macos")]
+ pub mod app_menu;
++#[cfg(target_os = "windows")]
++mod dpapi;
+ pub mod audio;
+ pub mod badge;
+ pub mod captcha;
+@@ -24,6 +26,7 @@ pub mod single_instance;
+ pub mod startup;
+ pub mod system_theme;
+ pub mod tray;
++pub mod url_protocol;
+ pub mod video;
+ #[cfg(target_os = "macos")]
+ pub mod window;
+@@ -366,9 +369,17 @@ fn save_login_with(
+ 			Ok(Saved::CredentialStore)
+ 		}
+ 		Err(CredentialError::NoStore) => {
+-			let directory = directory.ok_or(CredentialError::NoStore)?;
+-			plaintext_login::save(&directory, name, secret)?;
+-			Ok(Saved::Plaintext)
++			#[cfg(target_os = "windows")]
++			{
++				let _ = secret;
++				return Err(CredentialError::Unavailable);
++			}
++			#[cfg(not(target_os = "windows"))]
++			{
++				let directory = directory.ok_or(CredentialError::NoStore)?;
++				plaintext_login::save(&directory, name, secret)?;
++				Ok(Saved::Plaintext)
++			}
+ 		}
+ 		Err(error) => Err(error),
+ 	}
+@@ -533,16 +544,24 @@ fn activate_kwallet() {
+ }
+ fn load_entry(name: &str) -> Result<Option<SessionSecret>, CredentialError> {
+ 	match entry(name)?.get_password() {
+-		Ok(value) => SessionSecret::from_owner_input(value)
+-			.map(Some)
+-			.map_err(|_| CredentialError::Invalid),
++		Ok(value) => {
++			#[cfg(target_os = "windows")]
++			let value = dpapi::unprotect(&value)?;
++			SessionSecret::from_owner_input(value)
++				.map(Some)
++				.map_err(|_| CredentialError::Invalid)
++		}
+ 		Err(keyring_core::Error::NoEntry) => Ok(None),
+ 		Err(_) => Err(CredentialError::Unavailable),
+ 	}
+ }
+ fn save_entry(name: &str, secret: &SessionSecret) -> Result<(), CredentialError> {
++	#[cfg(target_os = "windows")]
++	let value = dpapi::protect(secret.expose())?;
++	#[cfg(not(target_os = "windows"))]
++	let value = secret.expose();
+ 	entry(name)?
+-		.set_password(secret.expose())
++		.set_password(&value)
+ 		.map_err(|_| CredentialError::Unavailable)
+ }
+ fn forget_entry(name: &str) -> Result<(), CredentialError> {
+diff --git a/crates/platform/src/plaintext_login.rs b/crates/platform/src/plaintext_login.rs
+index c796358..cbe1f47 100644
+--- a/crates/platform/src/plaintext_login.rs
++++ b/crates/platform/src/plaintext_login.rs
+@@ -144,6 +144,7 @@ pub(crate) fn load(directory: &Path, name: &str) -> Result<Option<SessionSecret>
+ 		.map(Some)
+ 		.map_err(|_| CredentialError::Invalid)
+ }
++#[cfg_attr(target_os = "windows", allow(dead_code))]
+ pub(crate) fn save(
+ 	directory: &Path,
+ 	name: &str,
+diff --git a/crates/platform/src/url_protocol.rs b/crates/platform/src/url_protocol.rs
+new file mode 100644
+index 0000000..4b74539
+--- /dev/null
++++ b/crates/platform/src/url_protocol.rs
+@@ -0,0 +1,175 @@
++//! `discord://` deep-link URL parsing and Windows protocol handler registration.
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum DiscordLink {
++	Channel {
++		guild: Option<u64>,
++		channel: u64,
++		message: Option<u64>,
++	},
++	Invite(String),
++}
++
++pub fn parse_discord_url(raw: &str) -> Option<DiscordLink> {
++	let rest = raw
++		.trim()
++		.strip_prefix("discord://")
++		.or_else(|| raw.trim().strip_prefix("DISCORD://"))?;
++	let rest = rest.split(['?', '#']).next().unwrap_or(rest);
++	let rest = rest
++		.strip_prefix("-/")
++		.or_else(|| rest.strip_prefix("discord.com/"))
++		.or_else(|| rest.strip_prefix("discordapp.com/"))
++		.unwrap_or(rest);
++	let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
++	match parts.as_slice() {
++		["channels", guild_str, ch_str, ..] => {
++			let guild = if *guild_str == "@me" {
++				None
++			} else {
++				Some(guild_str.parse::<u64>().ok().filter(|&id| id != 0)?)
++			};
++			let channel = ch_str.parse::<u64>().ok().filter(|&id| id != 0)?;
++			let message = parts
++				.get(3)
++				.and_then(|s| s.parse::<u64>().ok())
++				.filter(|&id| id != 0);
++			Some(DiscordLink::Channel {
++				guild,
++				channel,
++				message,
++			})
++		}
++		["invite", code] if !code.is_empty() && code.len() <= 64 => {
++			Some(DiscordLink::Invite((*code).to_owned()))
++		}
++		_ => None,
++	}
++}
++
++#[cfg(target_os = "windows")]
++#[allow(unsafe_code)]
++pub fn register_discord_protocol() -> Result<(), &'static str> {
++	use std::os::windows::ffi::OsStrExt;
++	use windows::Win32::System::Registry::{
++		HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
++		RegCreateKeyExW, RegSetValueExW,
++	};
++	use windows::core::PCWSTR;
++
++	let exe = std::env::current_exe().map_err(|_| "Could not locate current executable")?;
++	let command = format!("\"{}\" \"%1\"", exe.display());
++
++	fn wide(s: &str) -> Vec<u16> {
++		std::ffi::OsStr::new(s)
++			.encode_wide()
++			.chain(std::iter::once(0))
++			.collect()
++	}
++
++	fn set_str(key: HKEY, name: Option<&str>, value: &str) -> Result<(), &'static str> {
++		let name_w = name.map(wide);
++		let val_w = wide(value);
++		let bytes = unsafe {
++			std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2)
++		};
++		let err = unsafe {
++			RegSetValueExW(
++				key,
++				name_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
++				Some(0),
++				REG_SZ,
++				Some(bytes),
++			)
++		};
++		if err.0 == 0 {
++			Ok(())
++		} else {
++			Err("Could not write Windows registry key")
++		}
++	}
++
++	let base_w = wide(r"Software\Classes\discord");
++	let mut base_key = HKEY::default();
++	let err = unsafe {
++		RegCreateKeyExW(
++			HKEY_CURRENT_USER,
++			PCWSTR(base_w.as_ptr()),
++			Some(0),
++			PCWSTR::null(),
++			REG_OPTION_NON_VOLATILE,
++			KEY_WRITE,
++			None,
++			&mut base_key,
++			None,
++		)
++	};
++	if err.0 != 0 {
++		return Err("Could not open HKCU\\Software\\Classes\\discord");
++	}
++	let res = (|| {
++		set_str(base_key, None, "URL:Discord Protocol")?;
++		set_str(base_key, Some("URL Protocol"), "")?;
++		let cmd_w = wide(r"shell\open\command");
++		let mut cmd_key = HKEY::default();
++		let err = unsafe {
++			RegCreateKeyExW(
++				base_key,
++				PCWSTR(cmd_w.as_ptr()),
++				Some(0),
++				PCWSTR::null(),
++				REG_OPTION_NON_VOLATILE,
++				KEY_WRITE,
++				None,
++				&mut cmd_key,
++				None,
++			)
++		};
++		if err.0 != 0 {
++			return Err("Could not create shell\\open\\command key");
++		}
++		let r = set_str(cmd_key, None, &command);
++		unsafe {
++			let _ = RegCloseKey(cmd_key);
++		}
++		r
++	})();
++	unsafe {
++		let _ = RegCloseKey(base_key);
++	}
++	res
++}
++
++#[cfg(not(target_os = "windows"))]
++pub fn register_discord_protocol() -> Result<(), &'static str> {
++	Err("Protocol registration is only implemented on Windows")
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn parses_discord_deep_links() {
++		assert_eq!(
++			parse_discord_url("discord://-/channels/123/456/789"),
++			Some(DiscordLink::Channel {
++				guild: Some(123),
++				channel: 456,
++				message: Some(789),
++			})
++		);
++		assert_eq!(
++			parse_discord_url("discord://-/channels/@me/456"),
++			Some(DiscordLink::Channel {
++				guild: None,
++				channel: 456,
++				message: None,
++			})
++		);
++		assert_eq!(
++			parse_discord_url("discord://discord.com/invite/pheme"),
++			Some(DiscordLink::Invite("pheme".into()))
++		);
++	}
++}
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 8a54c0e..02fa994 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -1016,7 +1016,10 @@ impl MessagingUi {
+ 			self.keybinds
+ 				.chords(action)
+ 				.filter(|chord| {
+-					(!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
++					(!wants_keyboard
++						|| chord.modifiers != 0
++						|| model::keybinds::is_mouse_button(&chord.key)
++						|| Self::is_function_key_name(&chord.key))
+ 						&& crate::keybinds::down(input, chord, previous.contains(chord))
+ 						&& !outranked(chord, previous.contains(chord))
+ 				})
+@@ -1028,6 +1031,12 @@ impl MessagingUi {
+ 		down
+ 	}
+ 
++fn is_function_key_name(key: &str) -> bool {
++	key.strip_prefix('F')
++		.and_then(|n| n.parse::<u8>().ok())
++		.is_some_and(|n| (1..=24).contains(&n))
++}
++
+ 	/// Whether egui must see mouse 3–5: one is bound, or a binding is being recorded.
+ 	/// Otherwise the host strips them for autoscroll and history navigation.
+ 	pub fn wants_mouse_buttons(&self) -> bool {
+@@ -1069,7 +1078,10 @@ impl MessagingUi {
+ 				.chords(model::KeybindAction::ToggleMute)
+ 				.any(|chord| {
+ 					!registered_globally(model::KeybindAction::ToggleMute, chord)
+-						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
++						&& (!wants_keyboard
++							|| chord.modifiers != 0
++							|| model::keybinds::is_mouse_button(&chord.key)
++							|| Self::is_function_key_name(&chord.key))
+ 						&& crate::keybinds::pressed_no_repeat(input, chord)
+ 				}) {
+ 				toggles |= 1;
+@@ -1079,7 +1091,10 @@ impl MessagingUi {
+ 				.chords(model::KeybindAction::ToggleDeafen)
+ 				.any(|chord| {
+ 					!registered_globally(model::KeybindAction::ToggleDeafen, chord)
+-						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
++						&& (!wants_keyboard
++							|| chord.modifiers != 0
++							|| model::keybinds::is_mouse_button(&chord.key)
++							|| Self::is_function_key_name(&chord.key))
+ 						&& crate::keybinds::pressed_no_repeat(input, chord)
+ 				}) {
+ 				toggles |= 2;
+diff --git a/crates/ui/src/mentions.rs b/crates/ui/src/mentions.rs
+index df57bd6..69de6dc 100644
+--- a/crates/ui/src/mentions.rs
++++ b/crates/ui/src/mentions.rs
+@@ -779,7 +779,8 @@ impl Menu {
+ 				.filter(|c| {
+ 					guild.is_some()
+ 						&& c.guild == guild
+-						&& matches!(c.kind, 0 | 5 | 10..=12 | 15 | 16)
++						&& matches!(c.kind, 0 | 2 | 5 | 10..=13 | 15 | 16)
++						&& state.can_view(c.id)
+ 				})
+ 				.filter_map(|c| {
+ 					rank(&query, &c.name, c.id).map(|r| {
+@@ -794,7 +795,7 @@ impl Menu {
+ 				})
+ 				.collect(),
+ 			Kind::Emoji => {
+-				let mut out = Vec::with_capacity(EMOJI_LIMIT);
++				let mut custom = Vec::with_capacity(EMOJI_LIMIT);
+ 				for guild in &state.guilds {
+ 					let source_match = rank(&query, &guild.name, Id(0)).map(|_| 2);
+ 					for emoji in guild.emojis.iter().flatten() {
+@@ -807,7 +808,7 @@ impl Menu {
+ 							&& !(self.hide_nitro_emojis
+ 								&& state.custom_emoji_requires_nitro(channel, guild.id, emoji))
+ 						{
+-							push_emoji(&mut out, (rank, 0, emoji.id.0), || Candidate::Custom {
++							push_emoji(&mut custom, (rank, 0, emoji.id.0), || Candidate::Custom {
+ 								id: emoji.id,
+ 								name: emoji.name.clone(),
+ 								animated: emoji.animated,
+@@ -818,6 +819,7 @@ impl Menu {
+ 						}
+ 					}
+ 				}
++				let mut unicode = Vec::with_capacity(EMOJI_LIMIT);
+ 				for (index, ((text, _), code)) in crate::emoji_picker::standard()
+ 					.iter()
+ 					.zip(crate::emoji_picker::shortcodes())
+@@ -829,12 +831,16 @@ impl Menu {
+ 						.filter_map(|alias| rank(&query, alias, Id(0)))
+ 						.min();
+ 					if let Some(rank) = rank {
+-						push_emoji(&mut out, (rank, 1, index as u64), || Candidate::Unicode {
++						push_emoji(&mut unicode, (rank, 1, index as u64), || Candidate::Unicode {
+ 							text,
+ 							code,
+ 						});
+ 					}
+ 				}
++				let reserve_unicode = unicode.len().min(64);
++				let mut out = Vec::with_capacity(EMOJI_LIMIT);
++				out.extend(custom.into_iter().take(EMOJI_LIMIT - reserve_unicode));
++				out.extend(unicode.into_iter().take(EMOJI_LIMIT - out.len()));
+ 				out
+ 			}
+ 		};
+diff --git a/crates/ui/src/mods.rs b/crates/ui/src/mods.rs
+index db1e382..535195b 100644
+--- a/crates/ui/src/mods.rs
++++ b/crates/ui/src/mods.rs
+@@ -345,7 +345,10 @@ fn relationships(
+ 
+ // ---- Shared state for the network mods -----------------------------------------------------------
+ 
+-use client_core::mods_bridge::{self, Playback, Repeat, Request, Response, Session, SpotifyCommand};
++use client_core::mods_bridge::{
++	self, AutoModRule, GuildBan, GuildBoostInfo, Playback, Repeat, Request, Response,
++	ScheduledEvent, Session, SpotifyCommand,
++};
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::sync::{LazyLock, Mutex, MutexGuard};
+ 
+@@ -382,6 +385,19 @@ struct Mods {
+ 	decor_textures: BTreeMap<String, Option<egui::TextureHandle>>,
+ 	// VoiceMessages
+ 	voice: Voice,
++	// Server Bans, AutoMod, Boosts, Events
++	bans: BTreeMap<model::Id, Result<Vec<GuildBan>, String>>,
++	bans_loading: BTreeSet<model::Id>,
++	ban_search: String,
++	automod: BTreeMap<model::Id, Result<Vec<AutoModRule>, String>>,
++	automod_loading: BTreeSet<model::Id>,
++	automod_name: String,
++	automod_keywords: String,
++	boosts: BTreeMap<model::Id, Result<GuildBoostInfo, String>>,
++	boosts_loading: BTreeSet<model::Id>,
++	events: BTreeMap<model::Id, Result<Vec<ScheduledEvent>, String>>,
++	events_loading: BTreeSet<model::Id>,
++	active_guild: Option<model::Id>,
+ }
+ 
+ static MODS: LazyLock<Mutex<Mods>> = LazyLock::new(Default::default);
+@@ -418,6 +434,10 @@ pub(crate) fn frame(
+ 	}
+ 	let now = Instant::now();
+ 	let account = state.user.as_ref().map(|user| user.id);
++	mods.active_guild = state
++		.selected
++		.and_then(|id| state.channel(id))
++		.and_then(|c| c.guild);
+ 	if mods.account != account {
+ 		mods.account = account;
+ 		mods.known_sessions = None;
+@@ -567,6 +587,59 @@ fn apply(mods: &mut Mods, ctx: &egui::Context, response: Response, toasts: &mut
+ 				Err(error) => toasts.push(Level::Error, format!("Voice message not sent: {error}")),
+ 			}
+ 		}
++		Response::GuildBans(guild, res) => {
++			mods.bans_loading.remove(&guild);
++			mods.bans.insert(guild, res);
++		}
++		Response::Unbanned(guild, user, res) => match res {
++			Ok(()) => {
++				if let Some(Ok(list)) = mods.bans.get_mut(&guild) {
++					list.retain(|b| b.user_id != user);
++				}
++				toasts.push(Level::Success, "User unbanned");
++			}
++			Err(error) => toasts.push(Level::Error, format!("Could not unban: {error}")),
++		},
++		Response::AutoModRules(guild, res) => {
++			mods.automod_loading.remove(&guild);
++			mods.automod.insert(guild, res);
++		}
++		Response::AutoModDone(guild, res) => {
++			match res {
++				Ok(()) => toasts.push(Level::Success, "AutoMod updated"),
++				Err(error) => toasts.push(Level::Error, format!("AutoMod failed: {error}")),
++			}
++			mods.automod_loading.insert(guild);
++			mods_bridge::request(Request::AutoModRules(guild));
++		}
++		Response::GuildBoosts(guild, res) => {
++			mods.boosts_loading.remove(&guild);
++			mods.boosts.insert(guild, res);
++		}
++		Response::BoostDone(guild, res) => {
++			match res {
++				Ok(()) => toasts.push(Level::Success, "Server Boost updated"),
++				Err(error) => toasts.push(Level::Error, format!("Boost failed: {error}")),
++			}
++			mods.boosts_loading.insert(guild);
++			mods_bridge::request(Request::GuildBoosts(guild));
++		}
++		Response::ScheduledEvents(guild, res) => {
++			mods.events_loading.remove(&guild);
++			mods.events.insert(guild, res);
++		}
++		Response::EventDone(guild, res) => {
++			match res {
++				Ok(()) => toasts.push(Level::Success, "Event updated"),
++				Err(error) => toasts.push(Level::Error, format!("Event failed: {error}")),
++			}
++			mods.events_loading.insert(guild);
++			mods_bridge::request(Request::ScheduledEvents(guild));
++		}
++		Response::ProfileExtrasSaved(res) => match res {
++			Ok(()) => toasts.push(Level::Success, "Profile banner / theme saved"),
++			Err(error) => toasts.push(Level::Error, format!("Profile update failed: {error}")),
++		},
+ 	}
+ }
+ 
+@@ -714,6 +787,10 @@ fn window(mods: &mut Mods, ctx: &egui::Context) {
+ 			ui.label(
+ 				"To log a device out, use Discord's own Devices settings: Discord can ask for 				 your password or 2FA code there, which Pheme can't answer.",
+ 			);
++			if let Some(guild) = mods.active_guild {
++				ui.separator();
++				show_events_section(ui, mods, guild, true);
++			}
+ 		});
+ 	mods.window_open = open;
+ }
+@@ -1287,6 +1364,268 @@ pub(crate) fn dismiss_last_voice() {
+ 	write_last_voice_to_sessions(account, None);
+ }
+ 
++// ---- Server Settings & Scheduled Events UI --------------------------------------------------------
++
++fn show_events_section(ui: &mut egui::Ui, mods: &mut Mods, guild: model::Id, can_manage: bool) {
++	ui.horizontal(|ui| {
++		ui.heading("Scheduled Events");
++		if ui.button("Refresh").clicked() && !mods.events_loading.contains(&guild) {
++			mods.events_loading.insert(guild);
++			mods_bridge::request(Request::ScheduledEvents(guild));
++		}
++	});
++	if !mods.events.contains_key(&guild) && !mods.events_loading.contains(&guild) {
++		mods.events_loading.insert(guild);
++		mods_bridge::request(Request::ScheduledEvents(guild));
++	}
++	if mods.events_loading.contains(&guild) && !mods.events.contains_key(&guild) {
++		ui.label("Loading scheduled events...");
++		return;
++	}
++	match mods.events.get(&guild) {
++		Some(Ok(list)) if list.is_empty() => {
++			ui.label("No upcoming scheduled events in this server.");
++		}
++		Some(Ok(list)) => {
++			for ev in list {
++				ui.group(|ui| {
++					ui.strong(&ev.name);
++					if !ev.start_time.is_empty() {
++						ui.small(format!("Starts: {}", ev.start_time));
++					}
++					if !ev.location.is_empty() {
++						ui.small(format!("Where: {}", ev.location));
++					}
++					if !ev.description.is_empty() {
++						ui.label(&ev.description);
++					}
++					ui.horizontal(|ui| {
++						ui.small(format!("{} interested", ev.user_count));
++						if ui.button("Interested").clicked() {
++							mods_bridge::request(Request::RsvpEvent {
++								guild,
++								event: ev.id,
++								interested: true,
++							});
++						}
++						if ui.button("Uninterested").clicked() {
++							mods_bridge::request(Request::RsvpEvent {
++								guild,
++								event: ev.id,
++								interested: false,
++							});
++						}
++						if can_manage && ui.button("Delete").clicked() {
++							mods_bridge::request(Request::DeleteEvent {
++								guild,
++								event: ev.id,
++							});
++						}
++					});
++				});
++			}
++		}
++		Some(Err(err)) => {
++			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
++		}
++		None => {}
++	}
++}
++
++pub(crate) fn show_guild_bans(ui: &mut egui::Ui, guild: model::Id) {
++	let mut mods = mods();
++	ui.horizontal(|ui| {
++		ui.heading("Server Bans");
++		if ui.button("Refresh").clicked() && !mods.bans_loading.contains(&guild) {
++			mods.bans_loading.insert(guild);
++			mods_bridge::request(Request::GuildBans(guild));
++		}
++	});
++	ui.horizontal(|ui| {
++		ui.label("Filter:");
++		ui.text_edit_singleline(&mut mods.ban_search);
++	});
++	if !mods.bans.contains_key(&guild) && !mods.bans_loading.contains(&guild) {
++		mods.bans_loading.insert(guild);
++		mods_bridge::request(Request::GuildBans(guild));
++	}
++	if mods.bans_loading.contains(&guild) && !mods.bans.contains_key(&guild) {
++		ui.label("Loading bans...");
++		return;
++	}
++	let query = mods.ban_search.trim().to_ascii_lowercase();
++	match mods.bans.get(&guild) {
++		Some(Ok(list)) if list.is_empty() => {
++			ui.label("No banned users.");
++		}
++		Some(Ok(list)) => {
++			let mut unban_target = None;
++			egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
++				for ban in list {
++					if !query.is_empty()
++						&& !ban.username.to_ascii_lowercase().contains(&query)
++						&& !ban.reason.to_ascii_lowercase().contains(&query)
++					{
++						continue;
++					}
++					ui.group(|ui| {
++						ui.horizontal(|ui| {
++							ui.vertical(|ui| {
++								ui.strong(&ban.username);
++								if !ban.reason.is_empty() {
++									ui.small(format!("Reason: {}", ban.reason));
++								}
++							});
++							if ui.button("Unban").clicked() {
++								unban_target = Some(ban.user_id);
++							}
++						});
++					});
++				}
++			});
++			if let Some(user) = unban_target {
++				mods_bridge::request(Request::UnbanUser { guild, user });
++			}
++		}
++		Some(Err(err)) => {
++			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
++		}
++		None => {}
++	}
++}
++
++pub(crate) fn show_guild_automod(ui: &mut egui::Ui, guild: model::Id) {
++	let mut mods = mods();
++	ui.horizontal(|ui| {
++		ui.heading("AutoMod Rules");
++		if ui.button("Refresh").clicked() && !mods.automod_loading.contains(&guild) {
++			mods.automod_loading.insert(guild);
++			mods_bridge::request(Request::AutoModRules(guild));
++		}
++	});
++	ui.group(|ui| {
++		ui.strong("Create Keyword Rule");
++		ui.horizontal(|ui| {
++			ui.label("Name:");
++			ui.text_edit_singleline(&mut mods.automod_name);
++		});
++		ui.horizontal(|ui| {
++			ui.label("Keywords (comma-separated):");
++			ui.text_edit_singleline(&mut mods.automod_keywords);
++		});
++		let can_create =
++			!mods.automod_name.trim().is_empty() && !mods.automod_keywords.trim().is_empty();
++		if ui.add_enabled(can_create, egui::Button::new("Create Rule")).clicked() {
++			let name = mods.automod_name.trim().to_owned();
++			let keywords: Vec<String> = mods
++				.automod_keywords
++				.split(',')
++				.map(str::trim)
++				.filter(|s| !s.is_empty())
++				.map(str::to_owned)
++				.collect();
++			if !keywords.is_empty() {
++				mods_bridge::request(Request::CreateAutoMod {
++					guild,
++					name,
++					keywords,
++				});
++				mods.automod_name.clear();
++				mods.automod_keywords.clear();
++			}
++		}
++	});
++	if !mods.automod.contains_key(&guild) && !mods.automod_loading.contains(&guild) {
++		mods.automod_loading.insert(guild);
++		mods_bridge::request(Request::AutoModRules(guild));
++	}
++	if mods.automod_loading.contains(&guild) && !mods.automod.contains_key(&guild) {
++		ui.label("Loading AutoMod rules...");
++		return;
++	}
++	match mods.automod.get(&guild) {
++		Some(Ok(list)) if list.is_empty() => {
++			ui.label("No AutoMod rules configured.");
++		}
++		Some(Ok(list)) => {
++			egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
++				for rule in list {
++					ui.group(|ui| {
++						ui.horizontal(|ui| {
++							ui.strong(&rule.name);
++							let toggle_label = if rule.enabled { "Disable" } else { "Enable" };
++							if ui.button(toggle_label).clicked() {
++								mods_bridge::request(Request::ToggleAutoMod {
++									guild,
++									rule: rule.id,
++									enabled: !rule.enabled,
++								});
++							}
++							if ui.button("Delete").clicked() {
++								mods_bridge::request(Request::DeleteAutoMod {
++									guild,
++									rule: rule.id,
++								});
++							}
++						});
++						if !rule.keywords.is_empty() {
++							ui.small(format!("Keywords: {}", rule.keywords.join(", ")));
++						}
++					});
++				}
++			});
++		}
++		Some(Err(err)) => {
++			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
++		}
++		None => {}
++	}
++}
++
++pub(crate) fn show_guild_boosts(ui: &mut egui::Ui, guild: model::Id) {
++	let mut mods = mods();
++	ui.horizontal(|ui| {
++		ui.heading("Server Boosts");
++		if ui.button("Refresh").clicked() && !mods.boosts_loading.contains(&guild) {
++			mods.boosts_loading.insert(guild);
++			mods_bridge::request(Request::GuildBoosts(guild));
++		}
++	});
++	if !mods.boosts.contains_key(&guild) && !mods.boosts_loading.contains(&guild) {
++		mods.boosts_loading.insert(guild);
++		mods_bridge::request(Request::GuildBoosts(guild));
++	}
++	if mods.boosts_loading.contains(&guild) && !mods.boosts.contains_key(&guild) {
++		ui.label("Loading boost status...");
++		return;
++	}
++	match mods.boosts.get(&guild) {
++		Some(Ok(info)) => {
++			ui.label(format!("Current Level: Tier {} ({} boosts)", info.tier, info.count));
++			ui.small("Tier 1 (2 boosts): 100 emoji, 128 kbps audio, custom invite background");
++			ui.small("Tier 2 (7 boosts): 150 emoji, 256 kbps audio, 50 MB uploads, server banner");
++			ui.small("Tier 3 (14 boosts): 250 emoji, 384 kbps audio, 100 MB uploads, vanity URL");
++			ui.add_space(6.0);
++			ui.horizontal(|ui| {
++				if let Some(&slot) = info.free_slot_ids.first()
++					&& ui.button(format!("Boost This Server ({} free)", info.free_slot_ids.len())).clicked()
++				{
++					mods_bridge::request(Request::ApplyBoost { guild, slot });
++				}
++				if let Some(&sub_id) = info.guild_slot_ids.first()
++					&& ui.button(format!("Remove My Boost ({} active)", info.guild_slot_ids.len())).clicked()
++				{
++					mods_bridge::request(Request::RemoveBoost { guild, slot: sub_id });
++				}
++			});
++		}
++		Some(Err(err)) => {
++			ui.colored_label(Color32::from_rgb(240, 100, 100), err);
++		}
++		None => {}
++	}
++}
++
+ #[cfg(test)]
+ mod last_voice_tests {
+ 	use super::*;
+diff --git a/crates/ui/src/profile_edit.rs b/crates/ui/src/profile_edit.rs
+index c4f0774..c319452 100644
+--- a/crates/ui/src/profile_edit.rs
++++ b/crates/ui/src/profile_edit.rs
+@@ -1143,6 +1143,64 @@ fn form(
+ 				.unwrap_or(design::DEFAULT_PRIMARY_RGB)
+ 		});
+ 	}
++	// Profile Theme (Nitro two-color gradient) & Banner controls.
++	ui.add_space(8.0);
++	let theme_id = ui.scope_id().with("profile-theme-colors");
++	let mut theme = ui.ctx().data_mut(|d| {
++		d.get_temp::<[u32; 2]>(theme_id).unwrap_or_else(|| {
++			profile
++				.theme_colors
++				.unwrap_or([design::DEFAULT_PRIMARY_RGB, 0x2b2d31])
++		})
++	});
++	design::row(
++		ui,
++		"Profile theme colors",
++		Some("Two-color Nitro profile gradient (primary & accent)."),
++		|ui| {
++			for idx in 0..2 {
++				let mut rgb = [
++					(theme[idx] >> 16) as u8,
++					(theme[idx] >> 8) as u8,
++					theme[idx] as u8,
++				];
++				if design::color_edit(ui, &mut rgb).changed() {
++					theme[idx] =
++						(u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
++				}
++			}
++			if ui.button("Save Theme").clicked() {
++				client_core::mods_bridge::request(
++					client_core::mods_bridge::Request::SetProfileExtras {
++						banner: None,
++						theme_colors: Some(Some(theme)),
++					},
++				);
++			}
++			if profile.theme_colors.is_some() && ui.button("Reset").clicked() {
++				client_core::mods_bridge::request(
++					client_core::mods_bridge::Request::SetProfileExtras {
++						banner: None,
++						theme_colors: Some(None),
++					},
++				);
++			}
++		},
++	);
++	ui.ctx().data_mut(|d| d.insert_temp(theme_id, theme));
++	if profile.banner.is_some() {
++		ui.add_space(4.0);
++		design::row(ui, "Profile banner", None, |ui| {
++			if ui.button("Remove Banner").clicked() {
++				client_core::mods_bridge::request(
++					client_core::mods_bridge::Request::SetProfileExtras {
++						banner: Some(None),
++						theme_colors: None,
++					},
++				);
++			}
++		});
++	}
+ 	action
+ }
+ 
+diff --git a/crates/ui/src/server_settings.rs b/crates/ui/src/server_settings.rs
+index 297e04d..98c9ae5 100644
+--- a/crates/ui/src/server_settings.rs
++++ b/crates/ui/src/server_settings.rs
+@@ -14,6 +14,7 @@ enum Page {
+ 	Profile,
+ 	Engagement,
+ 	Safety,
++	Boosts,
+ 	Emoji,
+ 	Stickers,
+ 	Members,
+@@ -21,6 +22,8 @@ enum Page {
+ 	Invites,
+ 	Integrations,
+ 	AuditLog,
++	AutoMod,
++	Bans,
+ }
+ impl Page {
+ 	/// Title and supporting line of the pages laid out here; the other pages head themselves.
+@@ -44,6 +47,7 @@ impl Page {
+ 	fn allowed(self, state: &State, guild: Id) -> bool {
+ 		match self {
+ 			Self::Profile | Self::Engagement | Self::Safety => state.can_manage_guild(guild),
++			Self::Boosts => true,
+ 			Self::Emoji => state.can_open_emoji_settings(guild),
+ 			Self::Stickers => state.can_open_sticker_settings(guild),
+ 			Self::Members => state.can_open_member_settings(guild),
+@@ -51,6 +55,8 @@ impl Page {
+ 			Self::Invites => state.can_open_invite_settings(guild),
+ 			Self::Integrations => state.can_open_integration_settings(guild),
+ 			Self::AuditLog => state.can_open_audit_log_settings(guild),
++			Self::AutoMod => state.can_manage_guild(guild),
++			Self::Bans => state.can_open_member_settings(guild) || state.can_manage_guild(guild),
+ 		}
+ 	}
+ 	fn label(self) -> &'static str {
+@@ -58,6 +64,7 @@ impl Page {
+ 			Self::Profile => "server-settings-page-profile",
+ 			Self::Engagement => "server-settings-page-engagement",
+ 			Self::Safety => "server-settings-page-safety",
++			Self::Boosts => "Server Boosts",
+ 			Self::Emoji => "server-settings-page-emoji",
+ 			Self::Stickers => "server-settings-page-stickers",
+ 			Self::Members => "server-settings-page-members",
+@@ -65,6 +72,8 @@ impl Page {
+ 			Self::Invites => "server-settings-page-invites",
+ 			Self::Integrations => "server-settings-page-integrations",
+ 			Self::AuditLog => "server-settings-page-audit-log",
++			Self::AutoMod => "AutoMod",
++			Self::Bans => "Bans",
+ 		}
+ 	}
+ }
+@@ -596,10 +605,11 @@ impl Editor {
+ 		avatars: &mut Avatars,
+ 		commands: &mut Vec<Command>,
+ 	) {
+-		const PAGES: [Page; 10] = [
++		const PAGES: [Page; 13] = [
+ 			Page::Profile,
+ 			Page::Engagement,
+ 			Page::Safety,
++			Page::Boosts,
+ 			Page::Emoji,
+ 			Page::Stickers,
+ 			Page::Members,
+@@ -607,6 +617,8 @@ impl Editor {
+ 			Page::Invites,
+ 			Page::Integrations,
+ 			Page::AuditLog,
++			Page::AutoMod,
++			Page::Bans,
+ 		];
+ 		let colors = design::palette(ui);
+ 		if compact {
+@@ -846,6 +858,18 @@ impl Editor {
+ 				self.audit_log.show(ui, state, guild, avatars, commands);
+ 				return;
+ 			}
++			Page::AutoMod => {
++				crate::mods::show_guild_automod(ui, guild);
++				return;
++			}
++			Page::Bans => {
++				crate::mods::show_guild_bans(ui, guild);
++				return;
++			}
++			Page::Boosts => {
++				crate::mods::show_guild_boosts(ui, guild);
++				return;
++			}
+ 			Page::Integrations => {
+ 				self.integrations.show(ui, state, guild, avatars, commands);
+ 				return;
+@@ -1306,13 +1330,16 @@ fn pending_page(ui: &mut egui::Ui, page: Page, guild: Id) {
+ 		Page::Engagement => pending_engagement(ui, label),
+ 		Page::Safety => pending_safety(ui, label),
+ 		// These pages load their own data and sketch it themselves.
+-		Page::Emoji
++		Page::Boosts
++		| Page::Emoji
+ 		| Page::Stickers
+ 		| Page::Members
+ 		| Page::Roles
+ 		| Page::Invites
+ 		| Page::Integrations
+-		| Page::AuditLog => {}
++		| Page::AuditLog
++		| Page::AutoMod
++		| Page::Bans => {}
+ 	}
+ }
+ 
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index f78a85a..f68de85 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -789,6 +789,15 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.0",
++		"2026-12-09 · Patch 0126",
++		&[
++			"Encrypted saved logins (0126): wrapped Windows Credential Manager tokens in per-user DPAPI + app entropy (CryptProtectData/CryptUnprotectData) and disabled plaintext token fallback on Windows.",
++			"New Server & Profile features (0126): added Server Settings > Bans (view/filter/unban), AutoMod (list/toggle/create/delete keyword rules), Server Boosts (tier/count/apply/remove), Scheduled Events (in Pheme Mods), Profile Theme two-color Nitro gradient & Banner removal, and discord:// deep-link protocol handler.",
++			"Obscure bug & interaction fixes (0126): fixed GUILD_MEMBER_UPDATE role updates dropped when timeout_until is absent, cleared Calls::followed on leave/reset/takeover, fixed BetterDiscord CSS parser (@import strings, @media blocks, data: URLs, descendant selectors), allowed modifier/F-key voice shortcuts while typing, excluded hidden channels from admits in CHANNEL_CREATE/UPDATE/GUILD_CREATE, preserved guild name/icon/banner on GUILD_CREATE refresh, filtered # channel autocomplete by can_view + voice/stage channels, and reserved :emoji: autocomplete slots for standard Unicode emojis.",
++		],
++	),
+ 	(
+ 		"1.1.9",
+ 		"2026-12-09 · Patch 0125",

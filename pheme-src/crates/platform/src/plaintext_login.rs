@@ -144,6 +144,7 @@ pub(crate) fn load(directory: &Path, name: &str) -> Result<Option<SessionSecret>
 		.map(Some)
 		.map_err(|_| CredentialError::Invalid)
 }
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub(crate) fn save(
 	directory: &Path,
 	name: &str,

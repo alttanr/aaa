@@ -1143,6 +1143,64 @@ fn form(
 				.unwrap_or(design::DEFAULT_PRIMARY_RGB)
 		});
 	}
+	// Profile Theme (Nitro two-color gradient) & Banner controls.
+	ui.add_space(8.0);
+	let theme_id = ui.scope_id().with("profile-theme-colors");
+	let mut theme = ui.ctx().data_mut(|d| {
+		d.get_temp::<[u32; 2]>(theme_id).unwrap_or_else(|| {
+			profile
+				.theme_colors
+				.unwrap_or([design::DEFAULT_PRIMARY_RGB, 0x2b2d31])
+		})
+	});
+	design::row(
+		ui,
+		"Profile theme colors",
+		Some("Two-color Nitro profile gradient (primary & accent)."),
+		|ui| {
+			for idx in 0..2 {
+				let mut rgb = [
+					(theme[idx] >> 16) as u8,
+					(theme[idx] >> 8) as u8,
+					theme[idx] as u8,
+				];
+				if design::color_edit(ui, &mut rgb).changed() {
+					theme[idx] =
+						(u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
+				}
+			}
+			if ui.button("Save Theme").clicked() {
+				client_core::mods_bridge::request(
+					client_core::mods_bridge::Request::SetProfileExtras {
+						banner: None,
+						theme_colors: Some(Some(theme)),
+					},
+				);
+			}
+			if profile.theme_colors.is_some() && ui.button("Reset").clicked() {
+				client_core::mods_bridge::request(
+					client_core::mods_bridge::Request::SetProfileExtras {
+						banner: None,
+						theme_colors: Some(None),
+					},
+				);
+			}
+		},
+	);
+	ui.ctx().data_mut(|d| d.insert_temp(theme_id, theme));
+	if profile.banner.is_some() {
+		ui.add_space(4.0);
+		design::row(ui, "Profile banner", None, |ui| {
+			if ui.button("Remove Banner").clicked() {
+				client_core::mods_bridge::request(
+					client_core::mods_bridge::Request::SetProfileExtras {
+						banner: Some(None),
+						theme_colors: None,
+					},
+				);
+			}
+		});
+	}
 	action
 }
 

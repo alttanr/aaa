@@ -1,6 +1,8 @@
 //! Credential persistence and temporary owner-operated login/verification surfaces.
 #[cfg(target_os = "macos")]
 pub mod app_menu;
+#[cfg(target_os = "windows")]
+mod dpapi;
 pub mod audio;
 pub mod badge;
 pub mod captcha;
@@ -24,6 +26,7 @@ pub mod single_instance;
 pub mod startup;
 pub mod system_theme;
 pub mod tray;
+pub mod url_protocol;
 pub mod video;
 #[cfg(target_os = "macos")]
 pub mod window;
@@ -366,9 +369,17 @@ fn save_login_with(
 			Ok(Saved::CredentialStore)
 		}
 		Err(CredentialError::NoStore) => {
-			let directory = directory.ok_or(CredentialError::NoStore)?;
-			plaintext_login::save(&directory, name, secret)?;
-			Ok(Saved::Plaintext)
+			#[cfg(target_os = "windows")]
+			{
+				let _ = secret;
+				return Err(CredentialError::Unavailable);
+			}
+			#[cfg(not(target_os = "windows"))]
+			{
+				let directory = directory.ok_or(CredentialError::NoStore)?;
+				plaintext_login::save(&directory, name, secret)?;
+				Ok(Saved::Plaintext)
+			}
 		}
 		Err(error) => Err(error),
 	}
@@ -533,16 +544,24 @@ fn activate_kwallet() {
 }
 fn load_entry(name: &str) -> Result<Option<SessionSecret>, CredentialError> {
 	match entry(name)?.get_password() {
-		Ok(value) => SessionSecret::from_owner_input(value)
-			.map(Some)
-			.map_err(|_| CredentialError::Invalid),
+		Ok(value) => {
+			#[cfg(target_os = "windows")]
+			let value = dpapi::unprotect(&value)?;
+			SessionSecret::from_owner_input(value)
+				.map(Some)
+				.map_err(|_| CredentialError::Invalid)
+		}
 		Err(keyring_core::Error::NoEntry) => Ok(None),
 		Err(_) => Err(CredentialError::Unavailable),
 	}
 }
 fn save_entry(name: &str, secret: &SessionSecret) -> Result<(), CredentialError> {
+	#[cfg(target_os = "windows")]
+	let value = dpapi::protect(secret.expose())?;
+	#[cfg(not(target_os = "windows"))]
+	let value = secret.expose();
 	entry(name)?
-		.set_password(secret.expose())
+		.set_password(&value)
 		.map_err(|_| CredentialError::Unavailable)
 }
 fn forget_entry(name: &str) -> Result<(), CredentialError> {

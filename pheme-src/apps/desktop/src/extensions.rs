@@ -1116,6 +1116,7 @@ fn enable(
 	if !digest(&bytes).eq_ignore_ascii_case(&sha256) {
 		return Err("Extension package checksum changed; inspect the release again".into());
 	}
+	let mut extra_css_for_bg = Vec::new();
 	let mut package = if path_is_css_or_non_json(&bytes) {
 		let mut extra_css = Vec::new();
 		for url in extensions::css_theme::extract_import_urls(&bytes) {
@@ -1123,8 +1124,10 @@ fn enable(
 				extra_css.push(css_bytes);
 			}
 		}
-		extensions::css_theme::parse_css_package_with_extras(&bytes, &extra_css)
-			.map_err(|e| e.to_string())?
+		let pkg = extensions::css_theme::parse_css_package_with_extras(&bytes, &extra_css)
+			.map_err(|e| e.to_string())?;
+		extra_css_for_bg = extra_css;
+		pkg
 	} else {
 		extensions::parse_package(&bytes).map_err(|e| e.to_string())?
 	};
@@ -1134,6 +1137,11 @@ fn enable(
 	if package.manifest.kind == ExtensionKind::Theme
 		&& package.background_image.is_empty()
 		&& let Some(bg_url) = extensions::css_theme::extract_background_image_url(&bytes)
+			.or_else(|| {
+				extra_css_for_bg
+					.iter()
+					.find_map(|c| extensions::css_theme::extract_background_image_url(c))
+			})
 		&& let Ok(img_bytes) = download(
 			&bg_url,
 			extensions::MAX_BACKGROUND_BYTES,

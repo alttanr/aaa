@@ -1016,7 +1016,10 @@ impl MessagingUi {
 			self.keybinds
 				.chords(action)
 				.filter(|chord| {
-					(!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+					(!wants_keyboard
+						|| chord.modifiers != 0
+						|| model::keybinds::is_mouse_button(&chord.key)
+						|| Self::is_function_key_name(&chord.key))
 						&& crate::keybinds::down(input, chord, previous.contains(chord))
 						&& !outranked(chord, previous.contains(chord))
 				})
@@ -1027,6 +1030,12 @@ impl MessagingUi {
 		self.voice_held_chords[slot] = (frame, held);
 		down
 	}
+
+fn is_function_key_name(key: &str) -> bool {
+	key.strip_prefix('F')
+		.and_then(|n| n.parse::<u8>().ok())
+		.is_some_and(|n| (1..=24).contains(&n))
+}
 
 	/// Whether egui must see mouse 3–5: one is bound, or a binding is being recorded.
 	/// Otherwise the host strips them for autoscroll and history navigation.
@@ -1069,7 +1078,10 @@ impl MessagingUi {
 				.chords(model::KeybindAction::ToggleMute)
 				.any(|chord| {
 					!registered_globally(model::KeybindAction::ToggleMute, chord)
-						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+						&& (!wants_keyboard
+							|| chord.modifiers != 0
+							|| model::keybinds::is_mouse_button(&chord.key)
+							|| Self::is_function_key_name(&chord.key))
 						&& crate::keybinds::pressed_no_repeat(input, chord)
 				}) {
 				toggles |= 1;
@@ -1079,7 +1091,10 @@ impl MessagingUi {
 				.chords(model::KeybindAction::ToggleDeafen)
 				.any(|chord| {
 					!registered_globally(model::KeybindAction::ToggleDeafen, chord)
-						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+						&& (!wants_keyboard
+							|| chord.modifiers != 0
+							|| model::keybinds::is_mouse_button(&chord.key)
+							|| Self::is_function_key_name(&chord.key))
 						&& crate::keybinds::pressed_no_repeat(input, chord)
 				}) {
 				toggles |= 2;

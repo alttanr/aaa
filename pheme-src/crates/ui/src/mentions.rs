@@ -779,7 +779,8 @@ impl Menu {
 				.filter(|c| {
 					guild.is_some()
 						&& c.guild == guild
-						&& matches!(c.kind, 0 | 5 | 10..=12 | 15 | 16)
+						&& matches!(c.kind, 0 | 2 | 5 | 10..=13 | 15 | 16)
+						&& state.can_view(c.id)
 				})
 				.filter_map(|c| {
 					rank(&query, &c.name, c.id).map(|r| {
@@ -794,7 +795,7 @@ impl Menu {
 				})
 				.collect(),
 			Kind::Emoji => {
-				let mut out = Vec::with_capacity(EMOJI_LIMIT);
+				let mut custom = Vec::with_capacity(EMOJI_LIMIT);
 				for guild in &state.guilds {
 					let source_match = rank(&query, &guild.name, Id(0)).map(|_| 2);
 					for emoji in guild.emojis.iter().flatten() {
@@ -807,7 +808,7 @@ impl Menu {
 							&& !(self.hide_nitro_emojis
 								&& state.custom_emoji_requires_nitro(channel, guild.id, emoji))
 						{
-							push_emoji(&mut out, (rank, 0, emoji.id.0), || Candidate::Custom {
+							push_emoji(&mut custom, (rank, 0, emoji.id.0), || Candidate::Custom {
 								id: emoji.id,
 								name: emoji.name.clone(),
 								animated: emoji.animated,
@@ -818,6 +819,7 @@ impl Menu {
 						}
 					}
 				}
+				let mut unicode = Vec::with_capacity(EMOJI_LIMIT);
 				for (index, ((text, _), code)) in crate::emoji_picker::standard()
 					.iter()
 					.zip(crate::emoji_picker::shortcodes())
@@ -829,12 +831,16 @@ impl Menu {
 						.filter_map(|alias| rank(&query, alias, Id(0)))
 						.min();
 					if let Some(rank) = rank {
-						push_emoji(&mut out, (rank, 1, index as u64), || Candidate::Unicode {
+						push_emoji(&mut unicode, (rank, 1, index as u64), || Candidate::Unicode {
 							text,
 							code,
 						});
 					}
 				}
+				let reserve_unicode = unicode.len().min(64);
+				let mut out = Vec::with_capacity(EMOJI_LIMIT);
+				out.extend(custom.into_iter().take(EMOJI_LIMIT - reserve_unicode));
+				out.extend(unicode.into_iter().take(EMOJI_LIMIT - out.len()));
 				out
 			}
 		};
