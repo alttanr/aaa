@@ -1,0 +1,232 @@
+diff --git a/crates/client-core/src/voice.rs b/crates/client-core/src/voice.rs
+index 81f72e1..8ae1458 100644
+--- a/crates/client-core/src/voice.rs
++++ b/crates/client-core/src/voice.rs
+@@ -266,6 +266,8 @@ pub struct State {
+ 	pub(crate) stage_write_target: Option<Id>,
+ 	pub(crate) stage_write_superseded: bool,
+ 	pub stage_error: Option<&'static str>,
++	/// User IDs watching each active streamer in the current call (`streamer_id -> viewer_ids`).
++	pub stream_viewers: std::collections::BTreeMap<Id, Vec<Id>>,
+ }
+ impl State {
+ 	pub fn stage_instance(&self, channel: Id) -> Option<&model::StageInstance> {
+@@ -553,6 +555,10 @@ pub enum Event {
+ 		streamer: Id,
+ 		event: screen::Event,
+ 	},
++	StreamViewers {
++		streamer: Id,
++		viewers: Vec<Id>,
++	},
+ }
+ impl Event {
+ 	pub fn bytes(&self) -> usize {
+@@ -934,6 +940,7 @@ impl ClientState {
+ 		self.voice.outgoing = None;
+ 		let call = self.voice.active.take()?;
+ 		self.voice.pending_dm_streams.clear();
++		self.voice.stream_viewers.clear();
+ 		self.voice.ring_error = None;
+ 		self.voice.departed = None;
+ 		Some(crate::Command::Voice(Command::Leave {
+@@ -1664,6 +1671,13 @@ impl ClientState {
+ 					}
+ 				}
+ 			}
++			Event::StreamViewers { streamer, viewers } => {
++				if viewers.is_empty() {
++					self.voice.stream_viewers.remove(&streamer);
++				} else {
++					self.voice.stream_viewers.insert(streamer, viewers);
++				}
++			}
+ 			Event::SessionConfirmed { .. }
+ 			| Event::SessionConfirmationFailed { .. }
+ 			| Event::Server { .. }
+diff --git a/crates/discord-gateway/src/voice.rs b/crates/discord-gateway/src/voice.rs
+index 084a3fd..03ebed1 100644
+--- a/crates/discord-gateway/src/voice.rs
++++ b/crates/discord-gateway/src/voice.rs
+@@ -838,6 +838,11 @@ impl Calls {
+ 					emit,
+ 				)?;
+ 			}
++			"STREAM_UPDATE" => {
++				if let Ok(update) = decode::<stream::Update>(data) {
++					self.emit_watch(index, screen::Event::Viewers(update.viewers), emit)?;
++				}
++			}
+ 			"STREAM_DELETE" => {
+ 				let reason = decode::<stream::Deleted>(data)
+ 					.ok()
+@@ -857,6 +862,24 @@ impl Calls {
+ 		let Ok(key) = decode::<stream::Key>(data) else {
+ 			return Ok(());
+ 		};
++		if let Some((guild, channel, streamer)) = key.target()
++			&& self.active.is_some_and(|(active, _)| active == channel)
++			&& self.active_guild == guild
++		{
++			if matches!(kind, "STREAM_CREATE" | "STREAM_UPDATE")
++				&& let Some(viewers) = stream::decode_viewer_ids(data)
++			{
++				emit(Event::Voice(voice::Event::StreamViewers {
++					streamer,
++					viewers,
++				}))?;
++			} else if kind == "STREAM_DELETE" {
++				emit(Event::Voice(voice::Event::StreamViewers {
++					streamer,
++					viewers: Vec::new(),
++				}))?;
++			}
++		}
+ 		// A stream in this call names its owner even when this device neither streams nor
+ 		// watches it; private calls give no `self_stream` on their participants. A creation
+ 		// needs the joined call, while a deletion also clears the retained membership of a
+diff --git a/crates/discord-protocol/src/stream.rs b/crates/discord-protocol/src/stream.rs
+index 1d40bb0..30f8401 100644
+--- a/crates/discord-protocol/src/stream.rs
++++ b/crates/discord-protocol/src/stream.rs
+@@ -87,6 +87,24 @@ fn count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, D::Er
+ 	deserializer.deserialize_any(Count)
+ }
+ 
++#[derive(Deserialize)]
++struct ViewerList {
++	#[serde(default)]
++	viewer_ids: Option<Vec<Id>>,
++}
++
++/// Decodes up to 64 non-zero viewer IDs from `STREAM_CREATE` / `STREAM_UPDATE`.
++pub fn decode_viewer_ids(bytes: &[u8]) -> Option<Vec<Id>> {
++	let parsed: ViewerList = crate::decode(bytes).ok()?;
++	let ids = parsed.viewer_ids?;
++	Some(
++		ids.into_iter()
++			.filter(|id| id.0 != 0)
++			.take(64)
++			.collect(),
++	)
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::{Key, Update};
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 85f1879..917cd55 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -789,6 +789,13 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.2",
++		"2026-12-09 · Patch 0128",
++		&[
++			"Stream viewer bubbles (0128): decoded viewer_ids from STREAM_CREATE/STREAM_UPDATE/STREAM_DELETE and rendered Discord-style overlapping viewer avatar bubbles with hover names next to LIVE stream badges.",
++		],
++	),
+ 	(
+ 		"1.2.1",
+ 		"2026-12-09 · Patch 0127",
+diff --git a/crates/ui/src/voice.rs b/crates/ui/src/voice.rs
+index f6ccb0c..33b18a5 100644
+--- a/crates/ui/src/voice.rs
++++ b/crates/ui/src/voice.rs
+@@ -959,8 +959,17 @@ impl MessagingUi {
+ 							"voice-voice-participant-muted-for-you-on-this-device",
+ 						);
+ 					}
+-					if entry.participant.streaming && live_badge(ui).clicked() {
+-						live_clicked = true;
++					if entry.participant.streaming {
++						stream_viewer_bubbles(
++							ui,
++							state,
++							&mut self.avatars,
++							entry.channel,
++							entry.participant.user,
++						);
++						if live_badge(ui).clicked() {
++							live_clicked = true;
++						}
+ 					}
+ 					if state.is_stage_channel(entry.channel) && shown.request_to_speak {
+ 						let (color, key) = if shown.stage_invited() {
+@@ -7544,6 +7553,73 @@ fn status_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, color: egui::Color32
+ 
+ /// Discord's LIVE pill, sized for the channel list row rather than a stage tile.
+ /// The red LIVE pill; clickable where the caller acts on it (the voice list opens the stream).
++fn resolve_viewer<'a>(
++	state: &'a State,
++	channel: model::Id,
++	viewer_id: model::Id,
++) -> (Option<&'a model::User>, String) {
++	if let Some(own) = state.user.as_ref().filter(|u| u.id == viewer_id) {
++		return (Some(own), own.name.clone());
++	}
++	if let Some(entry) = state
++		.voice
++		.roster
++		.iter()
++		.find(|e| e.channel == channel && e.participant.user == viewer_id)
++	{
++		let member = roster_member(state, entry);
++		let (user, name) = resolve_member_with(state, member, entry);
++		return (user, name.to_owned());
++	}
++	let user = participant_user(state, channel, viewer_id);
++	let name = user
++		.map(|u| u.name.clone())
++		.unwrap_or_else(|| format!("User {}", viewer_id.0));
++	(user, name)
++}
++
++fn stream_viewer_bubbles(
++	ui: &mut egui::Ui,
++	state: &State,
++	avatars: &mut crate::avatars::Avatars,
++	channel: model::Id,
++	streamer: model::Id,
++) {
++	let Some(viewers) = state.voice.stream_viewers.get(&streamer).filter(|v| !v.is_empty()) else {
++		return;
++	};
++	let shown = viewers.len().min(4);
++	let size = 16.0_f32;
++	let step = 11.0_f32;
++	let total_w = size + (shown.saturating_sub(1) as f32) * step;
++	let (rect, response) = ui.allocate_exact_size(egui::vec2(total_w, size), egui::Sense::hover());
++	let colors = design::palette(ui);
++	let mut names = Vec::with_capacity(viewers.len().min(12));
++	for (idx, &viewer_id) in viewers.iter().enumerate() {
++		let (user, name) = resolve_viewer(state, channel, viewer_id);
++		if idx < 12 {
++			names.push(name.clone());
++		}
++		if idx < shown {
++			let center = egui::pos2(rect.min.x + size * 0.5 + idx as f32 * step, rect.center().y);
++			let circle = egui::Rect::from_center_size(center, egui::Vec2::splat(size));
++			ui.painter().circle_filled(center, size * 0.5 + 1.0, colors.sidebar);
++			let mut child = ui.new_child(egui::UiBuilder::new().max_rect(circle));
++			if let Some(user) = user {
++				avatars.show_quiet(&mut child, user, size, state.demo);
++			} else {
++				design::paint_avatar(&child, &name, size, circle);
++			}
++		}
++	}
++	let suffix = if viewers.len() > 12 {
++		format!(" (+{} more)", viewers.len() - 12)
++	} else {
++		String::new()
++	};
++	response.on_hover_text(format!("Watching: {}{}", names.join(", "), suffix));
++}
++
+ fn live_badge(ui: &mut egui::Ui) -> egui::Response {
+ 	let text = crate::i18n::translate("voice-live-badge-live");
+ 	let font_id = egui::FontId::new(9.0, design::medium_family(ui.ctx()));

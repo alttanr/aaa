@@ -838,6 +838,11 @@ impl Calls {
 					emit,
 				)?;
 			}
+			"STREAM_UPDATE" => {
+				if let Ok(update) = decode::<stream::Update>(data) {
+					self.emit_watch(index, screen::Event::Viewers(update.viewers), emit)?;
+				}
+			}
 			"STREAM_DELETE" => {
 				let reason = decode::<stream::Deleted>(data)
 					.ok()
@@ -857,6 +862,24 @@ impl Calls {
 		let Ok(key) = decode::<stream::Key>(data) else {
 			return Ok(());
 		};
+		if let Some((guild, channel, streamer)) = key.target()
+			&& self.active.is_some_and(|(active, _)| active == channel)
+			&& self.active_guild == guild
+		{
+			if matches!(kind, "STREAM_CREATE" | "STREAM_UPDATE")
+				&& let Some(viewers) = stream::decode_viewer_ids(data)
+			{
+				emit(Event::Voice(voice::Event::StreamViewers {
+					streamer,
+					viewers,
+				}))?;
+			} else if kind == "STREAM_DELETE" {
+				emit(Event::Voice(voice::Event::StreamViewers {
+					streamer,
+					viewers: Vec::new(),
+				}))?;
+			}
+		}
 		// A stream in this call names its owner even when this device neither streams nor
 		// watches it; private calls give no `self_stream` on their participants. A creation
 		// needs the joined call, while a deletion also clears the retained membership of a

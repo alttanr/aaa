@@ -790,6 +790,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.2",
+		"2026-12-09 · Patch 0128",
+		&[
+			"Stream viewer bubbles (0128): decoded viewer_ids from STREAM_CREATE/STREAM_UPDATE/STREAM_DELETE and rendered Discord-style overlapping viewer avatar bubbles with hover names next to LIVE stream badges.",
+		],
+	),
+	(
 		"1.2.1",
 		"2026-12-09 · Patch 0127",
 		&[

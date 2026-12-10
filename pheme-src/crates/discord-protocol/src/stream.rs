@@ -87,6 +87,24 @@ fn count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, D::Er
 	deserializer.deserialize_any(Count)
 }
 
+#[derive(Deserialize)]
+struct ViewerList {
+	#[serde(default)]
+	viewer_ids: Option<Vec<Id>>,
+}
+
+/// Decodes up to 64 non-zero viewer IDs from `STREAM_CREATE` / `STREAM_UPDATE`.
+pub fn decode_viewer_ids(bytes: &[u8]) -> Option<Vec<Id>> {
+	let parsed: ViewerList = crate::decode(bytes).ok()?;
+	let ids = parsed.viewer_ids?;
+	Some(
+		ids.into_iter()
+			.filter(|id| id.0 != 0)
+			.take(64)
+			.collect(),
+	)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::{Key, Update};

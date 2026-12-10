@@ -266,6 +266,8 @@ pub struct State {
 	pub(crate) stage_write_target: Option<Id>,
 	pub(crate) stage_write_superseded: bool,
 	pub stage_error: Option<&'static str>,
+	/// User IDs watching each active streamer in the current call (`streamer_id -> viewer_ids`).
+	pub stream_viewers: std::collections::BTreeMap<Id, Vec<Id>>,
 }
 impl State {
 	pub fn stage_instance(&self, channel: Id) -> Option<&model::StageInstance> {
@@ -552,6 +554,10 @@ pub enum Event {
 		stream_request: u64,
 		streamer: Id,
 		event: screen::Event,
+	},
+	StreamViewers {
+		streamer: Id,
+		viewers: Vec<Id>,
 	},
 }
 impl Event {
@@ -934,6 +940,7 @@ impl ClientState {
 		self.voice.outgoing = None;
 		let call = self.voice.active.take()?;
 		self.voice.pending_dm_streams.clear();
+		self.voice.stream_viewers.clear();
 		self.voice.ring_error = None;
 		self.voice.departed = None;
 		Some(crate::Command::Voice(Command::Leave {
@@ -1662,6 +1669,13 @@ impl ClientState {
 						}
 						self.voice.stage_error = Some(failure.label());
 					}
+				}
+			}
+			Event::StreamViewers { streamer, viewers } => {
+				if viewers.is_empty() {
+					self.voice.stream_viewers.remove(&streamer);
+				} else {
+					self.voice.stream_viewers.insert(streamer, viewers);
 				}
 			}
 			Event::SessionConfirmed { .. }

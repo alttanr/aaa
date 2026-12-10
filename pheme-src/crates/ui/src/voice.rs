@@ -959,8 +959,17 @@ impl MessagingUi {
 							"voice-voice-participant-muted-for-you-on-this-device",
 						);
 					}
-					if entry.participant.streaming && live_badge(ui).clicked() {
-						live_clicked = true;
+					if entry.participant.streaming {
+						stream_viewer_bubbles(
+							ui,
+							state,
+							&mut self.avatars,
+							entry.channel,
+							entry.participant.user,
+						);
+						if live_badge(ui).clicked() {
+							live_clicked = true;
+						}
 					}
 					if state.is_stage_channel(entry.channel) && shown.request_to_speak {
 						let (color, key) = if shown.stage_invited() {
@@ -7544,6 +7553,73 @@ fn status_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, color: egui::Color32
 
 /// Discord's LIVE pill, sized for the channel list row rather than a stage tile.
 /// The red LIVE pill; clickable where the caller acts on it (the voice list opens the stream).
+fn resolve_viewer<'a>(
+	state: &'a State,
+	channel: model::Id,
+	viewer_id: model::Id,
+) -> (Option<&'a model::User>, String) {
+	if let Some(own) = state.user.as_ref().filter(|u| u.id == viewer_id) {
+		return (Some(own), own.name.clone());
+	}
+	if let Some(entry) = state
+		.voice
+		.roster
+		.iter()
+		.find(|e| e.channel == channel && e.participant.user == viewer_id)
+	{
+		let member = roster_member(state, entry);
+		let (user, name) = resolve_member_with(state, member, entry);
+		return (user, name.to_owned());
+	}
+	let user = participant_user(state, channel, viewer_id);
+	let name = user
+		.map(|u| u.name.clone())
+		.unwrap_or_else(|| format!("User {}", viewer_id.0));
+	(user, name)
+}
+
+fn stream_viewer_bubbles(
+	ui: &mut egui::Ui,
+	state: &State,
+	avatars: &mut crate::avatars::Avatars,
+	channel: model::Id,
+	streamer: model::Id,
+) {
+	let Some(viewers) = state.voice.stream_viewers.get(&streamer).filter(|v| !v.is_empty()) else {
+		return;
+	};
+	let shown = viewers.len().min(4);
+	let size = 16.0_f32;
+	let step = 11.0_f32;
+	let total_w = size + (shown.saturating_sub(1) as f32) * step;
+	let (rect, response) = ui.allocate_exact_size(egui::vec2(total_w, size), egui::Sense::hover());
+	let colors = design::palette(ui);
+	let mut names = Vec::with_capacity(viewers.len().min(12));
+	for (idx, &viewer_id) in viewers.iter().enumerate() {
+		let (user, name) = resolve_viewer(state, channel, viewer_id);
+		if idx < 12 {
+			names.push(name.clone());
+		}
+		if idx < shown {
+			let center = egui::pos2(rect.min.x + size * 0.5 + idx as f32 * step, rect.center().y);
+			let circle = egui::Rect::from_center_size(center, egui::Vec2::splat(size));
+			ui.painter().circle_filled(center, size * 0.5 + 1.0, colors.sidebar);
+			let mut child = ui.new_child(egui::UiBuilder::new().max_rect(circle));
+			if let Some(user) = user {
+				avatars.show_quiet(&mut child, user, size, state.demo);
+			} else {
+				design::paint_avatar(&child, &name, size, circle);
+			}
+		}
+	}
+	let suffix = if viewers.len() > 12 {
+		format!(" (+{} more)", viewers.len() - 12)
+	} else {
+		String::new()
+	};
+	response.on_hover_text(format!("Watching: {}{}", names.join(", "), suffix));
+}
+
 fn live_badge(ui: &mut egui::Ui) -> egui::Response {
 	let text = crate::i18n::translate("voice-live-badge-live");
 	let font_id = egui::FontId::new(9.0, design::medium_family(ui.ctx()));
