@@ -270,10 +270,16 @@ fn budget(key: &str) -> Budget {
 	}
 	let Some(rendition) = Rendition::parse(key) else {
 		let edge = decode_edge(key);
-		return Budget {
-			frames: is_animated_key(key).then(|| FrameBudget::legacy(edge)),
-			..Budget::legacy(edge)
+		let mut budget = if key.starts_with("anim:sticker-") || key.starts_with("embed:sticker-") {
+			Budget {
+				fit: edge,
+				..Budget::legacy(ui::EMBED_EDGE)
+			}
+		} else {
+			Budget::legacy(edge)
 		};
+		budget.frames = is_animated_key(key).then(|| FrameBudget::legacy(edge));
+		return budget;
 	};
 	let longest = rendition.size.longest();
 	match rendition.motion {

@@ -8,7 +8,7 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 ## 2026-12-10
 
 ### 1.2.7 (Patch 0133)
-- **Sticker display fix (Patch 0133):** Raised `encoded_limit` for `embed:sticker-` to `MAX_ANIMATED_ENCODED` so APNG/GIF stickers larger than 2 MB still show their frame when animations are disabled, and added a midpoint frame fallback in `render_lottie` when `in_point` (frame 0) is completely transparent.
+- **Sticker display fix (Patch 0133):** Fixed `budget(key)` giving `anim:sticker-` / `embed:sticker-` the `256px` / `512 KB` avatar budget (`Budget::legacy(320) < ui::EMBED_EDGE`), which rejected 320x320 Discord stickers; raised `encoded_limit` for `embed:sticker-` to `MAX_ANIMATED_ENCODED`; and added a midpoint frame fallback in `render_lottie` when `in_point` (frame 0) is completely transparent.
 
 ### 1.2.6 (Patch 0132)
 - **Windows `mimalloc` & runtime tuning (Patch 0132):** Enabled `mimalloc` global allocator on Windows to eliminate `HeapAlloc` lock contention across audio, video, JSON, and UI threads; scaled Tokio worker threads (`2..=4`) and capped `max_blocking_threads(24)`; suppressed hidden-to-tray background `request_repaint_after` wakes.
