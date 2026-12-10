@@ -166,6 +166,32 @@ use std::collections::VecDeque;
 
 static REQUESTS: Mutex<VecDeque<Request>> = Mutex::new(VecDeque::new());
 static RESPONSES: Mutex<VecDeque<Response>> = Mutex::new(VecDeque::new());
+static VOICE_DEVICES: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
+
+pub fn set_voice_devices(input: Option<String>, output: Option<String>) {
+	let mut slot = VOICE_DEVICES
+		.lock()
+		.unwrap_or_else(|poisoned| poisoned.into_inner());
+	if slot.0 != input || slot.1 != output {
+		*slot = (input, output);
+	}
+}
+
+pub fn voice_input() -> Option<String> {
+	VOICE_DEVICES
+		.lock()
+		.unwrap_or_else(|poisoned| poisoned.into_inner())
+		.0
+		.clone()
+}
+
+pub fn voice_output() -> Option<String> {
+	VOICE_DEVICES
+		.lock()
+		.unwrap_or_else(|poisoned| poisoned.into_inner())
+		.1
+		.clone()
+}
 /// Bounds both queues; a mod that floods them loses its oldest work, not memory.
 const MAX_QUEUED: usize = 256;
 

@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-09
 
+### 1.2.3 (Patch 0129)
+- **Voice message input/output device fix (Patch 0129):** Wired Voice & Video's selected `voice_input` and `voice_output` devices into voice message recording (`mods_net.rs`) and audio playback (`audio/streaming.rs`) instead of always opening the OS default device.
+
 ### 1.2.2 (Patch 0128)
 - **Stream viewer bubbles (Patch 0128):** Decoded `viewer_ids` from `STREAM_CREATE`/`STREAM_UPDATE`/`STREAM_DELETE` in `discord-protocol`/`discord-gateway`/`client-core` and rendered Discord-style overlapping viewer avatar bubbles with a hover name list next to each `LIVE` stream badge.
 

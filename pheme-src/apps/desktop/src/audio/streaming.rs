@@ -108,8 +108,18 @@ fn open_output(
 	generation: u64,
 ) -> Result<cpal::Stream, &'static str> {
 	let host = cpal::default_host();
-	let device = host
-		.default_output_device()
+	let selected = client_core::mods_bridge::voice_output();
+	let device = selected
+		.as_deref()
+		.and_then(|wanted| {
+			host.output_devices()
+				.ok()?
+				.find(|d| {
+					d.id().ok().is_some_and(|id| id.to_string() == wanted)
+						|| d.description().ok().is_some_and(|desc| desc.name() == wanted)
+				})
+		})
+		.or_else(|| host.default_output_device())
 		.ok_or("No audio output device")?;
 	let supported = device
 		.default_output_config()

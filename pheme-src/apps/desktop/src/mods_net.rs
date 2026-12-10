@@ -244,7 +244,19 @@ fn capture(
 ) {
 	use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 	let host = cpal::default_host();
-	let Some(device) = host.default_input_device() else {
+	let selected = mods_bridge::voice_input();
+	let device = selected
+		.as_deref()
+		.and_then(|wanted| {
+			host.input_devices()
+				.ok()?
+				.find(|d| {
+					d.id().ok().is_some_and(|id| id.to_string() == wanted)
+						|| d.description().ok().is_some_and(|desc| desc.name() == wanted)
+				})
+		})
+		.or_else(|| host.default_input_device());
+	let Some(device) = device else {
 		let _ = ready.send(Err("No microphone found".into()));
 		return;
 	};

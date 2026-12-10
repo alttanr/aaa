@@ -1,0 +1,120 @@
+diff --git a/apps/desktop/src/audio/streaming.rs b/apps/desktop/src/audio/streaming.rs
+index b2da8f5..4f75112 100644
+--- a/apps/desktop/src/audio/streaming.rs
++++ b/apps/desktop/src/audio/streaming.rs
+@@ -108,8 +108,18 @@ fn open_output(
+ 	generation: u64,
+ ) -> Result<cpal::Stream, &'static str> {
+ 	let host = cpal::default_host();
+-	let device = host
+-		.default_output_device()
++	let selected = client_core::mods_bridge::voice_output();
++	let device = selected
++		.as_deref()
++		.and_then(|wanted| {
++			host.output_devices()
++				.ok()?
++				.find(|d| {
++					d.id().ok().is_some_and(|id| id.to_string() == wanted)
++						|| d.description().ok().is_some_and(|desc| desc.name() == wanted)
++				})
++		})
++		.or_else(|| host.default_output_device())
+ 		.ok_or("No audio output device")?;
+ 	let supported = device
+ 		.default_output_config()
+diff --git a/apps/desktop/src/mods_net.rs b/apps/desktop/src/mods_net.rs
+index 8864e28..bb75c84 100644
+--- a/apps/desktop/src/mods_net.rs
++++ b/apps/desktop/src/mods_net.rs
+@@ -244,7 +244,19 @@ fn capture(
+ ) {
+ 	use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+ 	let host = cpal::default_host();
+-	let Some(device) = host.default_input_device() else {
++	let selected = mods_bridge::voice_input();
++	let device = selected
++		.as_deref()
++		.and_then(|wanted| {
++			host.input_devices()
++				.ok()?
++				.find(|d| {
++					d.id().ok().is_some_and(|id| id.to_string() == wanted)
++						|| d.description().ok().is_some_and(|desc| desc.name() == wanted)
++				})
++		})
++		.or_else(|| host.default_input_device());
++	let Some(device) = device else {
+ 		let _ = ready.send(Err("No microphone found".into()));
+ 		return;
+ 	};
+diff --git a/crates/client-core/src/mods_bridge.rs b/crates/client-core/src/mods_bridge.rs
+index e4935d8..d392309 100644
+--- a/crates/client-core/src/mods_bridge.rs
++++ b/crates/client-core/src/mods_bridge.rs
+@@ -166,6 +166,32 @@ use std::collections::VecDeque;
+ 
+ static REQUESTS: Mutex<VecDeque<Request>> = Mutex::new(VecDeque::new());
+ static RESPONSES: Mutex<VecDeque<Response>> = Mutex::new(VecDeque::new());
++static VOICE_DEVICES: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
++
++pub fn set_voice_devices(input: Option<String>, output: Option<String>) {
++	let mut slot = VOICE_DEVICES
++		.lock()
++		.unwrap_or_else(|poisoned| poisoned.into_inner());
++	if slot.0 != input || slot.1 != output {
++		*slot = (input, output);
++	}
++}
++
++pub fn voice_input() -> Option<String> {
++	VOICE_DEVICES
++		.lock()
++		.unwrap_or_else(|poisoned| poisoned.into_inner())
++		.0
++		.clone()
++}
++
++pub fn voice_output() -> Option<String> {
++	VOICE_DEVICES
++		.lock()
++		.unwrap_or_else(|poisoned| poisoned.into_inner())
++		.1
++		.clone()
++}
+ /// Bounds both queues; a mod that floods them loses its oldest work, not memory.
+ const MAX_QUEUED: usize = 256;
+ 
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 02fa994..24f0efc 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -6106,6 +6106,10 @@ fn is_function_key_name(key: &str) -> bool {
+ 		self.avatars.sync_pass(ui.ctx().cumulative_pass_nr());
+ 		let mut commands = self.show_frame(ui, state);
+ 		self.call_pip(ui.ctx(), state, &mut commands);
++		client_core::mods_bridge::set_voice_devices(
++			self.voice_input.clone(),
++			self.voice_output.clone(),
++		);
+ 		crate::mods::frame(ui.ctx(), state, &commands, &mut self.toasts);
+ 		self.end_frame_snapshot(ui.ctx());
+ 		commands
+diff --git a/crates/ui/src/updates.rs b/crates/ui/src/updates.rs
+index 917cd55..eb8d66f 100644
+--- a/crates/ui/src/updates.rs
++++ b/crates/ui/src/updates.rs
+@@ -789,6 +789,13 @@ impl MessagingUi {
+ }
+ 
+ const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
++	(
++		"1.2.3",
++		"2026-12-09 · Patch 0129",
++		&[
++			"Voice message input/output device fix (0129): wired Voice & Video's selected microphone and output device into voice message recording (mods_net.rs) and audio playback (audio/streaming.rs) instead of always using the OS default device.",
++		],
++	),
+ 	(
+ 		"1.2.2",
+ 		"2026-12-09 · Patch 0128",

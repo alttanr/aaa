@@ -6106,6 +6106,10 @@ fn is_function_key_name(key: &str) -> bool {
 		self.avatars.sync_pass(ui.ctx().cumulative_pass_nr());
 		let mut commands = self.show_frame(ui, state);
 		self.call_pip(ui.ctx(), state, &mut commands);
+		client_core::mods_bridge::set_voice_devices(
+			self.voice_input.clone(),
+			self.voice_output.clone(),
+		);
 		crate::mods::frame(ui.ctx(), state, &commands, &mut self.toasts);
 		self.end_frame_snapshot(ui.ctx());
 		commands

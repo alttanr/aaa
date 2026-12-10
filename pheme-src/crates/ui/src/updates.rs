@@ -790,6 +790,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.3",
+		"2026-12-09 · Patch 0129",
+		&[
+			"Voice message input/output device fix (0129): wired Voice & Video's selected microphone and output device into voice message recording (mods_net.rs) and audio playback (audio/streaming.rs) instead of always using the OS default device.",
+		],
+	),
+	(
 		"1.2.2",
 		"2026-12-09 · Patch 0128",
 		&[
