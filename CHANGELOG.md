@@ -7,7 +7,7 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
-### Next release (Patch 0142, not built yet)
+### 1.2.11 (Patch 0142)
 - **No fake pickup sound on private calls (Patch 0142):** When you place a private call, your side connects while it is still ringing, and Pheme played the Call Joined sound right then, so it sounded like someone had answered. It now waits until the other person picks up. Joining a call someone is already in, and server voice channels, sound as before.
 
 ### 1.2.10 (Patches 0140–0141)

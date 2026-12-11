@@ -810,6 +810,13 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.11",
+		"2026-12-10 · Patch 0142",
+		&[
+			"No fake pickup sound on private calls (0142): the Call Joined sound now waits until the person you called answers, instead of playing while it still rings.",
+		],
+	),
+	(
 		"1.2.10",
 		"2026-12-10 · Patches 0140–0141",
 		&[
