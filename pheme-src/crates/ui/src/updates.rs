@@ -810,6 +810,14 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.12",
+		"2026-12-10 · Patches 0143–0148",
+		&[
+			"From upstream Serein (0143–0147): click a server tag to see that server's info, a sticker button in the message box, middle-click scrolling in every list, uploads and downloads up to 1 GiB with resuming downloads, and a serde update.",
+			"Video crash guard (0148): a video frame or poster laid out in an unusual way in memory is copied instead of crashing the app.",
+		],
+	),
+	(
 		"1.2.11",
 		"2026-12-10 · Patch 0142",
 		&[

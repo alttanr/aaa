@@ -7,7 +7,7 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
-### Next release (Patches 0143–0148, not built yet)
+### 1.2.12 (Patches 0143–0148)
 - **From upstream Serein (nightly 2026-12-10), checked for anything malicious first:**
   - **Server tag info (Patch 0143, #1346):** Clicking a server tag next to someone's name shows that server's info, like Discord.
   - **serde 1.0.230 (Patch 0144, #1418):** Library update; its checksums match crates.io.
