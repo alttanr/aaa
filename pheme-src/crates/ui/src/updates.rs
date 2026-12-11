@@ -914,6 +914,15 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.13",
+		"2026-12-10 · Patches 0149–0150",
+		&[
+			"Go back to an older version (0149): Settings > Updates lists recent releases to install again. Pheme stays on the one you pick until you choose Return to latest.",
+			"Automatic updates switch (0150): turn it off to get new versions only when you choose Download update.",
+			"Full-download updates fixed (0149): when small patches can't be used, the full download installs again.",
+		],
+	),
+	(
 		"1.2.12",
 		"2026-12-10 · Patches 0143–0148",
 		&[

@@ -7,7 +7,7 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
-### Next release (Patches 0149–0150, not built yet)
+### 1.2.13 (Patches 0149–0150)
 - **Automatic updates switch (Patch 0150):** Settings > Updates > Automatic updates now works in Pheme. On (the default), new versions download by themselves. Off, Pheme still says when a new version is out, but only downloads it when you choose Download update, so you can stay on any version you went back to. Earlier builds forced the switch on. It is saved in its own setting, because the shared one had been saved as off by builds that ignored it.
 - **Go back to an older version (Patch 0149):** Settings > Updates lists recent releases from GitHub under "Go back to an older version". Install asks first, then downloads that version and installs it when Pheme restarts. Going back one version uses a small reverse patch (each new release now publishes one); further back uses that release's full download. Every file is checked against its release's checksums, and everything downloaded is deleted afterwards, as with updates.
 - **Staying on it (Patch 0149):** After going back, newer versions are not installed by themselves until you choose Return to latest. Versions before 1.2.13 don't know about this and update themselves back; the list says so.
