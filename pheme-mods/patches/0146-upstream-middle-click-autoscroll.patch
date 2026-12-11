@@ -1,0 +1,1675 @@
+diff --git a/apps/desktop/src/cache.rs b/apps/desktop/src/cache.rs
+index acc9bb3..9bec313 100644
+--- a/apps/desktop/src/cache.rs
++++ b/apps/desktop/src/cache.rs
+@@ -1056,6 +1056,7 @@ mod tests {
+ 				animate_gifs: false,
+ 				smooth_scrolling: true,
+ 				scroll_speed_percent: 100,
++				middle_click_autoscroll: true,
+ 				hide_media_links: true,
+ 				confirm_external_links: true,
+ 			};
+diff --git a/apps/desktop/src/clipboard.rs b/apps/desktop/src/clipboard.rs
+index 1fe067d..c788b4b 100644
+--- a/apps/desktop/src/clipboard.rs
++++ b/apps/desktop/src/clipboard.rs
+@@ -91,7 +91,11 @@ fn read(request: ui::AttachmentPaste) -> Result<Read, &'static str> {
+ 		target: _,
+ 		text,
+ 		image,
++		selection,
+ 	} = request;
++	if selection {
++		return supplied_content(text, image).ok_or("Clipboard unavailable")?;
++	}
+ 	// A copied file also offers its path as text, so the file list outranks delivered
+ 	// text; the image re-read comes after it, see `resolve`.
+ 	let mut clipboard = match arboard::Clipboard::new() {
+@@ -245,6 +249,7 @@ mod tests {
+ 			target: eframe::egui::Id::unique("paste"),
+ 			text: None,
+ 			image: None,
++			selection: false,
+ 		};
+ 		let super::Read::Paths(paths) = super::read(request).unwrap() else {
+ 			panic!("Expected copied file paths")
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index d5bbf0b..60fa192 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -6742,7 +6742,8 @@ impl eframe::App for Desktop {
+ 			&self.window,
+ 			ctx.pixels_per_point(),
+ 			track,
+-			self.messaging.wants_mouse_buttons(),
++			|button| self.messaging.button_claimed(button),
++			self.messaging.middle_click_pastes(),
+ 		);
+ 		self.messaging.middle_button(intercepted.middle);
+ 		self.messaging.side_buttons(intercepted.side);
+diff --git a/apps/desktop/src/pointer.rs b/apps/desktop/src/pointer.rs
+index 0d9c903..e0c38ec 100644
+--- a/apps/desktop/src/pointer.rs
++++ b/apps/desktop/src/pointer.rs
+@@ -20,8 +20,10 @@ pub struct Pointer {
+ 
+ impl Pointer {
+ 	/// Remove middle / Extra1 / Extra2 from `events` and return what scroll and side-nav need.
+-	/// With `keep_buttons` their presses also stay in `events`, for bindings that use them.
+-	/// Releases always stay, so egui cannot hold a button whose keep flag changed mid-press.
++	/// Presses of a button `keep` names also stay in `events`, for bindings that use it, so a
++	/// bound side button does not hide an unbound middle press from autoscroll. Releases always
++	/// stay, so egui cannot hold a button whose keep answer changed mid-press.
++	/// Middle-click paste stays only when `paste`; otherwise middle-click is autoscroll.
+ 	/// When `track`, append the OS cursor as a `PointerMoved` so a cursor that has left the
+ 	/// window keeps reporting its distance from the drive origin.
+ 	pub fn intercept(
+@@ -30,13 +32,14 @@ impl Pointer {
+ 		window: &Window,
+ 		pixels_per_point: f32,
+ 		track: bool,
+-		keep_buttons: bool,
++		keep: impl Fn(PointerButton) -> bool,
++		paste: bool,
+ 	) -> Intercepted {
+ 		let mut middle = Middle::default();
+ 		let mut side = SidePress::default();
+ 		raw.events.retain(|event| match event {
+-			// Serein uses middle-click for autoscroll, including over text edits.
+-			Event::MiddleClickPaste { .. } => false,
++			// Autoscroll owns middle-click, including over text edits, unless paste is chosen.
++			Event::MiddleClickPaste { .. } => paste,
+ 			Event::PointerButton {
+ 				pos,
+ 				button: PointerButton::Middle,
+@@ -47,7 +50,7 @@ impl Pointer {
+ 					middle.pressed.get_or_insert(*pos);
+ 				}
+ 				self.down = *pressed;
+-				keep_buttons || !pressed
++				!pressed || keep(PointerButton::Middle)
+ 			}
+ 			Event::PointerButton {
+ 				button: PointerButton::Extra1,
+@@ -57,7 +60,7 @@ impl Pointer {
+ 				if *pressed {
+ 					side.back = true;
+ 				}
+-				keep_buttons || !pressed
++				!pressed || keep(PointerButton::Extra1)
+ 			}
+ 			Event::PointerButton {
+ 				button: PointerButton::Extra2,
+@@ -67,7 +70,7 @@ impl Pointer {
+ 				if *pressed {
+ 					side.forward = true;
+ 				}
+-				keep_buttons || !pressed
++				!pressed || keep(PointerButton::Extra2)
+ 			}
+ 			Event::PointerMoved(pos) => {
+ 				self.last = Some(*pos);
+diff --git a/apps/desktop/src/reading_settings.rs b/apps/desktop/src/reading_settings.rs
+index 3653647..d5db9ab 100644
+--- a/apps/desktop/src/reading_settings.rs
++++ b/apps/desktop/src/reading_settings.rs
+@@ -159,6 +159,7 @@ mod tests {
+ 					animate_gifs: false,
+ 					smooth_scrolling: true,
+ 					scroll_speed_percent: 100,
++					middle_click_autoscroll: true,
+ 					hide_media_links: true,
+ 					confirm_external_links: true,
+ 				}))
+diff --git a/crates/local-store/src/lib.rs b/crates/local-store/src/lib.rs
+index 5038a1e..fb7cc05 100644
+--- a/crates/local-store/src/lib.rs
++++ b/crates/local-store/src/lib.rs
+@@ -768,6 +768,13 @@ impl LocalStore {
+ 		if !has_picker_width {
+ 			transaction.execute_batch("ALTER TABLE reading_preferences ADD COLUMN picker_width INTEGER NOT NULL DEFAULT 424 CHECK(typeof(picker_width)='integer' AND picker_width BETWEEN 424 AND 65535);")?;
+ 		}
++		let has_middle_click_autoscroll: bool = transaction.query_row(
++			"SELECT EXISTS(SELECT 1 FROM pragma_table_info('reading_preferences') WHERE name='middle_click_autoscroll')", [], |row| row.get(0),
++		)?;
++		if !has_middle_click_autoscroll {
++			// Saved settings predate the choice and keep this platform's default.
++			transaction.execute_batch(&format!("ALTER TABLE reading_preferences ADD COLUMN middle_click_autoscroll INTEGER NOT NULL DEFAULT {} CHECK(typeof(middle_click_autoscroll)='integer' AND middle_click_autoscroll IN (0,1));", u8::from(ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT)))?;
++		}
+ 		let has_author_roles: bool = transaction.query_row(
+ 			"SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author_roles')",
+ 			[],
+@@ -920,7 +927,7 @@ impl LocalStore {
+ 		let stored = self
+ 			.0
+ 			.query_row(
+-				"SELECT zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled,picker_width FROM reading_preferences WHERE singleton=1",
++				"SELECT zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled,picker_width,middle_click_autoscroll FROM reading_preferences WHERE singleton=1",
+ 				[],
+ 				|row| {
+ 					Ok(match (
+@@ -937,6 +944,7 @@ impl LocalStore {
+ 						row.get_ref(10)?,
+ 						row.get_ref(11)?,
+ 						row.get_ref(12)?,
++						row.get_ref(13)?,
+ 					) {
+ 						(
+ 							ValueRef::Integer(zoom @ 50..=150),
+@@ -952,6 +960,7 @@ impl LocalStore {
+ 							ValueRef::Integer(double_click_reaction @ 0..=5),
+ 							ValueRef::Integer(double_click_enabled @ 0..=1),
+ 							ValueRef::Integer(picker_width @ 424..=65535),
++							ValueRef::Integer(middle_click_autoscroll @ 0..=1),
+ 						) => Some(ReadingPreferences {
+ 							zoom_percent: zoom as u16,
+ 							sidebar_width: width as u16,
+@@ -966,6 +975,7 @@ impl LocalStore {
+ 							confirm_external_links: confirm_external_links == 1,
+ 							smooth_scrolling: smooth_scrolling == 1,
+ 							scroll_speed_percent: scroll_speed_percent as u16,
++							middle_click_autoscroll: middle_click_autoscroll == 1,
+ 						}),
+ 						_ => None,
+ 					})
+@@ -987,10 +997,10 @@ impl LocalStore {
+ 			self.0
+ 				.execute("DELETE FROM reading_preferences WHERE singleton=1", [])?;
+ 		} else {
+-			self.0.execute("INSERT INTO reading_preferences(singleton,zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled,picker_width)
+-				VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(singleton) DO UPDATE SET
+-				zoom_percent=excluded.zoom_percent,sidebar_width=excluded.sidebar_width,show_members=excluded.show_members,animate_gifs=excluded.animate_gifs,hide_media_links=excluded.hide_media_links,confirm_external_links=excluded.confirm_external_links,smooth_scrolling=excluded.smooth_scrolling,scroll_speed_percent=excluded.scroll_speed_percent,show_members_dms=excluded.show_members_dms,compact_messages=excluded.compact_messages,double_click_reaction=excluded.double_click_reaction,double_click_reaction_enabled=excluded.double_click_reaction_enabled,picker_width=excluded.picker_width",
+-				params![preferences.zoom_percent, preferences.sidebar_width, preferences.show_members, preferences.animate_gifs, preferences.hide_media_links, preferences.confirm_external_links, preferences.smooth_scrolling, preferences.scroll_speed_percent, preferences.show_members_dms, preferences.compact_messages, preferences.double_click_reaction, preferences.double_click_reaction_enabled, preferences.picker_width])?;
++			self.0.execute("INSERT INTO reading_preferences(singleton,zoom_percent,sidebar_width,show_members,animate_gifs,hide_media_links,confirm_external_links,smooth_scrolling,scroll_speed_percent,show_members_dms,compact_messages,double_click_reaction,double_click_reaction_enabled,picker_width,middle_click_autoscroll)
++				VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(singleton) DO UPDATE SET
++				zoom_percent=excluded.zoom_percent,sidebar_width=excluded.sidebar_width,show_members=excluded.show_members,animate_gifs=excluded.animate_gifs,hide_media_links=excluded.hide_media_links,confirm_external_links=excluded.confirm_external_links,smooth_scrolling=excluded.smooth_scrolling,scroll_speed_percent=excluded.scroll_speed_percent,show_members_dms=excluded.show_members_dms,compact_messages=excluded.compact_messages,double_click_reaction=excluded.double_click_reaction,double_click_reaction_enabled=excluded.double_click_reaction_enabled,picker_width=excluded.picker_width,middle_click_autoscroll=excluded.middle_click_autoscroll",
++				params![preferences.zoom_percent, preferences.sidebar_width, preferences.show_members, preferences.animate_gifs, preferences.hide_media_links, preferences.confirm_external_links, preferences.smooth_scrolling, preferences.scroll_speed_percent, preferences.show_members_dms, preferences.compact_messages, preferences.double_click_reaction, preferences.double_click_reaction_enabled, preferences.picker_width, preferences.middle_click_autoscroll])?;
+ 		}
+ 		Ok(())
+ 	}
+@@ -2902,6 +2912,7 @@ mod tests {
+ 			animate_gifs: false,
+ 			smooth_scrolling: true,
+ 			scroll_speed_percent: 100,
++			middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 			hide_media_links: true,
+ 			confirm_external_links: true,
+ 		};
+@@ -3261,6 +3272,7 @@ mod tests {
+ 			animate_gifs: false,
+ 			smooth_scrolling: true,
+ 			scroll_speed_percent: 100,
++			middle_click_autoscroll: !ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 			hide_media_links: true,
+ 			confirm_external_links: true,
+ 		};
+@@ -3269,6 +3281,21 @@ mod tests {
+ 
+ 		let store = LocalStore::open(&path).unwrap();
+ 		assert_eq!(store.reading_preferences().unwrap(), preferences);
++		// A store saved before the switch existed keeps the rest and takes this platform's default.
++		store
++			.0
++			.execute_batch("ALTER TABLE reading_preferences DROP COLUMN middle_click_autoscroll;")
++			.unwrap();
++		drop(store);
++		let store = LocalStore::open(&path).unwrap();
++		assert_eq!(
++			store.reading_preferences().unwrap(),
++			ReadingPreferences {
++				middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
++				..preferences
++			}
++		);
++		store.save_reading_preferences(preferences).unwrap();
+ 		store.0.execute_batch("PRAGMA query_only=ON;").unwrap();
+ 		for replacement in [
+ 			ReadingPreferences::default(),
+@@ -3284,6 +3311,7 @@ mod tests {
+ 				animate_gifs: false,
+ 				smooth_scrolling: true,
+ 				scroll_speed_percent: 100,
++				middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 				hide_media_links: true,
+ 				confirm_external_links: true,
+ 			},
+@@ -3362,6 +3390,7 @@ mod tests {
+ 				.save_reading_preferences(ReadingPreferences {
+ 					smooth_scrolling: false,
+ 					scroll_speed_percent: 100,
++					middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 					..Default::default()
+ 				})
+ 				.unwrap();
+@@ -3485,6 +3514,7 @@ mod tests {
+ 			double_click_reaction_enabled: false,
+ 			double_click_reaction: 0,
+ 			scroll_speed_percent: 140,
++			middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 		};
+ 		store.save_reading_preferences(preferences).unwrap();
+ 		let sql: String = store
+@@ -3560,6 +3590,7 @@ mod tests {
+ 					animate_gifs: false,
+ 					smooth_scrolling: true,
+ 					scroll_speed_percent: 100,
++					middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 					hide_media_links: true,
+ 					confirm_external_links: true,
+ 				};
+@@ -3592,6 +3623,7 @@ mod tests {
+ 					animate_gifs: false,
+ 					smooth_scrolling: true,
+ 					scroll_speed_percent: 100,
++					middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 					hide_media_links: true,
+ 					confirm_external_links: true,
+ 				}),
+@@ -3613,6 +3645,7 @@ mod tests {
+ 				animate_gifs: false,
+ 				smooth_scrolling: true,
+ 				scroll_speed_percent: 100,
++				middle_click_autoscroll: ReadingPreferences::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 				hide_media_links: true,
+ 				confirm_external_links: true,
+ 			}),
+diff --git a/crates/model/src/reading_preferences.rs b/crates/model/src/reading_preferences.rs
+index 8b804ce..8992211 100644
+--- a/crates/model/src/reading_preferences.rs
++++ b/crates/model/src/reading_preferences.rs
+@@ -80,6 +80,9 @@ pub struct ReadingPreferences {
+ 	pub animate_gifs: bool,
+ 	pub smooth_scrolling: bool,
+ 	pub scroll_speed_percent: u16,
++	/// Middle-click scrolls (Windows and macOS habit) instead of pasting the primary selection
++	/// (Linux habit), so it defaults off on Linux.
++	pub middle_click_autoscroll: bool,
+ 	pub hide_media_links: bool,
+ 	pub confirm_external_links: bool,
+ }
+@@ -97,12 +100,14 @@ impl Default for ReadingPreferences {
+ 			animate_gifs: true,
+ 			smooth_scrolling: true,
+ 			scroll_speed_percent: 100,
++			middle_click_autoscroll: Self::MIDDLE_CLICK_AUTOSCROLL_DEFAULT,
+ 			hide_media_links: true,
+ 			confirm_external_links: true,
+ 		}
+ 	}
+ }
+ impl ReadingPreferences {
++	pub const MIDDLE_CLICK_AUTOSCROLL_DEFAULT: bool = !cfg!(target_os = "linux");
+ 	pub const DOUBLE_CLICK_REACTIONS: [&'static str; 6] = ["❤️", "👍", "😂", "🎉", "😮", "😢"];
+ 	/// The popout never shrinks below its two-column default and grows to the window
+ 	/// width like Discord; the u16 ceiling is the only stored bound, the live drag
+@@ -150,6 +155,7 @@ mod tests {
+ 						animate_gifs: false,
+ 						smooth_scrolling: true,
+ 						scroll_speed_percent: 100,
++						middle_click_autoscroll: true,
+ 						hide_media_links: true,
+ 						confirm_external_links: true,
+ 					};
+diff --git a/crates/ui/examples/autoscroll.rs b/crates/ui/examples/autoscroll.rs
+index 720547a..56f4b32 100644
+--- a/crates/ui/examples/autoscroll.rs
++++ b/crates/ui/examples/autoscroll.rs
+@@ -125,6 +125,8 @@ fn main() {
+ 		120.0
+ 	);
+ 	let mut view = ui::MessagingUi::default();
++	// Linux defaults middle-click to paste; this check drives autoscroll.
++	view.reading_preferences.middle_click_autoscroll = true;
+ 	let mut number = 0;
+ 	let middle = std::cell::Cell::new(ui::scroll::Middle::default());
+ 	let repaint_delay = std::cell::Cell::new(std::time::Duration::ZERO);
+@@ -344,7 +346,9 @@ fn main() {
+ 		delta: egui::vec2(0.0, 40.0),
+ 		modifiers: egui::Modifiers::NONE,
+ 		phase: egui::TouchPhase::Move,
+-		source: egui::MouseWheelSource::Unknown,
++		// A wheel's point delta is applied at once (egui patch 0031), so any later motion
++		// would be autoscroll, not the tick's own easing.
++		source: egui::MouseWheelSource::Wheel,
+ 	}]);
+ 	let after_wheel = frame(vec![]);
+ 	for _ in 0..30 {
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index ed16114..bf6d710 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -2374,6 +2374,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Vypnuto, prot
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Plynulé rolování
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Posouvání prostředním tlačítkem
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Stiskněte kolečko myši a pohybem ukazatele posouvejte. Když je vypnuto, prostřední tlačítko v Linuxu vloží vybraný text, pokud ho nepoužívá žádná zkratka.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Kompaktní zprávy
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Jména vedle zpráv bez avatarů, s menšími mezerami mezi zprávami a oddělovači.
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 612c79d..504fcc9 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -2364,6 +2364,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Deaktiviert,
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Reibungsloses Scrollen
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Scrollen per Mittelklick
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Mausrad drücken und den Zeiger bewegen, um zu scrollen. Wenn aus, fügt ein Mittelklick unter Linux markierten Text ein, sofern keine Tastenkombination die mittlere Taste nutzt.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Kompakter Nachrichtenabstand
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Kleinere Abstände zwischen Nachrichtengruppen zeigen mehr Nachrichten auf dem Bildschirm.
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 8beb2ae..80c455c 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -2425,6 +2425,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Off because A
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Smooth scrolling
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Middle-click scrolling
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Press the mouse wheel, then move the pointer to scroll. When off, middle-click pastes selected text on Linux, unless a shortcut uses the middle button.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Compact messages
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Show names beside messages without avatars, with tighter message and divider spacing.
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index f8a59e1..7625650 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -2364,6 +2364,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Desactivado p
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Desplazamiento suave
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Desplazamiento con clic central
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Pulse la rueda del ratón y mueva el puntero para desplazarse. Si está desactivado, en Linux el clic central pega el texto seleccionado, salvo que un acceso directo use el botón central.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Espaciado compacto de mensajes
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Espacios más reducidos entre grupos de mensajes muestran más mensajes en pantalla.
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 6ade1a6..7e8c818 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -2364,6 +2364,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Désactivé,
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Défilement fluide
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Défilement au clic milieu
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Appuyez sur la molette puis déplacez le pointeur pour faire défiler. Désactivé, le clic milieu colle le texte sélectionné sous Linux, sauf si un raccourci utilise le bouton du milieu.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Espacement compact des messages
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Des écarts réduits entre les groupes de messages affichent plus de messages à l'écran.
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index a422bae..5c6e9ca 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -2364,6 +2364,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Disattivato p
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Scorrimento fluido
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Scorrimento con clic centrale
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Premi la rotellina e muovi il puntatore per scorrere. Se disattivato, su Linux il clic centrale incolla il testo selezionato, a meno che una scorciatoia non usi il tasto centrale.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Spaziatura compatta dei messaggi
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Spazi ridotti tra i gruppi di messaggi mostrano più messaggi sullo schermo.
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 325a0e3..881f555 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -2284,6 +2284,10 @@ reading-chat-reading-settings-scrolling-speed = スクロール速度
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = スムーズなスクロール
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = 中クリックでスクロール
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = マウスホイールを押してポインターを動かすとスクロールします。オフにすると、Linux では中クリックで選択中のテキストを貼り付けます。中ボタンにショートカットを割り当てている場合は除きます。
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = メッセージの間隔を詰める
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = メッセージグループ間の間隔を狭めて、より多くのメッセージを表示します。
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index a48c526..56c4e83 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -2329,6 +2329,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = 외관 › 
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = 부드러운 스크롤
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = 가운데 클릭 스크롤
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = 마우스 휠을 누른 채 포인터를 움직이면 스크롤합니다. 끄면 Linux에서 가운데 클릭으로 선택한 텍스트를 붙여 넣습니다. 가운데 버튼에 단축키를 지정한 경우는 제외합니다.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = 간결한 메시지
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = 아바타 없이 메시지 옆에 이름을 표시하고 메시지와 구분선 간격을 줄입니다.
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index 50f76c5..169fa79 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -2283,6 +2283,10 @@ reading-chat-reading-settings-scrolling-speed = Szybkość przewijania
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Płynne przewijanie
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Przewijanie środkowym przyciskiem
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Wciśnij kółko myszy i przesuwaj wskaźnik, aby przewijać. Gdy wyłączone, w Linuksie środkowy przycisk wkleja zaznaczony tekst, chyba że używa go jakiś skrót.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Zwięzły widok wiadomości
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Wyświetlaj nazwy obok wiadomości bez awatarów i ogranicz odstępy między wiadomościami oraz separatorami.
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index cd5ed73..d9a3cdb 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -2364,6 +2364,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Desativado po
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Rolagem suave
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Rolagem com clique do meio
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Pressione a roda do mouse e mova o ponteiro para rolar. Desativado, no Linux o clique do meio cola o texto selecionado, a menos que um atalho use o botão do meio.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Espaçamento compacto de mensagens
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Espaços menores entre grupos de mensagens mostram mais mensagens na tela.
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index da6f222..bfc6608 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -2392,6 +2392,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Выключ
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Плавная прокрутка
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Прокрутка средней кнопкой
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Нажмите колёсико мыши и ведите указатель, чтобы прокручивать. Если выключено, в Linux средняя кнопка вставляет выделенный текст, если на неё не назначено сочетание.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Компактные сообщения
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Имена рядом с сообщениями без аватаров, с более плотными интервалами между сообщениями и разделителями.
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index 3a59b37..77cbf95 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -2365,6 +2365,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Dış görün
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Düzgün kaydırma
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Orta tıkla kaydırma
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Kaydırmak için fare tekerine basıp işaretçiyi hareket ettirin. Kapalıyken Linux'ta orta tık seçili metni yapıştırır; orta tuşa bir kısayol atanmışsa yapıştırmaz.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Sıkı mesaj aralığı
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Mesaj grupları arasındaki daha dar boşluklar ekrana daha fazla mesaj sığdırır.
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index 6b9765e..f2c9a8c 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -2431,6 +2431,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = Đã tắt v
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = Cuộn mượt mà
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = Cuộn bằng nút giữa
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = Nhấn con lăn chuột rồi di chuyển con trỏ để cuộn. Khi tắt, trên Linux nhấp chuột giữa sẽ dán văn bản đã chọn, trừ khi nút giữa được gán phím tắt.
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = Tin nhắn nhỏ gọn
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = Hiển thị tên bên cạnh tin nhắn không có hình đại diện, với khoảng cách giữa tin nhắn và dải phân cách chặt chẽ hơn.
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index 352f8fe..78c70e5 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -2386,6 +2386,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = 已关闭，
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = 平顺滚动
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = 中键滚动
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = 按下鼠标滚轮并移动指针即可滚动。关闭时，在 Linux 上中键会粘贴选中的文本，除非中键已设置为快捷键。
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = 紧凑消息
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = 名称显示在消息旁且不用头像，消息与分隔线间距更紧。
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index c1f2a16..eadc552 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -2386,6 +2386,10 @@ reading-chat-reading-settings-show-server-tags-hidden-everywhere = 已關閉，
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-smooth-scrolling = 平順捲動
+ # Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling = 中鍵捲動
++# Context: chat_reading_settings
++reading-chat-reading-settings-middle-click-scrolling-description = 按下滑鼠滾輪並移動指標即可捲動。關閉時，在 Linux 上中鍵會貼上選取的文字，除非中鍵已設定為快捷鍵。
++# Context: chat_reading_settings
+ reading-chat-reading-settings-compact-message-spacing = 緊湊訊息
+ # Context: chat_reading_settings
+ reading-chat-reading-settings-tighter-gaps-between-message-groups = 名稱顯示在訊息旁且不用頭像，訊息與分隔線間距更緊。
+diff --git a/crates/ui/src/composer_text.rs b/crates/ui/src/composer_text.rs
+index 95503f8..ef0af24 100644
+--- a/crates/ui/src/composer_text.rs
++++ b/crates/ui/src/composer_text.rs
+@@ -82,6 +82,42 @@ pub(super) fn paste_link_on_selection(
+ 	}
+ }
+ 
++/// Takes a middle-click paste that the composer owns and `TextEdit` would cut at `char_limit`,
++/// so the caller can handle it like Ctrl+V. Text that fits stays for the edit to insert where
++/// the click landed; CRLF is normalized to LF either way, so CRs do not eat the limit.
++pub(super) fn take_oversized_middle_paste(
++	ctx: &egui::Context,
++	id: egui::Id,
++	draft: &str,
++	char_limit: usize,
++	attach_oversized: bool,
++) -> Option<String> {
++	// The edit takes the paste only when it is the enabled widget under the pointer, so a
++	// popup over the composer keeps it.
++	let response = ctx.read_response(id)?;
++	if !(response.enabled() && response.contains_pointer()) {
++		return None;
++	}
++	let room = char_limit.saturating_sub(draft.chars().count());
++	ctx.input_mut(|input| {
++		let (index, text) = input
++			.events
++			.iter_mut()
++			.enumerate()
++			.find_map(|(index, event)| match event {
++				egui::Event::MiddleClickPaste { text, .. } => Some((index, text)),
++				_ => None,
++			})?;
++		*text = text.replace("\r\n", "\n");
++		if text.chars().count() <= room || !attach_oversized {
++			return None;
++		}
++		let text = std::mem::take(text);
++		input.events.remove(index);
++		Some(text)
++	})
++}
++
+ struct Inline {
+ 	source: Range<usize>,
+ 	projected: usize,
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index c8f7220..ebd9965 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -247,6 +247,9 @@ pub struct AttachmentPaste {
+ 	pub target: egui::Id,
+ 	pub text: Option<String>,
+ 	pub image: Option<std::sync::Arc<egui::ColorImage>>,
++	/// `text` is the primary selection from a middle-click, so the system clipboard, which
++	/// holds something else, is not read.
++	pub selection: bool,
+ }
+ /// A pasted image is held decoded while it is encoded, so pixels bound its memory rather than
+ /// its file size: 64 MiB for each RGBA copy, the composer thumbnail's decode budget, which
+@@ -934,10 +937,11 @@ impl MessagingUi {
+ 	}
+ 
+ 	/// Feed the frame's middle button before `show`. Never fed means never pressed.
+-	/// A bound middle button does not also start autoscroll.
++	/// A bound middle button, or autoscroll turned off for paste, cancels any active
++	/// drive instead of stranding it latched with no press left to stop it.
+ 	pub fn middle_button(&mut self, middle: scroll::Middle) {
+-		if self.button_claimed(egui::PointerButton::Middle) {
+-			self.scroll.middle(scroll::Middle::default());
++		if self.button_claimed(egui::PointerButton::Middle) || self.middle_click_pastes() {
++			self.scroll.cancel();
+ 		} else {
+ 			self.scroll.middle(middle);
+ 		}
+@@ -1040,20 +1044,17 @@ fn is_function_key_name(key: &str) -> bool {
+ 		.is_some_and(|n| (1..=24).contains(&n))
+ }
+ 
+-	/// Whether egui must see mouse 3–5: one is bound, or a binding is being recorded.
+-	/// Otherwise the host strips them for autoscroll and history navigation.
+-	pub fn wants_mouse_buttons(&self) -> bool {
+-		[
+-			egui::PointerButton::Middle,
+-			egui::PointerButton::Extra1,
+-			egui::PointerButton::Extra2,
+-		]
+-		.into_iter()
+-		.any(|button| self.button_claimed(button))
++	/// Middle-click pastes the primary selection into text fields instead of autoscrolling.
++	pub fn middle_click_pastes(&self) -> bool {
++		// A binding on the middle button runs its action without also pasting into the draft.
++		!self.reading_preferences.middle_click_autoscroll
++			&& !self.button_claimed(egui::PointerButton::Middle)
+ 	}
+ 
+-	/// Whether a binding claims `button`, or a capture may, instead of its built-in role.
+-	fn button_claimed(&self, button: egui::PointerButton) -> bool {
++	/// Whether a binding claims `button`, or a capture may, instead of its built-in role. egui
++	/// sees presses of mouse 3–5 only then; otherwise the host strips them for autoscroll and
++	/// history navigation.
++	pub fn button_claimed(&self, button: egui::PointerButton) -> bool {
+ 		self.keybind_capture.is_some()
+ 			|| model::KeybindAction::ALL.into_iter().any(|action| {
+ 				self.keybinds
+@@ -1652,6 +1653,7 @@ fn is_function_key_name(key: &str) -> bool {
+ 				target,
+ 				text: None,
+ 				image: None,
++				selection: false,
+ 			};
+ 			let mut requested = false;
+ 			ctx.input_mut(|input| {
+@@ -1699,25 +1701,7 @@ fn is_function_key_name(key: &str) -> bool {
+ 				self.paste_key_handled = false;
+ 			}
+ 			if requested {
+-				if request
+-					.text
+-					.as_ref()
+-					.is_some_and(|text| text.len() > MAX_DRAFT_BYTES)
+-				{
+-					state.status = "Pasted text exceeds the draft limit";
+-				} else if request
+-					.image
+-					.as_ref()
+-					.is_some_and(|image| image.pixels().len() > MAX_PASTE_PIXELS)
+-				{
+-					// A toast, like the clipboard worker's own rejections: the status line is
+-					// easy to miss, so an oversized paste looked like nothing happened.
+-					self.toasts
+-						.push(design::Level::Error, PASTE_PIXELS_EXCEEDED);
+-				} else {
+-					self.attachment_paste_requested = Some(request);
+-					self.upload_busy = true;
+-				}
++				self.request_paste(state, request);
+ 			}
+ 		}
+ 		if paste_key_released {
+@@ -1725,6 +1709,30 @@ fn is_function_key_name(key: &str) -> bool {
+ 		}
+ 	}
+ 
++	/// Hands a paste to the host, which attaches text that does not fit one message, or refuses
++	/// one over the draft or pixel bound.
++	fn request_paste(&mut self, state: &mut State, request: AttachmentPaste) {
++		if request
++			.text
++			.as_ref()
++			.is_some_and(|text| text.len() > MAX_DRAFT_BYTES)
++		{
++			state.status = "Pasted text exceeds the draft limit";
++		} else if request
++			.image
++			.as_ref()
++			.is_some_and(|image| image.pixels().len() > MAX_PASTE_PIXELS)
++		{
++			// A toast, like the clipboard worker's own rejections: the status line is
++			// easy to miss, so an oversized paste looked like nothing happened.
++			self.toasts
++				.push(design::Level::Error, PASTE_PIXELS_EXCEEDED);
++		} else {
++			self.attachment_paste_requested = Some(request);
++			self.upload_busy = true;
++		}
++	}
++
+ 	pub fn downloads(&mut self) -> &mut DownloadUi {
+ 		&mut self.timeline.download
+ 	}
+@@ -5293,6 +5301,21 @@ fn is_function_key_name(key: &str) -> bool {
+                                 state.status = "Formatting will not fit. Shorten this message or free draft space.";
+                             }
+                         }
++                        // The text edit would cut a middle-click paste at the limit without a word,
++                        // so text that can be attached goes the Ctrl+V way, as `message.txt`.
++                        // Elsewhere the edit keeps it, normalized, where the click landed.
++                        // Pasting is never allowed while editing, so the limit has the prefix room.
++                        if paste_allowed
++                            && let Some(text) = composer_text::take_oversized_middle_paste(
++                                ctx,
++                                composer_id,
++                                draft,
++                                max_content + model::message_options::PREFIX_ALLOWANCE,
++                                can_attach && state.freshness != Freshness::Unavailable,
++                            )
++                        {
++                            self.request_paste(state, AttachmentPaste { target: composer_id, text: Some(text), image: None, selection: true });
++                        }
+                         let rich_layout = &mut self.composer_layout;
+                         if !self.ime_active
+                             && !ime_this_frame
+@@ -6180,6 +6203,7 @@ fn is_function_key_name(key: &str) -> bool {
+ 			self.timeline.download.gif_favorites_revision = state.gifs.favorites_revision;
+ 		}
+ 		crate::scroll::apply_preferences(ui.ctx(), self.reading_preferences);
++		self.scroll.anchor(ui.ctx());
+ 		// Text entry only suppresses plain chords; an F-key or modified chord keeps working.
+ 		let diagnostics_typing = ui.ctx().egui_wants_keyboard_input()
+ 			|| ui.input(|input| {
+@@ -8418,6 +8442,8 @@ mod composer_tests {
+ 		let ctx = egui::Context::default();
+ 		let mut state = edit_state();
+ 		let mut view = MessagingUi::default();
++		// A foreground popup laid over this rect, as a profile or picker can cover the composer.
++		let cover = std::cell::Cell::new(None::<egui::Rect>);
+ 		let frame = |view: &mut MessagingUi, state: &mut State, events| {
+ 			let mut commands = Vec::new();
+ 			let output = ctx.run_ui(
+@@ -8432,6 +8458,14 @@ mod composer_tests {
+ 				},
+ 				|ui| {
+ 					commands = view.show(ui, state);
++					if let Some(rect) = cover.get() {
++						egui::Area::new(egui::Id::unique("cover"))
++							.order(egui::Order::Foreground)
++							.fixed_pos(rect.min)
++							.show(ui.ctx(), |ui| {
++								ui.allocate_exact_size(rect.size(), egui::Sense::click())
++							});
++					}
+ 				},
+ 			);
+ 			output.drop_without_applying_deltas();
+@@ -8472,11 +8506,74 @@ mod composer_tests {
+ 				.iter()
+ 				.all(|command| !matches!(command, Command::Send { .. } | Command::Edit { .. }))
+ 		);
++		// A middle-click paste that fits goes in where it lands; one the edit would cut at the
++		// limit goes to the clipboard worker like Ctrl+V, which must not read the clipboard.
++		let at = ctx
++			.read_response(request.target)
++			.unwrap()
++			.interact_rect
++			.center();
++		let middle = |text: String| {
++			vec![
++				egui::Event::PointerMoved(at),
++				egui::Event::MiddleClickPaste { pos: at, text },
++			]
++		};
++		frame(&mut view, &mut state, middle(" selected".into()));
++		let draft = state.drafts[&channel].clone();
++		assert!(draft.contains(" selected"), "{draft}");
++		let long = "x".repeat(state.content_limit() + model::message_options::PREFIX_ALLOWANCE);
++		frame(&mut view, &mut state, middle(long.clone()));
++		let request = view
++			.attachment_paste_requested
++			.take()
++			.expect("an oversized middle-click paste is not cut silently");
++		assert!(request.selection);
++		assert_eq!(request.text, Some(long.clone()));
++		assert_eq!(state.drafts[&channel], draft);
++		// A popup over the composer keeps the paste, whatever its length.
++		cover.set(
++			ctx.read_response(request.target)
++				.map(|response| response.interact_rect),
++		);
++		// A new area is laid out unseen first, then takes input from the frame after.
++		for _ in 0..2 {
++			frame(&mut view, &mut state, vec![]);
++		}
++		frame(&mut view, &mut state, middle(long));
++		assert!(view.attachment_paste_requested.is_none());
++		assert_eq!(state.drafts[&channel], draft);
++		cover.set(None);
++		frame(&mut view, &mut state, vec![]);
++		// Line ends are counted as the LF they become, so text that fits once they are stays
++		// in the edit rather than going to the worker.
++		let room = state.content_limit() + model::message_options::PREFIX_ALLOWANCE
++			- draft.chars().count();
++		frame(&mut view, &mut state, middle("y\r\n".repeat(room / 2)));
++		assert!(view.attachment_paste_requested.is_none());
++		let draft = &state.drafts[&channel];
++		assert_eq!(draft.matches("y\n").count(), room / 2, "{draft:?}");
++		assert!(!draft.contains('\r'));
++		// Offline the worker could not attach it, and the composer may lack focus for the text
++		// it hands back, so the edit keeps the paste where it landed.
++		state.gateway_connected = false;
++		state.drafts.insert(channel, String::new());
++		let limit = state.content_limit() + model::message_options::PREFIX_ALLOWANCE;
++		frame(&mut view, &mut state, middle("z".repeat(limit + 1)));
++		assert!(view.attachment_paste_requested.is_none());
++		assert!(state.drafts[&channel].starts_with('z'));
+ 		assert!(
+ 			!commands
+ 				.iter()
+ 				.any(|command| matches!(command, Command::Send { .. } | Command::Edit { .. }))
+ 		);
++		// Attach-less pastes stay in the edit but still normalize CRLF, or CRs eat the limit.
++		state.drafts.insert(channel, String::new());
++		frame(&mut view, &mut state, middle("y\r\n".repeat(limit / 2)));
++		assert!(view.attachment_paste_requested.is_none());
++		let draft = &state.drafts[&channel];
++		assert_eq!(draft.matches("y\n").count(), limit / 2, "{draft:?}");
++		assert!(!draft.contains('\r'));
+ 	}
+ 
+ 	#[test]
+@@ -8539,10 +8636,8 @@ mod composer_tests {
+ 	#[test]
+ 	fn a_bound_mouse_button_holds_push_to_mute_instead_of_navigating() {
+ 		let mut view = MessagingUi::default();
+-		assert!(!view.wants_mouse_buttons());
+ 		assert!(!view.button_claimed(egui::PointerButton::Middle));
+ 		view.keybinds.push_to_mute = model::KeyChord::new("MouseExtra1", 0);
+-		assert!(view.wants_mouse_buttons());
+ 		assert!(view.button_claimed(egui::PointerButton::Extra1));
+ 		assert!(!view.button_claimed(egui::PointerButton::Extra2));
+ 		let ctx = egui::Context::default();
+diff --git a/crates/ui/src/reading.rs b/crates/ui/src/reading.rs
+index 56cfae0..250a19f 100644
+--- a/crates/ui/src/reading.rs
++++ b/crates/ui/src/reading.rs
+@@ -310,6 +310,13 @@ impl MessagingUi {
+ 					25..=300,
+ 					"%",
+ 				);
++				ui.add_space(10.0);
++				design::switch(
++					ui,
++					"reading-chat-reading-settings-middle-click-scrolling",
++					Some("reading-chat-reading-settings-middle-click-scrolling-description"),
++					&mut value.middle_click_autoscroll,
++				);
+ 			},
+ 		);
+ 		if reset {
+@@ -327,6 +334,7 @@ impl MessagingUi {
+ 			value.confirm_external_links = defaults.confirm_external_links;
+ 			value.smooth_scrolling = defaults.smooth_scrolling;
+ 			value.scroll_speed_percent = defaults.scroll_speed_percent;
++			value.middle_click_autoscroll = defaults.middle_click_autoscroll;
+ 			self.reading_save_requested = true;
+ 		}
+ 		self.reading_save_notice(ui, demo);
+@@ -449,6 +457,7 @@ mod tests {
+ 			animate_gifs: false,
+ 			smooth_scrolling: true,
+ 			scroll_speed_percent: 100,
++			middle_click_autoscroll: true,
+ 			hide_media_links: true,
+ 			confirm_external_links: true,
+ 		};
+diff --git a/crates/ui/src/scroll.rs b/crates/ui/src/scroll.rs
+index 93365fc..2cb1031 100644
+--- a/crates/ui/src/scroll.rs
++++ b/crates/ui/src/scroll.rs
+@@ -118,6 +118,12 @@ pub struct Session {
+ 	bound: bool,
+ 	last_offset: Option<(egui::Id, f32)>,
+ 	ignore_press: bool,
++	/// The egui scroll area an unbound drive moves.
++	area: Option<egui::Id>,
++	/// This frame's scroll for that area, kept until an area takes it.
++	pending: f32,
++	/// The frame whose press landed beside a bound list, which leaves its margin alone.
++	beside_bound: Option<u64>,
+ }
+ 
+ /// Scroll speed in points per second for a cursor `offset` points from the drive origin.
+@@ -145,16 +151,76 @@ impl Session {
+ 		!matches!(self.drive, Drive::Idle)
+ 	}
+ 
++	/// End any drive now, dropping this frame's middle button too: feeding an empty
++	/// button instead would latch a held drive that no later press can stop.
++	pub fn cancel(&mut self) {
++		self.idle();
++		self.middle = Middle::default();
++	}
++
++	/// Call once per frame after `middle` and before the app's scroll areas run. A press that no
++	/// `bind` claims drives the egui scroll area under its origin, as Chromium's autoscroll does
++	/// for any scrollable element; see `clear_if_unbound`.
++	pub fn anchor(&mut self, ctx: &egui::Context) {
++		match self.drive {
++			Drive::Idle => {
++				// Probe: a scroll area under the press claims the empty anchor.
++				if let Some(pos) = self.middle.pressed {
++					ctx.input_mut(|input| {
++						input.scroll_anchor = Some(egui::ScrollAnchor {
++							pos,
++							..Default::default()
++						});
++					});
++				}
++			}
++			Drive::Driving { aim, .. } if aim.target == anywhere() => {
++				// A discarded pass runs this again in the same frame, with the middle button
++				// already consumed: step and move once per frame.
++				let frame = ctx.cumulative_frame_nr();
++				let first = self.frame != Some(frame);
++				self.frame = Some(frame);
++				self.bound = true;
++				if first {
++					self.ignore_press = self.step(ctx);
++				}
++				let Drive::Driving { aim, .. } = self.drive else {
++					return;
++				};
++				// A discarded pass without the area leaves the scroll for the next pass.
++				if first {
++					let dt = ctx.input(|input| input.stable_dt).min(0.05);
++					self.pending = -speed(aim.cursor.y - aim.origin.y) * dt;
++				}
++				ctx.input_mut(|input| {
++					input.scroll_anchor = Some(egui::ScrollAnchor {
++						pos: aim.origin,
++						delta: egui::vec2(0.0, self.pending),
++						target: self.area,
++						..Default::default()
++					});
++				});
++			}
++			Drive::Driving { .. } => {}
++		}
++	}
++
+ 	pub fn bind(&mut self, ui: &egui::Ui, target: egui::Id, area: Rect) -> f32 {
+ 		let frame = ui.ctx().cumulative_frame_nr();
+ 		if self.frame != Some(frame) {
+ 			self.frame = Some(frame);
+ 			self.bound = false;
+-			self.ignore_press = self.step(ui);
++			self.ignore_press = self.step(ui.ctx());
+ 		}
+ 		if !self.ignore_press {
+ 			self.try_start(ui, target, area);
+ 		}
++		if self.middle.pressed.is_some_and(|pos| {
++			area.distance_to_pos(pos) <= egui::ScrollAnchor::NEAREST
++				&& ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
++		}) {
++			self.beside_bound = Some(frame);
++		}
+ 		match self.drive {
+ 			Drive::Driving { aim, .. } if aim.target == target => {
+ 				self.bound = true;
+@@ -235,18 +301,72 @@ impl Session {
+ 	}
+ 
+ 	pub fn clear_if_unbound(&mut self, ctx: &egui::Context) {
+-		if self.frame != Some(ctx.cumulative_frame_nr()) || !self.bound {
++		let frame = ctx.cumulative_frame_nr();
++		let stopped = self.frame == Some(frame) && self.ignore_press;
++		// The area under the press, or beside it when the press lands in a margin. A bound list
++		// keeps its own margin: the chat's history loading only runs through `bind`.
++		let beside_bound = self.beside_bound == Some(frame);
++		let area = |input: &egui::InputState| {
++			let anchor = input.scroll_anchor?;
++			anchor
++				.target
++				.or(anchor.nearest.filter(|_| !beside_bound).map(|(id, _)| id))
++		};
++		if matches!(self.drive, Drive::Idle)
++			&& !stopped
++			&& let Some(origin) = self.middle.pressed
++			&& let Some(area) = ctx.input(|input| {
++				area(input).filter(|_| {
++					!input.pointer.any_down()
++						&& input
++							.scroll_anchor
++							.is_some_and(|anchor| anchor.pos == origin)
++				})
++			}) {
++			self.area = Some(area);
++			self.start(origin, anywhere());
++			self.frame = Some(frame);
++			return;
++		}
++		if self.frame != Some(frame) || !self.bound {
+ 			self.drive = Drive::Idle;
+ 			self.last_offset = None;
++			return;
++		}
++		if let Drive::Driving { aim, .. } = self.drive
++			&& aim.target == anywhere()
++		{
++			self.follow_area(ctx);
+ 		}
+ 	}
+ 
+-	fn step(&mut self, ui: &egui::Ui) -> bool {
++	/// After the scroll areas ran: an unbound drive ends once its area no longer takes the
++	/// anchor in a pass that is kept, and asks for another frame only while the area moved.
++	fn follow_area(&mut self, ctx: &egui::Context) {
++		let claimed = ctx.input(|input| input.scroll_anchor.is_some_and(|anchor| anchor.claimed));
++		let Some((area, offset)) = self.area.filter(|_| claimed).and_then(|area| {
++			egui::scroll_area::State::load(ctx, area).map(|state| (area, state.clamped_offset().y))
++		}) else {
++			// A discarded pass may lay out without the area, and a held button cannot restart
++			// the drive in the pass that follows.
++			if !ctx.will_discard() {
++				self.idle();
++			}
++			return;
++		};
++		self.pending = 0.0;
++		if self.last_offset != Some((area, offset)) {
++			self.last_offset = Some((area, offset));
++			ctx.request_repaint();
++		}
++	}
++
++	fn step(&mut self, ctx: &egui::Context) -> bool {
+ 		let Drive::Driving { mut aim, hold } = self.drive else {
+ 			return false;
+ 		};
+ 		let middle = std::mem::take(&mut self.middle);
+-		let (focused, egui_pressed, escape, wheel, hover) = ui.input(|input| {
++		let (focused, egui_pressed, escape, wheel, hover) = ctx.input(|input| {
+ 			(
+ 				input.focused,
+ 				input.pointer.any_pressed(),
+@@ -301,24 +421,223 @@ impl Session {
+ 		if !matches!(self.drive, Drive::Idle) {
+ 			return;
+ 		}
+-		let Some(pos) = self.middle.pressed.filter(|pos| area.contains(*pos)) else {
++		// A window or popup over the area takes the press, not the area under it.
++		let Some(pos) = self
++			.middle
++			.pressed
++			.filter(|pos| area.contains(*pos) && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id()))
++		else {
+ 			return;
+ 		};
+ 		if ui.input(|input| input.pointer.any_down()) {
+ 			return;
+ 		}
++		self.start(pos, target);
++	}
++
++	/// A click already released in its own frame latches, as a quick click does. The step an
++	/// earlier drive left unused is dropped, so the new area starts still.
++	fn start(&mut self, origin: Pos2, target: egui::Id) {
++		let hold = if self.middle.down {
++			Hold::Button { wandered: false }
++		} else {
++			Hold::Latched
++		};
+ 		self.drive = Drive::Driving {
+ 			aim: Aim {
+-				origin: pos,
+-				cursor: pos,
++				origin,
++				cursor: origin,
+ 				target,
+ 			},
+-			hold: Hold::Button { wandered: false },
++			hold,
+ 		};
+ 		self.bound = true;
++		self.pending = 0.0;
+ 	}
+ }
+ 
++/// The drive target of a press no `bind` claimed.
++fn anywhere() -> egui::Id {
++	egui::Id::unique("serein-autoscroll-anywhere")
++}
++
+ fn clamped_away(requested: f32, current: f32, next: f32) -> bool {
+ 	(requested - current).abs() > 0.5 && (next - current).signum() == (requested - current).signum()
+ }
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn a_press_beside_a_bound_list_leaves_the_margin_to_it() {
++		let press = pos2(230.0, 100.0);
++		// A list on the left and, if `bound`, a bound list on the right, both 30 points away.
++		let starts = |bound: bool| {
++			let ctx = egui::Context::default();
++			let mut session = Session::default();
++			// A first frame without the press lays out the layers the press is tested against.
++			for pressed in [None, Some(press)] {
++				session.middle(Middle {
++					pressed,
++					down: pressed.is_some(),
++				});
++				ctx.run_ui(
++					egui::RawInput {
++						focused: true,
++						screen_rect: Some(Rect::from_min_size(
++							Pos2::ZERO,
++							egui::vec2(400.0, 400.0),
++						)),
++						events: vec![egui::Event::PointerMoved(press)],
++						..Default::default()
++					},
++					|ui| {
++						session.anchor(ui.ctx());
++						let left = Rect::from_min_max(Pos2::ZERO, pos2(200.0, 400.0));
++						ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
++							ScrollArea::vertical()
++								.id_salt("list")
++								.auto_shrink(false)
++								.show(ui, |ui| {
++									for row in 0..200 {
++										ui.label(format!("row {row}"));
++									}
++								});
++						});
++						if bound {
++							let right = Rect::from_min_max(pos2(260.0, 0.0), pos2(400.0, 400.0));
++							session.bind(ui, egui::Id::unique("chat"), right);
++						}
++						session.clear_if_unbound(ui.ctx());
++					},
++				)
++				.drop_without_applying_deltas();
++			}
++			session.tracking()
++		};
++		assert!(starts(false), "a press in a margin drives the nearest list");
++		assert!(!starts(true), "a bound list keeps its margin");
++	}
++
++	#[test]
++	fn an_unbound_drive_survives_a_discarded_pass_and_ends_with_its_area() {
++		let ctx = egui::Context::default();
++		let mut session = Session::default();
++		let origin = pos2(100.0, 100.0);
++		// `show` says whether the list is laid out in the discarded and in the kept pass.
++		let frame = |session: &mut Session, middle: Middle, hover: Pos2, show: [bool; 2]| {
++			session.middle(middle);
++			ctx.run_ui(
++				egui::RawInput {
++					focused: true,
++					screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))),
++					events: vec![egui::Event::PointerMoved(hover)],
++					..Default::default()
++				},
++				|ui| {
++					session.anchor(ui.ctx());
++					if show[ui.ctx().current_pass_index()] {
++						ScrollArea::vertical().id_salt("list").show(ui, |ui| {
++							for row in 0..200 {
++								ui.label(format!("row {row}"));
++							}
++						});
++					}
++					// A layout pass that asks for a discard runs this closure twice in one frame.
++					if ui.ctx().current_pass_index() == 0 {
++						ui.ctx().request_discard("test");
++					}
++					session.clear_if_unbound(ui.ctx());
++				},
++			)
++			.drop_without_applying_deltas();
++		};
++		let held = Middle {
++			pressed: None,
++			down: true,
++		};
++		frame(
++			&mut session,
++			Middle {
++				pressed: Some(origin),
++				down: true,
++			},
++			origin,
++			[true; 2],
++		);
++		assert!(session.tracking());
++		let area = session.area.expect("the press found the list");
++		frame(
++			&mut session,
++			held,
++			origin + egui::vec2(0.0, 80.0),
++			[true; 2],
++		);
++		assert!(
++			session.tracking(),
++			"the second pass must not end a held drive"
++		);
++		let offset =
++			egui::scroll_area::State::load(&ctx, area).map(|state| state.clamped_offset().y);
++		assert!(offset.is_some_and(|offset| offset > 0.0));
++		frame(
++			&mut session,
++			held,
++			origin + egui::vec2(0.0, 80.0),
++			[false, true],
++		);
++		assert!(
++			session.tracking(),
++			"a discarded pass without the list must not end the drive"
++		);
++		let moved =
++			egui::scroll_area::State::load(&ctx, area).map(|state| state.clamped_offset().y);
++		assert!(moved > offset, "the kept pass applies the frame's scroll");
++		// The list is gone: the drive ends instead of driving nothing.
++		frame(
++			&mut session,
++			held,
++			origin + egui::vec2(0.0, 80.0),
++			[false; 2],
++		);
++		assert!(!session.tracking());
++		// A click that comes up in its own frame latches, and the step the ended drive left
++		// unused does not move the list on the press.
++		frame(
++			&mut session,
++			Middle {
++				pressed: Some(origin),
++				down: false,
++			},
++			origin,
++			[true; 2],
++		);
++		let still =
++			egui::scroll_area::State::load(&ctx, area).map(|state| state.clamped_offset().y);
++		assert_eq!(still, moved, "a new press starts still");
++		frame(
++			&mut session,
++			Middle::default(),
++			origin + egui::vec2(0.0, 80.0),
++			[true; 2],
++		);
++		assert!(session.tracking(), "a released click stays latched");
++	}
++
++	#[test]
++	fn cancelling_a_latched_drive_ends_it() {
++		let mut session = Session::default();
++		let origin = pos2(100.0, 100.0);
++		// A released click latches, the state turning autoscroll off used to strand.
++		session.middle(Middle {
++			pressed: Some(origin),
++			down: false,
++		});
++		session.start(origin, anywhere());
++		assert!(session.tracking(), "a released click stays latched");
++		session.cancel();
++		assert!(!session.tracking());
++		assert!(!session.holding());
++	}
++}
+diff --git a/vendor/egui/SEREIN-PATCH.md b/vendor/egui/SEREIN-PATCH.md
+index b502f65..0976022 100644
+--- a/vendor/egui/SEREIN-PATCH.md
++++ b/vendor/egui/SEREIN-PATCH.md
+@@ -50,6 +50,7 @@ with #8885, so those three patches were dropped when moving to this revision.
+ | 0029 | Serein | `eframe`, `egui-wgpu`, `egui-winit` | Bounds deferred native input and applies managed texture updates and frees while hidden. |
+ | 0030 | Serein | `egui` | With no widget focused, the label holding a text selection is reported as AccessKit focus, and `Context::register_accesskit_parent` is public; described below. |
+ | 0031 | [#8881](https://github.com/emilk/egui/pull/8881) | `egui`, `egui-winit` | On macOS a smooth-scrolling mouse (no gesture phase) is a `Wheel`, not a `Trackpad`: no rubber-banding, no second easing, and one `Line` event scrolls at most a page. |
++| 0032 | Serein | `egui` | `InputState::scroll_anchor` scrolls the innermost `ScrollArea` at a point (or the one it names), wherever the pointer is; a press in a margin finds the closest area on its layer within 64 points. Serein's middle-click autoscroll drives any scroll area through it. |
+ 
+ ## Serein patch: RTL shaping metadata
+ 
+diff --git a/vendor/egui/egui/src/containers/scroll_area.rs b/vendor/egui/egui/src/containers/scroll_area.rs
+index 1792b5c..d305e43 100644
+--- a/vendor/egui/egui/src/containers/scroll_area.rs
++++ b/vendor/egui/egui/src/containers/scroll_area.rs
+@@ -8,7 +8,8 @@ use epaint::{Color32, Direction, Margin, Shape};
+ use crate::{
+     AsIdSalt, Context, CursorIcon, FadeOut, HighlightState, Id, IdSalt, MouseWheelSource,
+     NumExt as _, Pos2, Rangef, Rect, Response, Role, Sense, Ui, UiBuilder, UiKind, UiStackInfo,
+-    Vec2, Vec2b, WidgetInfo, lerp, pass_state, pos2, remap, remap_clamp, style::KineticScrollStyle,
++    ScrollAnchor, Vec2, Vec2b, WidgetInfo, lerp, pass_state, pos2, remap, remap_clamp,
++    style::KineticScrollStyle,
+ };
+ 
+ use super::scroll_physics::{AxisPhysics, WheelScroll, scroll_bounds};
+@@ -1332,6 +1333,53 @@ impl Prepared {
+             && ui.ctx().dragged_id().is_none()
+             || is_dragging_background;
+ 
++        // A scroll anchor (middle-click autoscroll) moves the innermost area under its point,
++        // or its target, wherever the pointer is.
++        let anchor = ui
++            .input(|input| input.scroll_anchor)
++            .filter(|_| scroll_source.mouse_wheel && ui.is_enabled() && content_is_too_large[1]);
++        let mut anchored = false;
++        if let Some(anchor) = anchor {
++            let shown = outer_rect.intersect(ui.clip_rect());
++            let same_layer = || ui.ctx().layer_id_at(anchor.pos) == Some(ui.layer_id());
++            match anchor.target {
++                Some(target) => anchored = target == id,
++                None if anchor.claimed => {}
++                None if shown.contains(anchor.pos) => anchored = same_layer(),
++                None => {
++                    let distance = shown.distance_to_pos(anchor.pos);
++                    if distance <= ScrollAnchor::NEAREST
++                        && anchor.nearest.is_none_or(|(_, best)| distance < best)
++                        && same_layer()
++                    {
++                        ui.input_mut(|input| {
++                            if let Some(anchor) = &mut input.scroll_anchor {
++                                anchor.nearest = Some((id, distance));
++                            }
++                        });
++                    }
++                }
++            }
++        }
++        if anchored {
++            let delta = ui.input_mut(|input| {
++                input.scroll_anchor.as_mut().map_or(Vec2::ZERO, |anchor| {
++                    anchor.claimed = true;
++                    anchor.target = Some(id);
++                    core::mem::take(&mut anchor.delta)
++                })
++            });
++            for d in 0..2 {
++                if content_is_too_large[d] && delta[d] != 0.0 {
++                    state.offset[d] =
++                        (state.offset[d] - delta[d]).clamp(0.0, max_offset[d].max(0.0));
++                    state.vel[d] = 0.0;
++                    state.offset_target[d] = None;
++                    state.scroll_stuck_to_end[d] = false;
++                }
++            }
++        }
++
+         let mut is_wheel_scrolling = false;
+         if scroll_source.mouse_wheel
+             && ui.is_enabled()
+diff --git a/vendor/egui/egui/src/input_state/mod.rs b/vendor/egui/egui/src/input_state/mod.rs
+index a47d6bf..39c9a10 100644
+--- a/vendor/egui/egui/src/input_state/mod.rs
++++ b/vendor/egui/egui/src/input_state/mod.rs
+@@ -2,7 +2,7 @@ mod touch_state;
+ mod wheel_state;
+ 
+ use crate::{
+-    MouseWheelSource, SafeAreaInsets,
++    Id, MouseWheelSource, SafeAreaInsets,
+     emath::{NumExt as _, Pos2, Rect, Vec2, vec2},
+     util::History,
+ };
+@@ -241,6 +241,11 @@ pub struct InputState {
+     /// at the end of the frame this will be zero if a scroll-area consumed the delta.
+     pub smooth_scroll_delta: Vec2,
+ 
++    /// A scroll for the [`crate::ScrollArea`] under a fixed point rather than under the pointer,
++    /// such as middle-click autoscroll. Starts each pass empty; set it before the areas run.
++    #[cfg_attr(feature = "serde", serde(skip))]
++    pub scroll_anchor: Option<ScrollAnchor>,
++
+     /// Zoom scale factor this frame (e.g. from ctrl-scroll or pinch gesture).
+     ///
+     /// * `zoom = 1`: no change.
+@@ -341,6 +346,7 @@ impl Default for InputState {
+ 
+             wheel: Default::default(),
+             smooth_scroll_delta: Vec2::ZERO,
++            scroll_anchor: None,
+             zoom_factor_delta: 1.0,
+             rotation_radians: 0.0,
+ 
+@@ -476,6 +482,7 @@ impl InputState {
+ 
+             wheel: self.wheel,
+             smooth_scroll_delta,
++            scroll_anchor: None,
+             zoom_factor_delta,
+             rotation_radians,
+ 
+@@ -1666,6 +1673,36 @@ impl PointerState {
+     }
+ }
+ 
++/// See [`InputState::scroll_anchor`].
++///
++/// With no `target`, the innermost enabled [`crate::ScrollArea`] that can scroll vertically and
++/// shows `pos` takes the anchor: it sets `claimed` and `target` to its id and moves its content
++/// by `delta`, so enclosing areas and areas under the pointer do not. Otherwise the closest such
++/// area on the same layer within [`ScrollAnchor::NEAREST`] points is reported in `nearest`, for
++/// a press in a margin beside a list. With a `target`, only that area takes it.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct ScrollAnchor {
++    /// Where the scroll applies, in points.
++    pub pos: Pos2,
++
++    /// How far to move the content, with the sign of [`InputState::smooth_scroll_delta`].
++    pub delta: Vec2,
++
++    /// The scroll area to move, by id. Set by the area that claims the anchor.
++    pub target: Option<Id>,
++
++    /// A scroll area took this anchor.
++    pub claimed: bool,
++
++    /// The closest scroll area near `pos` when none shows it, and its distance.
++    pub nearest: Option<(Id, f32)>,
++}
++
++impl ScrollAnchor {
++    /// How far from `pos` a scroll area may be to be reported in `nearest`.
++    pub const NEAREST: f32 = 64.0;
++}
++
+ impl InputState {
+     pub fn ui(&self, ui: &mut crate::Ui) {
+         let Self {
+@@ -1674,6 +1711,7 @@ impl InputState {
+             touch_states,
+             wheel,
+             smooth_scroll_delta,
++            scroll_anchor: _,
+             rotation_radians,
+             zoom_factor_delta,
+             viewport_rect,
+diff --git a/vendor/egui/egui/src/lib.rs b/vendor/egui/egui/src/lib.rs
+index a6cd135..3f36657 100644
+--- a/vendor/egui/egui/src/lib.rs
++++ b/vendor/egui/egui/src/lib.rs
+@@ -512,7 +512,9 @@ pub use self::{
+     hit_test::WidgetHits,
+     id::{Id, IdMap, IdSet},
+     id_salt::{AsIdSalt, IdSalt, IdSaltMap, IdSaltSet},
+-    input_state::{InputOptions, InputState, MultiTouchInfo, PointerState, SurrenderFocusOn},
++    input_state::{
++        InputOptions, InputState, MultiTouchInfo, PointerState, ScrollAnchor, SurrenderFocusOn,
++    },
+     interaction::InteractionSnapshot,
+     layers::{LayerId, Order},
+     layout::Layout,
+diff --git a/vendor/egui/patches/0032-Serein-scroll-a-ScrollArea-from-a-fixed-anchor-point.patch b/vendor/egui/patches/0032-Serein-scroll-a-ScrollArea-from-a-fixed-anchor-point.patch
+new file mode 100644
+index 0000000..2513d39
+--- /dev/null
++++ b/vendor/egui/patches/0032-Serein-scroll-a-ScrollArea-from-a-fixed-anchor-point.patch
+@@ -0,0 +1,181 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Serein contributors <serein@users.noreply.github.com>
++Date: Thu, 3 Dec 2026 12:00:00 +0100
++Subject: [PATCH] Serein: scroll a ScrollArea from a fixed anchor point
++
++`InputState::scroll_anchor` carries a delta for the innermost vertically
++scrollable `ScrollArea` that shows a point, or the one it names, wherever
++the pointer is. With no area at the point, the closest one on the same
++layer within 64 points is reported, so a press in a margin beside a list
++still finds it. Serein uses it for middle-click autoscroll.
++
++---
++diff --git a/crates/egui/src/containers/scroll_area.rs b/crates/egui/src/containers/scroll_area.rs
++index 1792b5c5..d305e431 100644
++--- a/crates/egui/src/containers/scroll_area.rs
+++++ b/crates/egui/src/containers/scroll_area.rs
++@@ -8,7 +8,8 @@ use epaint::{Color32, Direction, Margin, Shape};
++ use crate::{
++     AsIdSalt, Context, CursorIcon, FadeOut, HighlightState, Id, IdSalt, MouseWheelSource,
++     NumExt as _, Pos2, Rangef, Rect, Response, Role, Sense, Ui, UiBuilder, UiKind, UiStackInfo,
++-    Vec2, Vec2b, WidgetInfo, lerp, pass_state, pos2, remap, remap_clamp, style::KineticScrollStyle,
+++    ScrollAnchor, Vec2, Vec2b, WidgetInfo, lerp, pass_state, pos2, remap, remap_clamp,
+++    style::KineticScrollStyle,
++ };
++ 
++ use super::scroll_physics::{AxisPhysics, WheelScroll, scroll_bounds};
++@@ -1332,6 +1333,53 @@ impl Prepared {
++             && ui.ctx().dragged_id().is_none()
++             || is_dragging_background;
++ 
+++        // A scroll anchor (middle-click autoscroll) moves the innermost area under its point,
+++        // or its target, wherever the pointer is.
+++        let anchor = ui
+++            .input(|input| input.scroll_anchor)
+++            .filter(|_| scroll_source.mouse_wheel && ui.is_enabled() && content_is_too_large[1]);
+++        let mut anchored = false;
+++        if let Some(anchor) = anchor {
+++            let shown = outer_rect.intersect(ui.clip_rect());
+++            let same_layer = || ui.ctx().layer_id_at(anchor.pos) == Some(ui.layer_id());
+++            match anchor.target {
+++                Some(target) => anchored = target == id,
+++                None if anchor.claimed => {}
+++                None if shown.contains(anchor.pos) => anchored = same_layer(),
+++                None => {
+++                    let distance = shown.distance_to_pos(anchor.pos);
+++                    if distance <= ScrollAnchor::NEAREST
+++                        && anchor.nearest.is_none_or(|(_, best)| distance < best)
+++                        && same_layer()
+++                    {
+++                        ui.input_mut(|input| {
+++                            if let Some(anchor) = &mut input.scroll_anchor {
+++                                anchor.nearest = Some((id, distance));
+++                            }
+++                        });
+++                    }
+++                }
+++            }
+++        }
+++        if anchored {
+++            let delta = ui.input_mut(|input| {
+++                input.scroll_anchor.as_mut().map_or(Vec2::ZERO, |anchor| {
+++                    anchor.claimed = true;
+++                    anchor.target = Some(id);
+++                    core::mem::take(&mut anchor.delta)
+++                })
+++            });
+++            for d in 0..2 {
+++                if content_is_too_large[d] && delta[d] != 0.0 {
+++                    state.offset[d] =
+++                        (state.offset[d] - delta[d]).clamp(0.0, max_offset[d].max(0.0));
+++                    state.vel[d] = 0.0;
+++                    state.offset_target[d] = None;
+++                    state.scroll_stuck_to_end[d] = false;
+++                }
+++            }
+++        }
+++
++         let mut is_wheel_scrolling = false;
++         if scroll_source.mouse_wheel
++             && ui.is_enabled()
++diff --git a/crates/egui/src/input_state/mod.rs b/crates/egui/src/input_state/mod.rs
++index a47d6bf4..9cfde8d3 100644
++--- a/crates/egui/src/input_state/mod.rs
+++++ b/crates/egui/src/input_state/mod.rs
++@@ -2,7 +2,7 @@ mod touch_state;
++ mod wheel_state;
++ 
++ use crate::{
++-    MouseWheelSource, SafeAreaInsets,
+++    Id, MouseWheelSource, SafeAreaInsets,
++     emath::{NumExt as _, Pos2, Rect, Vec2, vec2},
++     util::History,
++ };
++@@ -241,6 +241,11 @@ pub struct InputState {
++     /// at the end of the frame this will be zero if a scroll-area consumed the delta.
++     pub smooth_scroll_delta: Vec2,
++ 
+++    /// A scroll for the [`crate::ScrollArea`] under a fixed point rather than under the pointer,
+++    /// such as middle-click autoscroll. Starts each pass empty; set it before the areas run.
+++    #[cfg_attr(feature = "serde", serde(skip))]
+++    pub scroll_anchor: Option<ScrollAnchor>,
+++
++     /// Zoom scale factor this frame (e.g. from ctrl-scroll or pinch gesture).
++     ///
++     /// * `zoom = 1`: no change.
++@@ -341,6 +346,7 @@ impl Default for InputState {
++ 
++             wheel: Default::default(),
++             smooth_scroll_delta: Vec2::ZERO,
+++            scroll_anchor: None,
++             zoom_factor_delta: 1.0,
++             rotation_radians: 0.0,
++ 
++@@ -476,6 +482,7 @@ impl InputState {
++ 
++             wheel: self.wheel,
++             smooth_scroll_delta,
+++            scroll_anchor: None,
++             zoom_factor_delta,
++             rotation_radians,
++ 
++@@ -1666,6 +1673,36 @@ impl PointerState {
++     }
++ }
++ 
+++/// See [`InputState::scroll_anchor`].
+++///
+++/// With no `target`, the innermost enabled [`crate::ScrollArea`] that can scroll vertically and
+++/// shows `pos` takes the anchor: it sets `claimed` and `target` to its id and moves its content
+++/// by `delta`, so enclosing areas and areas under the pointer do not. Otherwise the closest such
+++/// area on the same layer within [`ScrollAnchor::NEAREST`] points is reported in `nearest`, for
+++/// a press in a margin beside a list. With a `target`, only that area takes it.
+++#[derive(Clone, Copy, Debug, Default, PartialEq)]
+++pub struct ScrollAnchor {
+++    /// Where the scroll applies, in points.
+++    pub pos: Pos2,
+++
+++    /// How far to move the content, with the sign of [`InputState::smooth_scroll_delta`].
+++    pub delta: Vec2,
+++
+++    /// The scroll area to move, by id. Set by the area that claims the anchor.
+++    pub target: Option<Id>,
+++
+++    /// A scroll area took this anchor.
+++    pub claimed: bool,
+++
+++    /// The closest scroll area near `pos` when none shows it, and its distance.
+++    pub nearest: Option<(Id, f32)>,
+++}
+++
+++impl ScrollAnchor {
+++    /// How far from `pos` a scroll area may be to be reported in `nearest`.
+++    pub const NEAREST: f32 = 64.0;
+++}
+++
++ impl InputState {
++     pub fn ui(&self, ui: &mut crate::Ui) {
++         let Self {
++@@ -1674,6 +1711,7 @@ impl InputState {
++             touch_states,
++             wheel,
++             smooth_scroll_delta,
+++            scroll_anchor: _,
++             rotation_radians,
++             zoom_factor_delta,
++             viewport_rect,
++diff --git a/crates/egui/src/lib.rs b/crates/egui/src/lib.rs
++index a6cd135d..3f366570 100644
++--- a/crates/egui/src/lib.rs
+++++ b/crates/egui/src/lib.rs
++@@ -512,7 +512,9 @@ pub use self::{
++     hit_test::WidgetHits,
++     id::{Id, IdMap, IdSet},
++     id_salt::{AsIdSalt, IdSalt, IdSaltMap, IdSaltSet},
++-    input_state::{InputOptions, InputState, MultiTouchInfo, PointerState, SurrenderFocusOn},
+++    input_state::{
+++        InputOptions, InputState, MultiTouchInfo, PointerState, ScrollAnchor, SurrenderFocusOn,
+++    },
++     interaction::InteractionSnapshot,
++     layers::{LayerId, Order},
++     layout::Layout,

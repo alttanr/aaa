@@ -7,6 +7,16 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### Next release (Patches 0143–0148, not built yet)
+- **From upstream Serein (nightly 2026-12-10), checked for anything malicious first:**
+  - **Server tag info (Patch 0143, #1346):** Clicking a server tag next to someone's name shows that server's info, like Discord.
+  - **serde 1.0.230 (Patch 0144, #1418):** Library update; its checksums match crates.io.
+  - **Sticker button (Patch 0145, #1421):** A sticker button in the message box and a sticker icon in the picker.
+  - **Middle-click scrolling (Patch 0146, #1325):** Middle-click autoscroll works in every list and settings page, with a switch in the reading settings (on by default on Windows).
+  - **1 GiB uploads (Patch 0147, #1426):** Upload, playback and download limits go from 100 MiB to 1 GiB, uploads follow your Nitro tier, and interrupted downloads pick up where they stopped. Pheme's own drag-and-drop overlay now says 1 GB.
+  - Merged by hand where they overlapped Pheme's changes: account standing, the emoji picker width setting and the drop overlay are all kept.
+- **Video crash guard (Patch 0148):** Video frames and posters whose pixels are not laid out on a 4-byte boundary are copied instead of crashing the app. A test hit this by chance while checking the ports.
+
 ### 1.2.11 (Patch 0142)
 - **No fake pickup sound on private calls (Patch 0142):** When you place a private call, your side connects while it is still ringing, and Pheme played the Call Joined sound right then, so it sounded like someone had answered. It now waits until the other person picks up. Joining a call someone is already in, and server voice channels, sound as before.
 

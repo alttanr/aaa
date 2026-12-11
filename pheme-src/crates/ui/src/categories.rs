@@ -1495,6 +1495,7 @@ impl MessagingUi {
 									.as_ref()
 									.is_some_and(|set| set.contains(&user.id))
 							});
+							let mut tag_clicked = false;
 							let mut show_name = |ui: &mut egui::Ui| {
 								ui.allocate_ui_with_layout(
 									egui::vec2(ui.available_width(), 18.0_f32.max(name_size + 2.0)),
@@ -1524,12 +1525,15 @@ impl MessagingUi {
 												)
 											});
 											if let Some(tag) = server_tag {
-												crate::profiles::server_tag(
+												let tag_resp = crate::profiles::server_tag(
 													ui,
 													tag,
 													&mut self.avatars,
 													state.demo,
 												);
+												if self.profile.guild_tag_click(&tag_resp, tag) {
+													tag_clicked = true;
+												}
 											}
 											crate::mods::user_platform_indicators(
 												ui, state, user.id,
@@ -1797,7 +1801,7 @@ impl MessagingUi {
 							if enabled {
 								self.preload.conversation(&response, || Some(channel.id));
 							}
-							if enabled && response.clicked() {
+							if enabled && response.clicked() && !tag_clicked {
 								selected = Some(channel.id);
 							}
 							if !enabled

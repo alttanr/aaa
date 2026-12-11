@@ -1,0 +1,2360 @@
+diff --git a/apps/desktop/examples/profile_preview.rs b/apps/desktop/examples/profile_preview.rs
+index 895c599..879b8d1 100644
+--- a/apps/desktop/examples/profile_preview.rs
++++ b/apps/desktop/examples/profile_preview.rs
+@@ -116,6 +116,16 @@ impl eframe::App for Preview {
+ 						result: Ok(settings),
+ 					}
+ 				}
++				client_core::Command::GuildTagProfile { guild, request } => {
++					client_core::Event::GuildTagProfile {
++						guild,
++						request,
++						result: Ok(Box::new(test_support::guild_tag_profile(
++							guild,
++							self.state.guild(guild),
++						))),
++					}
++				}
+ 				client_core::Command::ServerAdmin {
+ 					guild,
+ 					request,
+@@ -1089,6 +1099,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 			| "slash-command-search"
+ 			| "slash-command-options"
+ 			| "profile-card"
++			| "guild-tag"
+ 			| "stage-channel"
+ 			| "collectibles"
+ 			| "member-tags"
+@@ -1680,7 +1691,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 				} else {
+ 					messaging.preview_profile_popout(user);
+ 				}
+-			} else if page == "profile-card" {
++			} else if page == "profile-card" || page == "guild-tag" {
+ 				state.demo = false;
+ 				state.gateway_connected = true;
+ 				state.selected = Some(model::Id(20));
+@@ -1762,7 +1773,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 					});
+ 					state.clear_profile();
+ 				}
+-				messaging.preview_profile(user);
++				if page == "guild-tag" {
++					let tag = model::ClanTag {
++						guild: model::Id(10),
++						tag: "SRN".into(),
++						badge: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
++					};
++					state.auth = client_core::auth::AuthState::Authenticated;
++					messaging.preview_guild_tag(
++						user,
++						tag,
++						egui::Rect::from_min_size(egui::pos2(770.0, 315.0), egui::vec2(52.0, 22.0)),
++					);
++				} else {
++					messaging.preview_profile(user);
++				}
+ 			} else if let Some((package, invocation, result)) = fixture {
+ 				prime_extension_chat(&mut state);
+ 				if let Some(theme) = package.theme.as_ref() {
+diff --git a/apps/desktop/src/connection.rs b/apps/desktop/src/connection.rs
+index 4e332c1..9f6c998 100644
+--- a/apps/desktop/src/connection.rs
++++ b/apps/desktop/src/connection.rs
+@@ -487,6 +487,7 @@ impl Connection {
+                 // keeps at most one in flight, so this list stays tiny.
+                 let mut prefetches:Vec<AbortTask>=Vec::new();
+                 let mut profile:Option<AbortTask>=None;
++                let mut guild_tag:Option<AbortTask>=None;
+                 let mut profile_note:Option<AbortTask>=None;
+ 				let mut stream_preview:Option<AbortTask>=None;
+                 let mut invite:Option<AbortTask>=None;
+@@ -904,6 +905,18 @@ impl Connection {
+                                 })));
+                                 continue;
+                             }
++                            if matches!(command,Command::GuildTagProfile{..}) {
++                                drop(guild_tag.take());
++                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
++                                guild_tag=Some(AbortTask(tokio::spawn(async move {
++                                    let event=api.execute(command).await;
++                                    let failure=match &event {Event::GuildTagProfile{result:Err(failure),..} if failure.ends_session() && *failure!=Failure::Capacity=>Some(*failure),_=>None};
++                                    let error=emit(event).err().or(failure);
++                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
++                                    wake.request_repaint();
++                                })));
++                                continue;
++                            }
+                             if let Command::MemberSearch(request) = command {
+                                 if request.valid() {
+                                     member_query_send.send_modify(|queries| { let slot=request.slot; queries[slot]=Some(request); });
+diff --git a/apps/desktop/src/main.rs b/apps/desktop/src/main.rs
+index 2497632..d5bbf0b 100644
+--- a/apps/desktop/src/main.rs
++++ b/apps/desktop/src/main.rs
+@@ -1690,6 +1690,7 @@ fn demo_fetch(command: &Command) -> bool {
+ 		| Command::ThreadPreview { .. }
+ 		| Command::Gifs { .. }
+ 		| Command::Profile { .. }
++		| Command::GuildTagProfile { .. }
+ 		| Command::StreamPreview { .. }
+ 		| Command::Members { .. }
+ 		| Command::History { .. } => true,
+@@ -5128,6 +5129,14 @@ impl Desktop {
+ 					request,
+ 					result: Err(Failure::Protocol),
+ 				},
++				Command::GuildTagProfile { guild, request } => Event::GuildTagProfile {
++					guild,
++					request,
++					result: Ok(Box::new(test_support::guild_tag_profile(
++						guild,
++						self.state.guild(guild),
++					))),
++				},
+ 				Command::StreamPreview {
+ 					guild,
+ 					channel,
+diff --git a/crates/client-core/src/lib.rs b/crates/client-core/src/lib.rs
+index 9224e2e..96ef0a7 100644
+--- a/crates/client-core/src/lib.rs
++++ b/crates/client-core/src/lib.rs
+@@ -280,6 +280,11 @@ pub enum Command {
+ 		cosmetics: model::CosmeticPreferences,
+ 	},
+ 	CancelProfile,
++	/// Public server tag profile shown when clicking a user's guild tag.
++	GuildTagProfile {
++		guild: Id,
++		request: u64,
++	},
+ 	/// The account's own badge order and hidden set; one explicit write.
+ 	BadgeSettings {
+ 		request: u64,
+@@ -643,6 +648,11 @@ pub enum Event {
+ 		request: u64,
+ 		result: Result<Box<UserProfile>, auth::Failure>,
+ 	},
++	GuildTagProfile {
++		guild: Id,
++		request: u64,
++		result: Result<Box<model::GuildTagProfile>, auth::Failure>,
++	},
+ 	StreamPreview {
+ 		guild: Id,
+ 		channel: Id,
+@@ -898,6 +908,9 @@ pub struct State {
+ 	pub profile: Option<profile::ProfileView>,
+ 	pub profile_request: u64,
+ 	pub profile_cache: profile::ProfileCache,
++	pub guild_tag: Option<profile::GuildTagView>,
++	pub guild_tag_request: u64,
++	pub guild_tag_cache: profile::GuildTagCache,
+ 	/// Device preference for which profile cosmetics are shown and loaded.
+ 	pub profile_cosmetics: model::CosmeticPreferences,
+ 	pub own_profile: profile::OwnProfile,
+@@ -1155,6 +1168,9 @@ impl Default for State {
+ 			profile: None,
+ 			profile_request: 0,
+ 			profile_cache: Default::default(),
++			guild_tag: None,
++			guild_tag_request: 0,
++			guild_tag_cache: Default::default(),
+ 			profile_cosmetics: Default::default(),
+ 			own_profile: Default::default(),
+ 			own_server_profile: Default::default(),
+@@ -2711,6 +2727,10 @@ impl State {
+ 		if matches!(command, Command::CancelProfile) {
+ 			return;
+ 		}
++		if let Command::GuildTagProfile { guild, request } = command {
++			self.apply_guild_tag(guild, request, Err(auth::Failure::Capacity));
++			return;
++		}
+ 		if let Command::StreamPreview {
+ 			guild,
+ 			channel,
+@@ -3460,6 +3480,14 @@ impl State {
+ 				self.apply_profile(user, guild, request, result);
+ 				Ok(())
+ 			}
++			Event::GuildTagProfile {
++				guild,
++				request,
++				result,
++			} => {
++				self.apply_guild_tag(guild, request, result);
++				Ok(())
++			}
+ 			Event::StreamPreview {
+ 				guild,
+ 				channel,
+@@ -3915,6 +3943,8 @@ impl State {
+ 				self.member_search = Default::default();
+ 				self.clear_profile();
+ 				self.profile_cache.clear();
++				self.clear_guild_tag();
++				self.guild_tag_cache.clear();
+ 				self.read_state.reset();
+ 				self.notification_preferences = notifications::Preferences::default();
+ 				self.cancel_user_action();
+@@ -4437,6 +4467,8 @@ impl State {
+ 				self.clear_profile();
+ 				self.profile_cache.clear();
+ 				self.disconnect_safety_hub();
++				self.clear_guild_tag();
++				self.guild_tag_cache.clear();
+ 				self.disconnect_voice(
+ 					"Discord session or permissions changed; rejoin after refreshing",
+ 				);
+@@ -4670,6 +4702,8 @@ impl State {
+ 			self.read_state.cancel();
+ 			self.clear_profile();
+ 			self.profile_cache.clear();
++			self.clear_guild_tag();
++			self.guild_tag_cache.clear();
+ 			self.disconnect_voice(failure.label());
+ 			self.gateway_connected = false;
+ 			self.invalidate_members();
+@@ -4953,6 +4987,7 @@ impl Event {
+ 				Self::Profile { result, .. }
+ 				| Self::ProfileEdited { result, .. }
+ 				| Self::ServerProfileEdited { result, .. } => result.as_ref().map_or(0, |p| p.bytes()),
++				Self::GuildTagProfile { result, .. } => result.as_ref().map_or(0, |p| p.bytes()),
+ 				Self::StreamPreview { result, .. } => result.as_ref().map_or(0, String::capacity),
+ 				Self::BadgeSettings { result, .. } => result
+ 					.as_ref()
+diff --git a/crates/client-core/src/profile.rs b/crates/client-core/src/profile.rs
+index e85408b..9e80a4a 100644
+--- a/crates/client-core/src/profile.rs
++++ b/crates/client-core/src/profile.rs
+@@ -125,6 +125,77 @@ pub struct ProfileView {
+ 	pub data: Option<UserProfile>,
+ }
+ 
++/// Recently viewed server tag profiles stay in RAM so reopening a tag does not repeat the request.
++pub const GUILD_TAG_CACHE_ENTRIES: usize = 16;
++pub const GUILD_TAG_CACHE_BYTES: usize = 64 * 1024;
++pub const GUILD_TAG_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
++
++#[derive(Default)]
++pub struct GuildTagCache {
++	entries: VecDeque<CachedGuildTag>,
++}
++struct CachedGuildTag {
++	/// Full clan tag this entry serves; distinct tags in the same guild are distinct entries.
++	tag: model::ClanTag,
++	fetched: Instant,
++	data: model::GuildTagProfile,
++}
++impl CachedGuildTag {
++	fn fresh(&self, now: Instant) -> bool {
++		now.saturating_duration_since(self.fetched) < GUILD_TAG_CACHE_TTL
++	}
++}
++impl GuildTagCache {
++	fn get(&mut self, tag: &model::ClanTag, now: Instant) -> Option<&model::GuildTagProfile> {
++		self.entries.retain(|entry| entry.fresh(now));
++		self.entries
++			.iter()
++			.find(|entry| entry.tag == *tag)
++			.map(|entry| &entry.data)
++	}
++	fn insert(&mut self, tag: &model::ClanTag, data: model::GuildTagProfile, now: Instant) {
++		self.entries.retain(|entry| entry.tag != *tag);
++		self.entries.push_back(CachedGuildTag {
++			tag: tag.clone(),
++			fetched: now,
++			data,
++		});
++		while self.entries.len() > GUILD_TAG_CACHE_ENTRIES || self.bytes() > GUILD_TAG_CACHE_BYTES {
++			self.entries.pop_front();
++		}
++	}
++	pub fn bytes(&self) -> usize {
++		self.entries
++			.iter()
++			.map(|entry| size_of::<CachedGuildTag>() + entry.data.bytes())
++			.sum()
++	}
++	pub fn clear(&mut self) {
++		self.entries.clear();
++		self.entries.shrink_to_fit();
++	}
++}
++
++/// Typed failure reason for the server tag info popout; localized by the UI.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum GuildTagError {
++	Unavailable,
++	Disconnected,
++	InvalidResponse,
++	Capacity,
++	Forbidden,
++	RateLimited,
++	Network,
++}
++
++pub struct GuildTagView {
++	pub tag: model::ClanTag,
++	pub request: u64,
++	pub loading: bool,
++	pub error: Option<GuildTagError>,
++	pub data: Option<model::GuildTagProfile>,
++}
++
+ /// One bounded account profile. The UI owns unsaved text independently of these snapshots.
+ #[derive(Default)]
+ pub struct OwnProfile {
+@@ -963,6 +1034,98 @@ impl State {
+ 			}
+ 		}
+ 	}
++	/// Opens the bounded server tag info view for `tag`, reusing a fresh cache entry when present.
++	pub fn request_guild_tag(&mut self, tag: model::ClanTag) -> Option<Command> {
++		self.request_guild_tag_at(tag, Instant::now())
++	}
++	pub fn request_guild_tag_at(&mut self, tag: model::ClanTag, now: Instant) -> Option<Command> {
++		self.guild_tag_request = self.guild_tag_request.wrapping_add(1);
++		if tag.guild.0 == 0 {
++			self.guild_tag = Some(GuildTagView {
++				tag,
++				request: self.guild_tag_request,
++				loading: false,
++				error: Some(GuildTagError::Unavailable),
++				data: None,
++			});
++			return None;
++		}
++		if let Some(data) = self.guild_tag_cache.get(&tag, now) {
++			self.guild_tag = Some(GuildTagView {
++				tag,
++				request: self.guild_tag_request,
++				loading: false,
++				error: None,
++				data: Some(data.clone()),
++			});
++			return None;
++		}
++		let allowed =
++			self.demo || (self.auth == AuthState::Authenticated && self.gateway_connected);
++		let guild = tag.guild;
++		self.guild_tag = Some(GuildTagView {
++			tag,
++			request: self.guild_tag_request,
++			loading: allowed,
++			error: (!allowed).then_some(GuildTagError::Disconnected),
++			data: None,
++		});
++		allowed.then_some(Command::GuildTagProfile {
++			guild,
++			request: self.guild_tag_request,
++		})
++	}
++	pub fn clear_guild_tag(&mut self) {
++		self.guild_tag_request = self.guild_tag_request.wrapping_add(1);
++		self.guild_tag = None;
++	}
++	pub(crate) fn apply_guild_tag(
++		&mut self,
++		guild: Id,
++		request: u64,
++		result: Result<Box<model::GuildTagProfile>, Failure>,
++	) {
++		if let Err(failure) = &result
++			&& failure.ends_session()
++			&& *failure != Failure::Capacity
++		{
++			self.fail(*failure);
++			return;
++		}
++		let Some(view) = self
++			.guild_tag
++			.as_mut()
++			.filter(|v| v.tag.guild == guild)
++			.filter(|v| v.request == request)
++		else {
++			return;
++		};
++		view.loading = false;
++		match result {
++			Ok(data) if data.guild == guild && data.valid() => {
++				view.error = None;
++				view.data = Some(*data);
++				let data = view.data.clone().expect("stored guild tag profile");
++				let tag = view.tag.clone();
++				self.guild_tag_cache.insert(&tag, data, Instant::now());
++			}
++			Ok(_) => {
++				view.error = Some(GuildTagError::InvalidResponse);
++				view.data = None;
++			}
++			Err(failure) => {
++				view.error = Some(match failure {
++					Failure::Capacity | Failure::CapacityAt(_) => GuildTagError::Capacity,
++					Failure::Forbidden => GuildTagError::Forbidden,
++					Failure::RateLimited => GuildTagError::RateLimited,
++					Failure::Network | Failure::Ambiguous => GuildTagError::Network,
++					Failure::Protocol | Failure::ProtocolAt(_) => GuildTagError::InvalidResponse,
++					_ => GuildTagError::Unavailable,
++				});
++				view.data = None;
++			}
++		}
++	}
+ }
+ #[cfg(test)]
+ mod tests {
+@@ -2222,4 +2385,142 @@ mod tests {
+ 			assert!(state.channels.iter().all(|channel| channel.id != Id(3)));
+ 		}
+ 	}
++
++	#[test]
++	fn guild_tag_requests_dedup_cache_and_reject_stale_responses() {
++		let mut state = State {
++			auth: AuthState::Authenticated,
++			gateway_connected: true,
++			..Default::default()
++		};
++		let tag = model::ClanTag {
++			guild: Id(42),
++			tag: "SRN".into(),
++			badge: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
++		};
++		let first = state.request_guild_tag(tag.clone());
++		let req1 = match first {
++			Some(Command::GuildTagProfile { guild, request }) => {
++				assert_eq!(guild, Id(42));
++				request
++			}
++			_ => panic!("expected GuildTagProfile command"),
++		};
++		// Re-requesting advances the request id; the stale response must be ignored.
++		let second = state.request_guild_tag(tag.clone());
++		let req2 = match second {
++			Some(Command::GuildTagProfile { guild, request }) => {
++				assert_eq!(guild, Id(42));
++				request
++			}
++			_ => panic!("expected second GuildTagProfile command"),
++		};
++		let data = |name: &str| {
++			Box::new(model::GuildTagProfile {
++				guild: Id(42),
++				name: name.into(),
++				icon: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
++				brand_color: Some(0x5865F2),
++				description: "Native client community".into(),
++				tag: Some("SRN".into()),
++				badge: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
++				member_count: Some(120),
++				online_count: Some(15),
++				traits: vec![],
++			})
++		};
++		state.apply(Envelope {
++			generation: state.generation,
++			event: Event::GuildTagProfile {
++				guild: Id(42),
++				request: req1,
++				result: Ok(data("Stale")),
++			},
++		});
++		assert!(state.guild_tag.as_ref().unwrap().loading);
++		assert!(state.guild_tag.as_ref().unwrap().data.is_none());
++
++		state.apply(Envelope {
++			generation: state.generation,
++			event: Event::GuildTagProfile {
++				guild: Id(42),
++				request: req2,
++				result: Ok(data("Serein Guild")),
++			},
++		});
++		let view = state.guild_tag.as_ref().unwrap();
++		assert!(!view.loading);
++		assert_eq!(view.data.as_ref().unwrap().name, "Serein Guild");
++		assert_eq!(state.guild_tag_cache.entries.len(), 1);
++
++		// Subsequent click serves from cache without sending a new command.
++		assert!(state.request_guild_tag(tag.clone()).is_none());
++		assert_eq!(
++			state
++				.guild_tag
++				.as_ref()
++				.unwrap()
++				.data
++				.as_ref()
++				.unwrap()
++				.name,
++			"Serein Guild"
++		);
++
++		// Invalid tag, disconnected session, invalid payload, and transport failures map to typed errors.
++		assert!(
++			state
++				.request_guild_tag(model::ClanTag {
++					guild: Id(0),
++					tag: "ZERO".into(),
++					badge: None,
++				})
++				.is_none()
++		);
++		assert_eq!(
++			state.guild_tag.as_ref().unwrap().error,
++			Some(GuildTagError::Unavailable)
++		);
++
++		state.guild_tag_cache.clear();
++		state.gateway_connected = false;
++		assert!(state.request_guild_tag(tag.clone()).is_none());
++		assert_eq!(
++			state.guild_tag.as_ref().unwrap().error,
++			Some(GuildTagError::Disconnected)
++		);
++
++		state.gateway_connected = true;
++		for (result, expected) in [
++			(
++				Ok(Box::new(model::GuildTagProfile {
++					guild: Id(99),
++					..*data("Wrong Guild")
++				})),
++				GuildTagError::InvalidResponse,
++			),
++			(Err(Failure::Capacity), GuildTagError::Capacity),
++			(Err(Failure::Forbidden), GuildTagError::Forbidden),
++			(Err(Failure::RateLimited), GuildTagError::RateLimited),
++			(Err(Failure::Network), GuildTagError::Network),
++		] {
++			let Some(Command::GuildTagProfile { request, .. }) =
++				state.request_guild_tag(tag.clone())
++			else {
++				panic!("expected GuildTagProfile command");
++			};
++			state.apply(Envelope {
++				generation: state.generation,
++				event: Event::GuildTagProfile {
++					guild: Id(42),
++					request,
++					result,
++				},
++			});
++			assert_eq!(state.guild_tag.as_ref().unwrap().error, Some(expected));
++		}
++
++		state.clear_guild_tag();
++		assert!(state.guild_tag.is_none());
++	}
+ }
+diff --git a/crates/discord-api/src/lib.rs b/crates/discord-api/src/lib.rs
+index c24679c..4e41e4f 100644
+--- a/crates/discord-api/src/lib.rs
++++ b/crates/discord-api/src/lib.rs
+@@ -2019,6 +2019,26 @@ impl DiscordApi {
+ 					result,
+ 				}
+ 			}
++			Command::GuildTagProfile { guild, request } => {
++				let path = format!("/guilds/{guild}/profile");
++				let result = async {
++					if guild.0 == 0 {
++						return Err(Failure::Protocol);
++					}
++					let bytes = self
++						.request_limited(Method::GET, &path, None, profile::MAX_PROFILE_WIRE)
++						.await?;
++					let data = profile::decode_guild_tag_profile(guild, &bytes)
++						.map_err(|_| Failure::Protocol)?;
++					Ok(Box::new(data))
++				}
++				.await;
++				Event::GuildTagProfile {
++					guild,
++					request,
++					result,
++				}
++			}
+ 			Command::BadgeSettings { request, settings } => Event::BadgeSettings {
+ 				request,
+ 				result: self.save_badge_settings(settings).await,
+diff --git a/crates/discord-protocol/src/profile.rs b/crates/discord-protocol/src/profile.rs
+index 0fa676c..99e1afb 100644
+--- a/crates/discord-protocol/src/profile.rs
++++ b/crates/discord-protocol/src/profile.rs
+@@ -92,6 +92,135 @@ pub fn decode_server_profile_ack(bytes: &[u8], guild: Id) -> Result<(), DecodeEr
+ 	}
+ 	Ok(())
+ }
++
++#[derive(Deserialize)]
++struct GuildTagProfileDto {
++	id: Id,
++	name: String,
++	#[serde(default)]
++	icon_hash: Option<String>,
++	#[serde(default)]
++	brand_color_primary: Option<String>,
++	#[serde(default)]
++	description: Option<String>,
++	#[serde(default)]
++	tag: Option<String>,
++	#[serde(default)]
++	badge_hash: Option<String>,
++	#[serde(default)]
++	member_count: Option<u64>,
++	#[serde(default)]
++	online_count: Option<u64>,
++	#[serde(default)]
++	traits: Small<GuildTagTraitDto, 5>,
++}
++#[derive(Deserialize)]
++struct GuildTagTraitDto {
++	#[serde(default)]
++	label: String,
++	#[serde(default)]
++	emoji_name: Option<String>,
++	#[serde(default)]
++	position: u8,
++}
++
++/// Decodes a read-only `GET /guilds/{guild}/profile` response (unofficial) for guild tag info.
++pub fn decode_guild_tag_profile(
++	guild: Id,
++	bytes: &[u8],
++) -> Result<model::GuildTagProfile, DecodeError> {
++	if guild.0 == 0 || bytes.len() > MAX_PROFILE_WIRE {
++		return Err(DecodeError);
++	}
++	let mut dto: GuildTagProfileDto = crate::decode(bytes)?;
++	if dto.id != guild {
++		return Err(DecodeError);
++	}
++	let name: String = dto
++		.name
++		.chars()
++		.filter(|c| !c.is_control())
++		.take(100)
++		.collect::<String>()
++		.trim()
++		.to_owned();
++	if name.is_empty() {
++		return Err(DecodeError);
++	}
++	let brand_color = dto.brand_color_primary.as_deref().and_then(|color| {
++		let hex = color.strip_prefix('#')?;
++		(hex.len() == 6)
++			.then(|| u32::from_str_radix(hex, 16).ok())
++			.flatten()
++	});
++	let description: String = dto
++		.description
++		.unwrap_or_default()
++		.chars()
++		.filter(|c| !c.is_control() || *c == '\n')
++		.take(1024)
++		.collect::<String>()
++		.trim()
++		.to_owned();
++	let tag = dto
++		.tag
++		.map(|t| {
++			t.chars()
++				.filter(|c| !c.is_control())
++				.take(4)
++				.collect::<String>()
++		})
++		.filter(|t| !t.is_empty());
++	dto.traits.items.sort_by_key(|item| item.position);
++	// The DTO allows 5 entries, but the trait Vec is unbounded by type; enforce it here
++	// so an over-cap wire payload cannot exceed the popout's bounded trait list.
++	if dto.traits.items.len() > 5 {
++		return Err(DecodeError);
++	}
++	let traits: Vec<_> = dto
++		.traits
++		.items
++		.into_iter()
++		.take(5)
++		.filter_map(|item| {
++			let label = item
++				.label
++				.chars()
++				.filter(|c| !c.is_control())
++				.take(100)
++				.collect::<String>()
++				.trim()
++				.to_owned();
++			let emoji = item
++				.emoji_name
++				.map(|e| {
++					e.chars()
++						.filter(|c| !c.is_control())
++						.take(32)
++						.collect::<String>()
++				})
++				.filter(|e| !e.is_empty());
++			let t = model::server_settings::Trait { label, emoji };
++			t.valid().then_some(t)
++		})
++		.collect();
++	let profile = model::GuildTagProfile {
++		guild,
++		name,
++		icon: hash(dto.icon_hash),
++		brand_color,
++		description,
++		tag,
++		badge: hash(dto.badge_hash),
++		member_count: dto.member_count,
++		online_count: dto.online_count,
++		traits,
++	};
++	if !profile.valid() {
++		return Err(DecodeError);
++	}
++	Ok(profile)
++}
+ #[derive(Deserialize)]
+ struct ProfileDto {
+ 	user: ProfileUser,
+@@ -830,5 +959,34 @@ mod tests {
+ 		assert!(decode_server_member_ack(br#"{"user":{"id":"2","username":"n"}}"#, Id(1)).is_err());
+ 		assert!(decode_server_profile_ack(br#"{"guild_id":"2","bio":"x"}"#, Id(2)).is_ok());
+ 		assert!(decode_server_profile_ack(br#"{"guild_id":"3","bio":"x"}"#, Id(2)).is_err());
++
++		let guild_profile = decode_guild_tag_profile(
++			Id(42),
++			r##"{"id":"42","name":"Serein Guild","icon_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","brand_color_primary":"#5865f2","description":"Native Rust client","tag":"SRN","badge_hash":"cccccccccccccccccccccccccccccccc","member_count":1200,"online_count":340,"traits":[{"label":"Rust","emoji_name":"🦀","position":1},{"label":"Chat","position":0},{"label":"   ","position":2}]}"##.as_bytes(),
++		)
++		.unwrap();
++		assert_eq!(guild_profile.name, "Serein Guild");
++		assert_eq!(guild_profile.brand_color, Some(0x5865f2));
++		assert_eq!(guild_profile.tag.as_deref(), Some("SRN"));
++		assert_eq!(guild_profile.traits.len(), 2);
++		assert_eq!(guild_profile.traits[0].label, "Chat");
++		assert_eq!(guild_profile.traits[1].label, "Rust");
++		assert!(decode_guild_tag_profile(Id(42), br#"{"id":"99","name":"Wrong"}"#).is_err());
++		assert!(decode_guild_tag_profile(Id(42), br#"{"id":"42","name":"   "}"#).is_err());
++		// Implausible or inconsistent member counts are rejected.
++		assert!(
++			decode_guild_tag_profile(
++				Id(42),
++				r#"{"id":"42","name":"G","online_count":99999999,"member_count":150}"#.as_bytes()
++			)
++			.is_err()
++		);
++		assert!(
++			decode_guild_tag_profile(
++				Id(42),
++				r#"{"id":"42","name":"G","member_count":20000000}"#.as_bytes()
++			)
++			.is_err()
++		);
+ 	}
+ }
+diff --git a/crates/model/src/profile.rs b/crates/model/src/profile.rs
+index 6d01b32..7c42ddb 100644
+--- a/crates/model/src/profile.rs
++++ b/crates/model/src/profile.rs
+@@ -342,6 +342,65 @@ impl ClanTag {
+ 			.map(|hash| format!("clan-{}-{hash}", self.guild))
+ 	}
+ }
++pub const MAX_GUILD_TAG_PROFILE_BYTES: usize = 16 * 1024;
++/// Largest plausible guild member count; larger wire values are rejected.
++pub const MAX_GUILD_TAG_MEMBER_COUNT: u64 = 10_000_000;
++/// Bounded read-only server summary returned by `GET /guilds/{guild}/profile` (unofficial).
++/// Banner artwork is deliberately not retained: the popout paints the brand
++/// color and guild icon, and any guild banner remains available on `Guild`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct GuildTagProfile {
++	pub guild: Id,
++	pub name: String,
++	pub icon: Option<String>,
++	pub brand_color: Option<u32>,
++	pub description: String,
++	pub tag: Option<String>,
++	pub badge: Option<String>,
++	pub member_count: Option<u64>,
++	pub online_count: Option<u64>,
++	pub traits: Vec<crate::server_settings::Trait>,
++}
++impl GuildTagProfile {
++	pub fn bytes(&self) -> usize {
++		size_of::<Self>()
++			+ self.name.capacity()
++			+ bytes(&self.icon)
++			+ self.description.capacity()
++			+ bytes(&self.tag)
++			+ bytes(&self.badge)
++			+ self.traits.capacity() * size_of::<crate::server_settings::Trait>()
++			+ self
++				.traits
++				.iter()
++				.map(|t| t.label.capacity() + bytes(&t.emoji))
++				.sum::<usize>()
++	}
++	pub fn valid(&self) -> bool {
++		self.guild.0 != 0
++			&& self.bytes() <= MAX_GUILD_TAG_PROFILE_BYTES
++			&& !self.name.trim().is_empty()
++			&& valid_profile_text(&self.name, 100, false)
++			&& valid_profile_text(&self.description, 1024, true)
++			&& self.icon.as_deref().is_none_or(valid_avatar_hash)
++			&& self.brand_color.is_none_or(|c| c <= 0xff_ffff)
++			&& self.tag.as_deref().is_none_or(|t| {
++				!t.is_empty() && t.chars().count() <= 4 && valid_profile_text(t, 4, false)
++			})
++			&& self.badge.as_deref().is_none_or(valid_avatar_hash)
++			&& self.traits.len() <= 5
++			&& self
++				.member_count
++				.is_none_or(|n| n <= MAX_GUILD_TAG_MEMBER_COUNT)
++			&& self
++				.online_count
++				.is_none_or(|n| n <= MAX_GUILD_TAG_MEMBER_COUNT)
++			&& self
++				.online_count
++				.is_none_or(|o| self.member_count.is_none_or(|m| o <= m))
++			&& self.traits.iter().all(crate::server_settings::Trait::valid)
++	}
++}
+ #[derive(Clone)]
+ pub struct ProfileConnection {
+ 	pub kind: String,
+diff --git a/crates/test-support/src/lib.rs b/crates/test-support/src/lib.rs
+index c629710..6da399b 100644
+--- a/crates/test-support/src/lib.rs
++++ b/crates/test-support/src/lib.rs
+@@ -4,6 +4,48 @@ use model::*;
+ mod message_links;
+ pub use message_links::{load_message_link_page, message_links_demo_state};
+ pub mod safety_hub;
++/// Synthetic server tag summary for `--demo` and offline UI previews.
++pub fn guild_tag_profile(guild: Id, known: Option<&Guild>) -> GuildTagProfile {
++	let (name, tag, description, traits) = if let Some(known) = known {
++		(
++			known.name.clone(),
++			Some("SRN".into()),
++			"Native Rust desktop client community with synthetic demo data.".into(),
++			vec![
++				server_settings::Trait {
++					label: "Rust".into(),
++					emoji: Some("🦀".into()),
++				},
++				server_settings::Trait {
++					label: "Design".into(),
++					emoji: Some("🎨".into()),
++				},
++			],
++		)
++	} else {
++		(
++			format!("Synthetic Tag Server {guild}"),
++			Some("SPDY".into()),
++			"Public server tag fixture shown when clicking a guild tag.".into(),
++			vec![server_settings::Trait {
++				label: "Community".into(),
++				emoji: Some("✨".into()),
++			}],
++		)
++	};
++	GuildTagProfile {
++		guild,
++		name,
++		icon: known.and_then(|g| g.icon.clone()),
++		brand_color: Some(0x5865F2),
++		description,
++		tag,
++		badge: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
++		member_count: Some(1_240),
++		online_count: Some(318),
++		traits,
++	}
++}
+ /// Synthetic Tenor-shaped results. Previews under `/synthetic/` are painted locally; no request.
+ pub fn gif_page(query: Option<&str>) -> model::GifPage {
+ 	const TITLES: [&str; 12] = [
+diff --git a/crates/ui/locales/cs/main.ftl b/crates/ui/locales/cs/main.ftl
+index d5568e0..de94809 100644
+--- a/crates/ui/locales/cs/main.ftl
++++ b/crates/ui/locales/cs/main.ftl
+@@ -5545,3 +5545,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Načítání informací o serveru…
++guild-tag-open-server = Otevřít server
++guild-tag-retry = Zkusit znovu
++guild-tag-online = { $count } online
++guild-tag-members = Členové: { $count }
++guild-tag-close = Zavřít informace o serveru
++guild-tag-click-hint = Kliknutím zobrazíte informace o serveru
++guild-tag-error-unavailable = Informace o serveru nejsou pro tento štítek dostupné.
++guild-tag-error-disconnected = Informace o serveru nejsou dostupné bez připojení.
++guild-tag-error-invalid = Odpověď s informacemi o serveru je neplatná nebo příliš velká.
++guild-tag-error-capacity = Požadavek nebo odpověď s informacemi o serveru překročily bezpečnou kapacitu.
++guild-tag-error-forbidden = Přístup odepřen.
++guild-tag-error-rate-limited = Překročen limit požadavků. Chvíli počkejte a zkuste to znovu.
++guild-tag-error-network = Připojení se nezdařilo.
+diff --git a/crates/ui/locales/de/main.ftl b/crates/ui/locales/de/main.ftl
+index 658c039..f90784c 100644
+--- a/crates/ui/locales/de/main.ftl
++++ b/crates/ui/locales/de/main.ftl
+@@ -5520,3 +5520,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Serverinformationen werden geladen…
++guild-tag-open-server = Server öffnen
++guild-tag-retry = Erneut versuchen
++guild-tag-online = { $count } online
++guild-tag-members = Mitglieder: { $count }
++guild-tag-close = Serverinformationen schließen
++guild-tag-click-hint = Klicken, um Serverinformationen anzuzeigen
++guild-tag-error-unavailable = Serverinformationen sind für dieses Tag nicht verfügbar.
++guild-tag-error-disconnected = Serverinformationen sind im getrennten Zustand nicht verfügbar.
++guild-tag-error-invalid = Die Antwort mit den Serverinformationen war ungültig oder zu groß.
++guild-tag-error-capacity = Anfrage oder Antwort zu den Serverinformationen hat die sichere Kapazität überschritten.
++guild-tag-error-forbidden = Zugriff verweigert.
++guild-tag-error-rate-limited = Ratenlimit erreicht. Warte einen Moment und versuche es erneut.
++guild-tag-error-network = Verbindung fehlgeschlagen.
+diff --git a/crates/ui/locales/en-US/main.ftl b/crates/ui/locales/en-US/main.ftl
+index 54193f5..65a23fb 100644
+--- a/crates/ui/locales/en-US/main.ftl
++++ b/crates/ui/locales/en-US/main.ftl
+@@ -5614,3 +5614,18 @@ stage-accept-invite = Accept & Speak
+ stage-decline-invite = Decline
+ # Context: stage
+ stage-audience-more = +{ $count } more
++
++guild-tag-loading = Loading server info…
++guild-tag-open-server = Open server
++guild-tag-retry = Retry
++guild-tag-online = { $count } online
++guild-tag-members = Members: { $count }
++guild-tag-close = Close server info
++guild-tag-click-hint = Click to view server info
++guild-tag-error-unavailable = Server info is unavailable for this tag.
++guild-tag-error-disconnected = Server info is unavailable while disconnected.
++guild-tag-error-invalid = Server info response was invalid or too large.
++guild-tag-error-capacity = Server info request or response exceeded safe capacity.
++guild-tag-error-forbidden = Permission denied.
++guild-tag-error-rate-limited = Rate limited. Wait a moment and try again.
++guild-tag-error-network = Connection failed.
+diff --git a/crates/ui/locales/es/main.ftl b/crates/ui/locales/es/main.ftl
+index 96bfc95..5b1c4de 100644
+--- a/crates/ui/locales/es/main.ftl
++++ b/crates/ui/locales/es/main.ftl
+@@ -5523,3 +5523,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Cargando información del servidor…
++guild-tag-open-server = Abrir servidor
++guild-tag-retry = Reintentar
++guild-tag-online = { $count } en línea
++guild-tag-members = Miembros: { $count }
++guild-tag-close = Cerrar información del servidor
++guild-tag-click-hint = Haz clic para ver la información del servidor
++guild-tag-error-unavailable = La información del servidor no está disponible para esta etiqueta.
++guild-tag-error-disconnected = La información del servidor no está disponible sin conexión.
++guild-tag-error-invalid = La respuesta de información del servidor no es válida o es demasiado grande.
++guild-tag-error-capacity = La solicitud o respuesta de información del servidor superó el límite seguro.
++guild-tag-error-forbidden = Permiso denegado.
++guild-tag-error-rate-limited = Límite de solicitudes alcanzado. Espera un momento e inténtalo de nuevo.
++guild-tag-error-network = Error de conexión.
+diff --git a/crates/ui/locales/fr/main.ftl b/crates/ui/locales/fr/main.ftl
+index 44b7f43..efb939d 100644
+--- a/crates/ui/locales/fr/main.ftl
++++ b/crates/ui/locales/fr/main.ftl
+@@ -5520,3 +5520,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Chargement des informations du serveur…
++guild-tag-open-server = Ouvrir le serveur
++guild-tag-retry = Réessayer
++guild-tag-online = { $count } en ligne
++guild-tag-members = Membres : { $count }
++guild-tag-close = Fermer les informations du serveur
++guild-tag-click-hint = Cliquez pour afficher les informations du serveur
++guild-tag-error-unavailable = Les informations du serveur ne sont pas disponibles pour cette étiquette.
++guild-tag-error-disconnected = Les informations du serveur ne sont pas disponibles hors ligne.
++guild-tag-error-invalid = La réponse d'informations du serveur est invalide ou trop volumineuse.
++guild-tag-error-capacity = La requête ou la réponse d'informations du serveur a dépassé la capacité sûre.
++guild-tag-error-forbidden = Autorisation refusée.
++guild-tag-error-rate-limited = Limite de requêtes atteinte. Patientez un instant puis réessayez.
++guild-tag-error-network = Échec de la connexion.
+diff --git a/crates/ui/locales/it/main.ftl b/crates/ui/locales/it/main.ftl
+index 12f587f..5ee281e 100644
+--- a/crates/ui/locales/it/main.ftl
++++ b/crates/ui/locales/it/main.ftl
+@@ -5520,3 +5520,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Caricamento informazioni del server…
++guild-tag-open-server = Apri server
++guild-tag-retry = Riprova
++guild-tag-online = { $count } online
++guild-tag-members = Membri: { $count }
++guild-tag-close = Chiudi informazioni del server
++guild-tag-click-hint = Clicca per visualizzare le informazioni del server
++guild-tag-error-unavailable = Le informazioni del server non sono disponibili per questo tag.
++guild-tag-error-disconnected = Le informazioni del server non sono disponibili mentre sei disconnesso.
++guild-tag-error-invalid = La risposta con le informazioni del server non è valida o è troppo grande.
++guild-tag-error-capacity = La richiesta o la risposta delle informazioni del server ha superato la capacità sicura.
++guild-tag-error-forbidden = Permesso negato.
++guild-tag-error-rate-limited = Limite di richieste raggiunto. Attendi un momento e riprova.
++guild-tag-error-network = Connessione non riuscita.
+diff --git a/crates/ui/locales/ja/main.ftl b/crates/ui/locales/ja/main.ftl
+index 8fc84f1..032b1b5 100644
+--- a/crates/ui/locales/ja/main.ftl
++++ b/crates/ui/locales/ja/main.ftl
+@@ -5499,3 +5499,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = サーバー情報を読み込み中…
++guild-tag-open-server = サーバーを開く
++guild-tag-retry = 再試行
++guild-tag-online = { $count } 人オンライン
++guild-tag-members = メンバー: { $count }
++guild-tag-close = サーバー情報を閉じる
++guild-tag-click-hint = クリックしてサーバー情報を表示
++guild-tag-error-unavailable = このタグのサーバー情報は利用できません。
++guild-tag-error-disconnected = 切断中はサーバー情報を表示できません。
++guild-tag-error-invalid = サーバー情報の応答が無効か大きすぎます。
++guild-tag-error-capacity = サーバー情報のリクエストまたは応答が安全な上限を超えました。
++guild-tag-error-forbidden = 権限がありません。
++guild-tag-error-rate-limited = レート制限中です。しばらく待ってから再試行してください。
++guild-tag-error-network = 接続に失敗しました。
+diff --git a/crates/ui/locales/ko/main.ftl b/crates/ui/locales/ko/main.ftl
+index 68d31d6..bf0e5fc 100644
+--- a/crates/ui/locales/ko/main.ftl
++++ b/crates/ui/locales/ko/main.ftl
+@@ -5561,3 +5561,18 @@ stage-accept-invite = 수락하고 발언하기
+ stage-decline-invite = 거절
+ # Context: stage
+ stage-audience-more = 외 { $count }명
++
++guild-tag-loading = 서버 정보 불러오는 중…
++guild-tag-open-server = 서버 열기
++guild-tag-retry = 다시 시도
++guild-tag-online = { $count }명 온라인
++guild-tag-members = 멤버: { $count }
++guild-tag-close = 서버 정보 닫기
++guild-tag-click-hint = 클릭하여 서버 정보 보기
++guild-tag-error-unavailable = 이 태그의 서버 정보를 사용할 수 없습니다.
++guild-tag-error-disconnected = 연결이 끊어진 상태에서는 서버 정보를 볼 수 없습니다.
++guild-tag-error-invalid = 서버 정보 응답이 올바르지 않거나 너무 큽니다.
++guild-tag-error-capacity = 서버 정보 요청 또는 응답이 안전 용량을 초과했습니다.
++guild-tag-error-forbidden = 권한이 거부되었습니다.
++guild-tag-error-rate-limited = 요청 제한에 도달했습니다. 잠시 후 다시 시도해 주세요.
++guild-tag-error-network = 연결에 실패했습니다.
+diff --git a/crates/ui/locales/pl/main.ftl b/crates/ui/locales/pl/main.ftl
+index a8792e2..c653e8a 100644
+--- a/crates/ui/locales/pl/main.ftl
++++ b/crates/ui/locales/pl/main.ftl
+@@ -5541,3 +5541,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Wczytywanie informacji o serwerze…
++guild-tag-open-server = Otwórz serwer
++guild-tag-retry = Ponów
++guild-tag-online = { $count } online
++guild-tag-members = Członkowie: { $count }
++guild-tag-close = Zamknij informacje o serwerze
++guild-tag-click-hint = Kliknij, aby zobaczyć informacje o serwerze
++guild-tag-error-unavailable = Informacje o serwerze są niedostępne dla tego tagu.
++guild-tag-error-disconnected = Informacje o serwerze są niedostępne w trybie rozłączonym.
++guild-tag-error-invalid = Odpowiedź z informacjami o serwerze jest nieprawidłowa lub zbyt duża.
++guild-tag-error-capacity = Żądanie lub odpowiedź z informacjami o serwerze przekroczyły bezpieczny limit.
++guild-tag-error-forbidden = Brak uprawnień.
++guild-tag-error-rate-limited = Przekroczono limit żądań. Poczekaj chwilę i spróbuj ponownie.
++guild-tag-error-network = Połączenie nie powiodło się.
+diff --git a/crates/ui/locales/pt-BR/main.ftl b/crates/ui/locales/pt-BR/main.ftl
+index a368c80..aec12d9 100644
+--- a/crates/ui/locales/pt-BR/main.ftl
++++ b/crates/ui/locales/pt-BR/main.ftl
+@@ -5520,3 +5520,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Carregando informações do servidor…
++guild-tag-open-server = Abrir servidor
++guild-tag-retry = Tentar novamente
++guild-tag-online = { $count } online
++guild-tag-members = Membros: { $count }
++guild-tag-close = Fechar informações do servidor
++guild-tag-click-hint = Clique para ver informações do servidor
++guild-tag-error-unavailable = As informações do servidor não estão disponíveis para esta tag.
++guild-tag-error-disconnected = As informações do servidor não estão disponíveis enquanto desconectado.
++guild-tag-error-invalid = A resposta de informações do servidor é inválida ou grande demais.
++guild-tag-error-capacity = A solicitação ou resposta de informações do servidor excedeu o limite seguro.
++guild-tag-error-forbidden = Permissão negada.
++guild-tag-error-rate-limited = Limite de solicitações atingido. Aguarde um momento e tente novamente.
++guild-tag-error-network = Falha na conexão.
+diff --git a/crates/ui/locales/ru/main.ftl b/crates/ui/locales/ru/main.ftl
+index 72054fa..13bb3ac 100644
+--- a/crates/ui/locales/ru/main.ftl
++++ b/crates/ui/locales/ru/main.ftl
+@@ -5562,3 +5562,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Загрузка информации о сервере…
++guild-tag-open-server = Открыть сервер
++guild-tag-retry = Повторить
++guild-tag-online = { $count } в сети
++guild-tag-members = Участников: { $count }
++guild-tag-close = Закрыть информацию о сервере
++guild-tag-click-hint = Нажмите, чтобы посмотреть информацию о сервере
++guild-tag-error-unavailable = Информация о сервере недоступна для этого тега.
++guild-tag-error-disconnected = Информация о сервере недоступна без подключения.
++guild-tag-error-invalid = Ответ с информацией о сервере некорректен или слишком велик.
++guild-tag-error-capacity = Запрос или ответ с информацией о сервере превысили безопасный лимит.
++guild-tag-error-forbidden = Доступ запрещён.
++guild-tag-error-rate-limited = Превышен лимит запросов. Подождите немного и повторите попытку.
++guild-tag-error-network = Ошибка подключения.
+diff --git a/crates/ui/locales/tr/main.ftl b/crates/ui/locales/tr/main.ftl
+index a7ee3f1..dff0cb5 100644
+--- a/crates/ui/locales/tr/main.ftl
++++ b/crates/ui/locales/tr/main.ftl
+@@ -5498,3 +5498,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Sunucu bilgileri yükleniyor…
++guild-tag-open-server = Sunucuyu aç
++guild-tag-retry = Yeniden dene
++guild-tag-online = { $count } çevrimiçi
++guild-tag-members = Üyeler: { $count }
++guild-tag-close = Sunucu bilgilerini kapat
++guild-tag-click-hint = Sunucu bilgilerini görmek için tıklayın
++guild-tag-error-unavailable = Bu etiket için sunucu bilgileri kullanılamıyor.
++guild-tag-error-disconnected = Bağlantı kesikken sunucu bilgileri kullanılamıyor.
++guild-tag-error-invalid = Sunucu bilgisi yanıtı geçersiz veya çok büyük.
++guild-tag-error-capacity = Sunucu bilgisi isteği veya yanıtı güvenli kapasiteyi aştı.
++guild-tag-error-forbidden = İzin reddedildi.
++guild-tag-error-rate-limited = Hız sınırına ulaşıldı. Biraz bekleyip yeniden deneyin.
++guild-tag-error-network = Bağlantı başarısız oldu.
+diff --git a/crates/ui/locales/vi/main.ftl b/crates/ui/locales/vi/main.ftl
+index 2eef097..d7c27e8 100644
+--- a/crates/ui/locales/vi/main.ftl
++++ b/crates/ui/locales/vi/main.ftl
+@@ -5573,3 +5573,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = Đang tải thông tin máy chủ…
++guild-tag-open-server = Mở máy chủ
++guild-tag-retry = Thử lại
++guild-tag-online = { $count } trực tuyến
++guild-tag-members = Thành viên: { $count }
++guild-tag-close = Đóng thông tin máy chủ
++guild-tag-click-hint = Nhấp để xem thông tin máy chủ
++guild-tag-error-unavailable = Thông tin máy chủ không khả dụng cho thẻ này.
++guild-tag-error-disconnected = Thông tin máy chủ không khả dụng khi bị ngắt kết nối.
++guild-tag-error-invalid = Phản hồi thông tin máy chủ không hợp lệ hoặc quá lớn.
++guild-tag-error-capacity = Yêu cầu hoặc phản hồi thông tin máy chủ vượt quá giới hạn an toàn.
++guild-tag-error-forbidden = Không có quyền truy cập.
++guild-tag-error-rate-limited = Đã vượt quá giới hạn tốc độ. Vui lòng đợi một lát rồi thử lại.
++guild-tag-error-network = Kết nối thất bại.
+diff --git a/crates/ui/locales/zh-CN/main.ftl b/crates/ui/locales/zh-CN/main.ftl
+index 6cc0090..bd05c51 100644
+--- a/crates/ui/locales/zh-CN/main.ftl
++++ b/crates/ui/locales/zh-CN/main.ftl
+@@ -5529,3 +5529,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = 正在加载服务器信息…
++guild-tag-open-server = 打开服务器
++guild-tag-retry = 重试
++guild-tag-online = { $count } 人在线
++guild-tag-members = 成员：{ $count }
++guild-tag-close = 关闭服务器信息
++guild-tag-click-hint = 点击查看服务器信息
++guild-tag-error-unavailable = 无法获取此标签的服务器信息。
++guild-tag-error-disconnected = 断开连接时无法获取服务器信息。
++guild-tag-error-invalid = 服务器信息响应无效或过大。
++guild-tag-error-capacity = 服务器信息请求或响应超出了安全容量限制。
++guild-tag-error-forbidden = 权限不足。
++guild-tag-error-rate-limited = 请求过于频繁，请稍后再试。
++guild-tag-error-network = 连接失败。
+diff --git a/crates/ui/locales/zh-TW/main.ftl b/crates/ui/locales/zh-TW/main.ftl
+index fedff1d..25106f0 100644
+--- a/crates/ui/locales/zh-TW/main.ftl
++++ b/crates/ui/locales/zh-TW/main.ftl
+@@ -5529,3 +5529,18 @@ settings-safety-hub-appeal-eligible = Discord reports that an appeal may be avai
+ settings-safety-hub-dsa-eligible = Discord reports DSA appeal eligibility.
+ settings-safety-hub-open-explanation = Open explanation
+ settings-safety-hub-official-info = Discord's warning system and account standing (official support article)
++
++guild-tag-loading = 正在載入伺服器資訊…
++guild-tag-open-server = 開啟伺服器
++guild-tag-retry = 重試
++guild-tag-online = { $count } 人在線
++guild-tag-members = 成員：{ $count }
++guild-tag-close = 關閉伺服器資訊
++guild-tag-click-hint = 點擊查看伺服器資訊
++guild-tag-error-unavailable = 無法取得此標籤的伺服器資訊。
++guild-tag-error-disconnected = 斷線時無法取得伺服器資訊。
++guild-tag-error-invalid = 伺服器資訊回應無效或過大。
++guild-tag-error-capacity = 伺服器資訊請求或回應超出安全容量上限。
++guild-tag-error-forbidden = 權限不足。
++guild-tag-error-rate-limited = 請求過於頻繁，請稍後再試。
++guild-tag-error-network = 連線失敗。
+diff --git a/crates/ui/src/categories.rs b/crates/ui/src/categories.rs
+index 182381a..70b4b97 100644
+--- a/crates/ui/src/categories.rs
++++ b/crates/ui/src/categories.rs
+@@ -1495,6 +1495,7 @@ impl MessagingUi {
+ 									.as_ref()
+ 									.is_some_and(|set| set.contains(&user.id))
+ 							});
++							let mut tag_clicked = false;
+ 							let mut show_name = |ui: &mut egui::Ui| {
+ 								ui.allocate_ui_with_layout(
+ 									egui::vec2(ui.available_width(), 18.0_f32.max(name_size + 2.0)),
+@@ -1524,12 +1525,15 @@ impl MessagingUi {
+ 												)
+ 											});
+ 											if let Some(tag) = server_tag {
+-												crate::profiles::server_tag(
++												let tag_resp = crate::profiles::server_tag(
+ 													ui,
+ 													tag,
+ 													&mut self.avatars,
+ 													state.demo,
+ 												);
++												if self.profile.guild_tag_click(&tag_resp, tag) {
++													tag_clicked = true;
++												}
+ 											}
+ 											crate::mods::user_platform_indicators(
+ 												ui, state, user.id,
+@@ -1797,7 +1801,7 @@ impl MessagingUi {
+ 							if enabled {
+ 								self.preload.conversation(&response, || Some(channel.id));
+ 							}
+-							if enabled && response.clicked() {
++							if enabled && response.clicked() && !tag_clicked {
+ 								selected = Some(channel.id);
+ 							}
+ 							if !enabled
+diff --git a/crates/ui/src/i18n.rs b/crates/ui/src/i18n.rs
+index 2c4db11..408b4e6 100644
+--- a/crates/ui/src/i18n.rs
++++ b/crates/ui/src/i18n.rs
+@@ -1,7 +1,7 @@
+ //! Embedded application translations. Discord content and protocol locale stay untouched.
+ use fluent_templates::{
+ 	FluentBundle, LanguageIdentifier,
+-	fluent_bundle::{FluentArgs, FluentResource},
++	fluent_bundle::{FluentArgs, FluentResource, FluentValue, types::FluentNumberStyle},
+ };
+ #[cfg(not(test))]
+ use std::sync::atomic::{AtomicU8, Ordering};
+@@ -212,6 +212,18 @@ impl Language {
+ 		let resource = FluentResource::try_new(language.source().to_owned())
+ 			.unwrap_or_else(|(_, errors)| panic!("invalid Fluent catalog: {errors:?}"));
+ 		let mut bundle = FluentBundle::new_concurrent(vec![language.identifier().clone()]);
++		bundle.set_formatter(Some(match language {
++			Self::German
++			| Self::Spanish
++			| Self::Italian
++			| Self::PortugueseBrazil
++			| Self::Turkish
++			| Self::Vietnamese => |value, _| format_grouped_number(value, '.'),
++			Self::French | Self::Czech | Self::Polish | Self::Russian => {
++				|value, _| format_grouped_number(value, '\u{00a0}')
++			}
++			_ => |value, _| format_grouped_number(value, ','),
++		}));
+ 		bundle
+ 			.add_resource(resource)
+ 			.unwrap_or_else(|errors| panic!("invalid Fluent messages: {errors:?}"));
+@@ -401,6 +413,40 @@ pub(crate) fn current() -> Language {
+ 		.unwrap_or_default()
+ }
+ 
++fn format_grouped_number(value: &FluentValue<'_>, separator: char) -> Option<String> {
++	let FluentValue::Number(number) = value else {
++		return None;
++	};
++	if !number.options.use_grouping
++		|| number.options.style != FluentNumberStyle::Decimal
++		|| !number.value.is_finite()
++		|| number.value.fract() != 0.0
++		|| number.options.minimum_fraction_digits.is_some()
++		|| number.options.minimum_integer_digits.is_some()
++	{
++		return None;
++	}
++	let raw = number.as_string();
++	let (sign, digits) = raw
++		.strip_prefix('-')
++		.map_or(("", raw.as_ref()), |rest| ("-", rest));
++	if digits.len() < 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
++		return None;
++	}
++	let mut out = String::with_capacity(sign.len() + digits.len() + (digits.len() - 1) / 3);
++	out.push_str(sign);
++	let head = match digits.len() % 3 {
++		0 => 3,
++		rem => rem,
++	};
++	out.push_str(&digits[..head]);
++	for chunk in digits.as_bytes()[head..].chunks(3) {
++		out.push(separator);
++		out.push_str(std::str::from_utf8(chunk).expect("ASCII digits"));
++	}
++	Some(out)
++}
++
+ fn language_from_tag(tag: &str) -> Language {
+ 	// Chinese uses script/region subtags; other languages keep primary-subtag matching.
+ 	let normalized = tag
+@@ -667,4 +713,38 @@ mod tests {
+ 			);
+ 		});
+ 	}
++
++	#[test]
++	fn formats_grouped_counts_per_locale_while_preserving_plural_selection() {
++		assert!(
++			Language::English
++				.text_with_count("guild-tag-online", Some(999), &[])
++				.contains("999")
++		);
++		for (language, expected_small, expected_large) in [
++			// One representative per grouping-separator class (comma, dot, NBSP);
++			// locales sharing an arm are not pinned individually — the arm
++			// assignment in Language::load is the source of truth.
++			(Language::English, "1,240", "1,234,567"),
++			(Language::German, "1.240", "1.234.567"),
++			(Language::French, "1\u{00a0}240", "1\u{00a0}234\u{00a0}567"),
++		] {
++			let online = language.text_with_count("guild-tag-online", Some(1_240), &[]);
++			assert!(
++				online.contains(expected_small),
++				"{language:?} expected {expected_small:?} in {online:?}"
++			);
++			let members = language.text_with_count("guild-tag-members", Some(1_234_567), &[]);
++			assert!(
++				members.contains(expected_large),
++				"{language:?} expected {expected_large:?} in {members:?}"
++			);
++		}
++		let one =
++			Language::English.text_with_count("timeline-folded-blocked-messages", Some(1), &[]);
++		let many =
++			Language::English.text_with_count("timeline-folded-blocked-messages", Some(1_240), &[]);
++		assert!(one.contains("Blocked Message") && !one.contains("Messages"));
++		assert!(many.contains("1,240") && many.contains("Blocked Messages"));
++	}
+ }
+diff --git a/crates/ui/src/lib.rs b/crates/ui/src/lib.rs
+index 24989f7..c8f7220 100644
+--- a/crates/ui/src/lib.rs
++++ b/crates/ui/src/lib.rs
+@@ -1208,6 +1208,17 @@ fn is_function_key_name(key: &str) -> bool {
+ 	pub fn preview_full_profile(&mut self, user: model::User) {
+ 		self.profile.open_full(user);
+ 	}
++	/// Fixture-only entry point: opens a profile card and its anchored server tag info popout.
++	#[cfg(any(test, feature = "demo"))]
++	pub fn preview_guild_tag(
++		&mut self,
++		user: model::User,
++		tag: model::ClanTag,
++		anchor: egui::Rect,
++	) {
++		self.profile.command_open(user);
++		self.profile.preview_guild_tag(tag, anchor);
++	}
+ 	/// Fixture-only entry point: opens the emoji popout as if the composer button was clicked.
+ 	/// Fixture-only entry point: stage a synthetic attachment as if it had been selected.
+ 	/// Repeated calls build up a batch, like choosing several files.
+@@ -2739,6 +2750,7 @@ fn is_function_key_name(key: &str) -> bool {
+ 								let text_color = if online { colors.text } else { colors.muted };
+ 								let role_icon =
+ 									guild.and_then(|guild| state.member_role_icon(guild, member));
++								let mut tag_clicked = false;
+ 								let mut show_name = |ui: &mut egui::Ui| {
+ 									ui.allocate_ui_with_layout(
+ 										egui::vec2(
+@@ -2804,12 +2816,15 @@ fn is_function_key_name(key: &str) -> bool {
+ 												});
+ 											}
+ 											if let Some(tag) = server_tag {
+-												profiles::server_tag(
++												let tag_resp = profiles::server_tag(
+ 													ui,
+ 													tag,
+ 													&mut self.avatars,
+ 													state.demo,
+ 												);
++												if self.profile.guild_tag_click(&tag_resp, tag) {
++													tag_clicked = true;
++												}
+ 											}
+ 											crate::mods::platform_indicators(ui, status, clients);
+ 										},
+@@ -2876,7 +2891,7 @@ fn is_function_key_name(key: &str) -> bool {
+ 									// open composer instead of opening their profile.
+ 									self.pending_mention = Some(member.user.id);
+ 									ui.ctx().request_repaint();
+-								} else {
++								} else if !tag_clicked {
+ 									self.profile.person_click(
+ 										ui,
+ 										&response,
+@@ -5982,6 +5997,9 @@ fn is_function_key_name(key: &str) -> bool {
+ 					commands.push(command);
+ 				}
+ 			}
++			profiles::Action::GuildTag { tag, anchor } => {
++				self.profile.open_guild_tag(tag, anchor);
++			}
+ 			profiles::Action::SendMessage { user, content } => {
+ 				self.open_user_direct(state, user, user_direct::Intent::Send(content), commands);
+ 			}
+@@ -6305,9 +6323,16 @@ fn is_function_key_name(key: &str) -> bool {
+ 			}
+ 			ui.disable();
+ 		}
++		// An open image viewer owns Escape; it runs later this frame.
++		if self.profile.guild_tag_open()
++			&& self.profile_image.is_none()
++			&& ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
++		{
++			self.profile.close_guild_tag();
++			state.clear_guild_tag();
++		}
+ 		if self.server_settings.is_open() {
+ 			self.extensions.stop_theme_preview(&ctx);
+-			// An open image viewer owns Escape; it runs later this frame.
+ 			if self.profile.open_user().is_some()
+ 				&& self.profile_image.is_none()
+ 				&& ctx
+@@ -7803,8 +7828,9 @@ fn is_function_key_name(key: &str) -> bool {
+ 			let anchor = self.profile.anchor_or_place(&ctx, user.id);
+ 			self.profile.ingest_opener_rect(&ctx);
+ 			self.profile.calls_blocked = self.calls_unavailable(state);
+-			// The viewer opens over the card and closing it returns here.
+-			self.profile.viewer_open = self.profile_image.is_some();
++			// The viewer and server tag popout open over the card and closing them returns here.
++			self.profile.viewer_open =
++				self.profile_image.is_some() || self.profile.guild_tag_open();
+ 			let action = profiles::show_with_session(
+ 				ui,
+ 				&user,
+@@ -7829,6 +7855,48 @@ fn is_function_key_name(key: &str) -> bool {
+ 			self.profile_link = None;
+ 		}
+ 
++		if let Some(tag) = self.profile.guild_tag_target().cloned() {
++			if state.guild_tag.as_ref().is_none_or(|view| view.tag != tag)
++				&& let Some(command) = state.request_guild_tag(tag.clone())
++			{
++				commands.push(command);
++			}
++			if let Some(action) = profiles::show_guild_tag(
++				ui,
++				state,
++				&mut self.avatars,
++				&mut self.profile,
++				self.profile_image.is_some(),
++			) {
++				match action {
++					profiles::GuildTagAction::Close => {
++						self.profile.close_guild_tag();
++						state.clear_guild_tag();
++					}
++					profiles::GuildTagAction::Retry => {
++						state.guild_tag_cache.clear();
++						if let Some(command) = state.request_guild_tag(tag) {
++							commands.push(command);
++						}
++					}
++					profiles::GuildTagAction::OpenServer(guild) => {
++						self.profile.close_guild_tag();
++						state.clear_guild_tag();
++						self.profile.close();
++						if state.guild(guild).is_some() && self.server_settings.navigate_away(state)
++						{
++							self.guild = Some(guild);
++							if let Some(command) = state.select_guild(guild) {
++								commands.push(command);
++							}
++						}
++					}
++				}
++			}
++		} else if state.guild_tag.is_some() {
++			state.clear_guild_tag();
++		}
++
+ 		if let Some(image) = &self.profile_image
+ 			&& (image.generation != state.generation
+ 				|| attachments::viewer(
+diff --git a/crates/ui/src/profiles.rs b/crates/ui/src/profiles.rs
+index cca4a21..719b3ae 100644
+--- a/crates/ui/src/profiles.rs
++++ b/crates/ui/src/profiles.rs
+@@ -272,24 +272,39 @@ pub(crate) fn server_tag(
+ 	demo: bool,
+ ) -> egui::Response {
+ 	let colors = design::palette(ui);
+-	egui::Frame::new()
++	let mut frame = egui::Frame::new()
+ 		.fill(colors.raised)
+ 		.corner_radius(4)
+ 		.inner_margin(egui::Margin::symmetric(4, 1))
+-		.show(ui, |ui| {
+-			ui.spacing_mut().item_spacing.x = 3.0;
+-			if tag.badge.is_some() {
+-				avatars.show_icon(ui, tag.badge_key(), 10.0, demo, "Server tag badge");
+-			}
+-			ui.add(egui::Label::new(RichText::new(&tag.tag).size(10.0).strong()).selectable(false));
+-		})
+-		.response
+-		.on_hover_text(format!(
+-			"{} · {} {}",
+-			crate::i18n::translate("profiles-server-tag-server-tag"),
+-			crate::i18n::translate("profiles-server-tag-server"),
+-			tag.guild
+-		))
++		.begin(ui);
++	{
++		let ui = &mut frame.content_ui;
++		ui.spacing_mut().item_spacing.x = 3.0;
++		if tag.badge.is_some() {
++			avatars.show_icon(ui, tag.badge_key(), 10.0, demo, "Server tag badge");
++		}
++		ui.add(egui::Label::new(RichText::new(&tag.tag).size(10.0).strong()).selectable(false));
++	}
++	let response = frame.allocate_space(ui).interact(egui::Sense::click());
++	record_guild_tag_opener(ui, &response);
++	if response.hovered() || response.has_focus() {
++		frame.frame.fill = colors.hover;
++	}
++	frame.paint(ui);
++	response.widget_info(|| {
++		egui::WidgetInfo::labeled(
++			egui::Role::Button,
++			true,
++			format!(
++				"{} {}",
++				crate::i18n::translate("profiles-server-tag-server-tag"),
++				tag.tag
++			),
++		)
++	});
++	response
++		.on_hover_cursor(egui::CursorIcon::PointingHand)
++		.on_hover_text(crate::i18n::translate("guild-tag-click-hint"))
+ }
+ 
+ pub enum Action {
+@@ -297,6 +312,11 @@ pub enum Action {
+ 	EditServer(Id),
+ 	Close,
+ 	Retry,
++	/// Open the anchored server tag info popout for a clicked guild tag.
++	GuildTag {
++		tag: model::ClanTag,
++		anchor: Rect,
++	},
+ 	/// Explicitly submitted text from the profile footer; the DM may need creating first.
+ 	SendMessage {
+ 		user: User,
+@@ -920,23 +940,42 @@ fn clan_chip(
+ 	avatars: &mut Avatars,
+ 	clan: &model::ClanTag,
+ 	demo: bool,
+-) {
+-	egui::Frame::new()
++) -> egui::Response {
++	let mut frame = egui::Frame::new()
+ 		.fill(theme.chip)
+ 		.corner_radius(6)
+ 		.inner_margin(egui::Margin::symmetric(6, 2))
+-		.show(ui, |ui| {
+-			ui.spacing_mut().item_spacing.x = 4.0;
+-			avatars.show_icon(ui, clan.badge_key(), 14.0, demo, "Server tag badge");
+-			ui.add(egui::Label::new(RichText::new(&clan.tag).size(12.0).strong()).extend());
+-		})
+-		.response
+-		.on_hover_text(format!(
+-			"{} · {} {}",
+-			crate::i18n::translate("profiles-show-server-tag"),
+-			crate::i18n::translate("profiles-show-server"),
+-			clan.guild
+-		));
++		.begin(ui);
++	{
++		let ui = &mut frame.content_ui;
++		ui.spacing_mut().item_spacing.x = 4.0;
++		avatars.show_icon(ui, clan.badge_key(), 14.0, demo, "Server tag badge");
++		ui.add(
++			egui::Label::new(RichText::new(&clan.tag).size(12.0).strong())
++				.selectable(false)
++				.extend(),
++		);
++	}
++	let response = frame.allocate_space(ui).interact(egui::Sense::click());
++	record_guild_tag_opener(ui, &response);
++	if response.hovered() || response.has_focus() {
++		frame.frame.fill = theme.chip_hover;
++	}
++	frame.paint(ui);
++	response.widget_info(|| {
++		egui::WidgetInfo::labeled(
++			egui::Role::Button,
++			true,
++			format!(
++				"{} {}",
++				crate::i18n::translate("profiles-show-server-tag"),
++				clan.tag
++			),
++		)
++	});
++	response
++		.on_hover_cursor(egui::CursorIcon::PointingHand)
++		.on_hover_text(crate::i18n::translate("guild-tag-click-hint"))
+ }
+ /// Discord's official support request form. No supported in-app reporting API is used.
+ const REPORT_URL: &str = "https://support.discord.com/hc/en-us/requests/new";
+@@ -3114,6 +3153,17 @@ pub(crate) fn profile_opener_id() -> egui::Id {
+ 	egui::Id::unique("serein-profile-opener")
+ }
+ 
++fn guild_tag_opener_id() -> egui::Id {
++	egui::Id::unique("serein-guild-tag-opener")
++}
++
++fn record_guild_tag_opener(ui: &egui::Ui, response: &egui::Response) {
++	if response.contains_pointer() {
++		let pass = ui.ctx().cumulative_pass_nr();
++		ui.data_mut(|data| data.insert_temp(guild_tag_opener_id(), (pass, response.rect)));
++	}
++}
++
+ #[derive(Default)]
+ pub struct ProfileSession {
+ 	/// This account's own custom status, which presence updates never carry for itself.
+@@ -3148,6 +3198,21 @@ pub struct ProfileSession {
+ 	hovered: Option<(Id, bool)>,
+ 	/// Badge customize menu and directory over the open card.
+ 	badges: crate::badges::BadgePanels,
++	/// Anchored server tag info popout opened by clicking a guild tag chip.
++	guild_tag: Option<GuildTagOpen>,
++}
++
++#[derive(Clone)]
++struct GuildTagOpen {
++	tag: model::ClanTag,
++	anchor: Rect,
++	opened_this_frame: bool,
++}
++
++pub enum GuildTagAction {
++	Close,
++	Retry,
++	OpenServer(Id),
+ }
+ 
+ pub enum ProfileEffect {
+@@ -3333,6 +3398,48 @@ impl ProfileSession {
+ 		self.hide();
+ 	}
+ 
++	pub fn guild_tag_open(&self) -> bool {
++		self.guild_tag.is_some()
++	}
++
++	pub fn guild_tag_target(&self) -> Option<&model::ClanTag> {
++		self.guild_tag.as_ref().map(|open| &open.tag)
++	}
++
++	pub fn open_guild_tag(&mut self, tag: model::ClanTag, anchor: Rect) {
++		if self.guild_tag.as_ref().is_some_and(|open| open.tag == tag) {
++			self.guild_tag = None;
++			return;
++		}
++		self.guild_tag = Some(GuildTagOpen {
++			tag,
++			anchor,
++			opened_this_frame: true,
++		});
++	}
++
++	pub fn guild_tag_click(&mut self, response: &egui::Response, tag: &model::ClanTag) -> bool {
++		if response.clicked() {
++			self.open_guild_tag(tag.clone(), response.rect);
++			return true;
++		}
++		false
++	}
++
++	pub fn close_guild_tag(&mut self) {
++		self.guild_tag = None;
++	}
++
++	/// Fixture-only: opens the anchored server tag popout for synthetic preview captures.
++	#[cfg(any(test, feature = "demo"))]
++	pub fn preview_guild_tag(&mut self, tag: model::ClanTag, anchor: Rect) {
++		self.guild_tag = Some(GuildTagOpen {
++			tag,
++			anchor,
++			opened_this_frame: false,
++		});
++	}
++
+ 	/// Fixture-only: opens a badge menu over `user`'s card using the synthetic catalog.
+ 	#[cfg(any(test, feature = "demo"))]
+ 	pub fn preview_badges(&mut self, user: Id, directory: Option<u32>, anchor: Pos2) {
+@@ -4338,7 +4445,13 @@ fn card_view(
+ 								},
+ 							);
+ 							if let Some(clan) = clan.filter(|_| !full) {
+-								clan_chip(ui, &theme, avatars, clan, state.demo);
++								let chip = clan_chip(ui, &theme, avatars, clan, state.demo);
++								if chip.clicked() {
++									action = Some(Action::GuildTag {
++										tag: clan.clone(),
++										anchor: chip.rect,
++									});
++								}
+ 							}
+ 						});
+ 						let mut identity = Vec::new();
+@@ -4379,7 +4492,13 @@ fn card_view(
+ 									.selectable(true),
+ 								);
+ 								if let Some(clan) = clan {
+-									clan_chip(ui, &theme, avatars, clan, state.demo);
++									let chip = clan_chip(ui, &theme, avatars, clan, state.demo);
++									if chip.clicked() {
++										action = Some(Action::GuildTag {
++											tag: clan.clone(),
++											anchor: chip.rect,
++										});
++									}
+ 								}
+ 								for badge in &icon_badges {
+ 									let response = crate::badges::badge_icon(
+@@ -5430,6 +5549,421 @@ fn synthetic_frame() -> model::ProfileFrame {
+ 	}
+ }
+ 
++fn guild_tag_error_key(error: client_core::profile::GuildTagError) -> &'static str {
++	use client_core::profile::GuildTagError;
++	match error {
++		GuildTagError::Unavailable => "guild-tag-error-unavailable",
++		GuildTagError::Disconnected => "guild-tag-error-disconnected",
++		GuildTagError::InvalidResponse => "guild-tag-error-invalid",
++		GuildTagError::Capacity => "guild-tag-error-capacity",
++		GuildTagError::Forbidden => "guild-tag-error-forbidden",
++		GuildTagError::RateLimited => "guild-tag-error-rate-limited",
++		GuildTagError::Network => "guild-tag-error-network",
++	}
++}
++
++/// Anchored server tag info popout rendered above the workspace and any open profile card.
++pub fn show_guild_tag(
++	ui: &mut egui::Ui,
++	state: &State,
++	avatars: &mut Avatars,
++	session: &mut ProfileSession,
++	viewer_open: bool,
++) -> Option<GuildTagAction> {
++	let open = session.guild_tag.as_mut()?;
++	let opened_this_frame = std::mem::replace(&mut open.opened_this_frame, false);
++	let tag = open.tag.clone();
++	let anchor = open.anchor;
++
++	let colors = design::palette(ui);
++	let bounds = ui.ctx().content_rect().shrink(12.0);
++	let width = 300.0_f32.min(bounds.width().max(220.0));
++	// Popout chrome height: banner (64) + body margins/padding (~42) + name row (22)
++	// + button (32) + spacing. Used to bound both position and scroll height.
++	const CHROME: f32 = 64.0 + 42.0 + 22.0 + 32.0 + 12.0;
++	let mut pos = if anchor.right() + 8.0 + width <= bounds.right() {
++		pos2(anchor.right() + 8.0, anchor.top())
++	} else if anchor.left() - 8.0 - width >= bounds.left() {
++		pos2(anchor.left() - 8.0 - width, anchor.top())
++	} else {
++		pos2(
++			anchor
++				.left()
++				.clamp(bounds.left(), (bounds.right() - width).max(bounds.left())),
++			anchor.bottom() + 6.0,
++		)
++	};
++	let max_top = (bounds.bottom() - CHROME).max(bounds.top());
++	pos.y = pos.y.clamp(bounds.top(), max_top);
++
++	let view = state.guild_tag.as_ref().filter(|view| view.tag == tag);
++	let data = view.and_then(|view| view.data.as_ref());
++	let known_guild = state.guild(tag.guild);
++	let guild_name = data
++		.map(|d| d.name.as_str())
++		.or_else(|| known_guild.map(|g| g.name.as_str()))
++		.map(str::to_owned)
++		.unwrap_or_else(|| {
++			format!(
++				"{} {}",
++				crate::i18n::translate("profiles-show-server-2"),
++				tag.guild
++			)
++		});
++	let fallback;
++	let stub = match known_guild {
++		Some(guild) => guild,
++		None => {
++			fallback = model::Guild {
++				default_message_notifications: None,
++				stickers: None,
++				emojis: None,
++				id: tag.guild,
++				name: guild_name.clone(),
++				icon: data.and_then(|d| d.icon.clone()),
++				banner: None,
++			};
++			&fallback
++		}
++	};
++	let banner_color = data
++		.and_then(|d| d.brand_color)
++		.map(|rgb| {
++			Color32::from_rgb(
++				((rgb >> 16) & 0xff) as u8,
++				((rgb >> 8) & 0xff) as u8,
++				(rgb & 0xff) as u8,
++			)
++		})
++		.unwrap_or_else(|| colors.accent.linear_multiply(0.45));
++
++	let mut action = None;
++	let area = egui::Area::new(egui::Id::unique("guild-tag-popout"))
++		.order(egui::Order::Foreground)
++		.fixed_pos(pos)
++		.constrain_to(bounds)
++		.show(ui.ctx(), |ui| {
++			egui::Frame::new()
++				.fill(colors.sidebar)
++				.stroke(Stroke::new(1.0, colors.border))
++				.corner_radius(12)
++				.shadow(egui::Shadow {
++					offset: [0, 6],
++					blur: 18,
++					spread: 0,
++					color: Color32::from_black_alpha(96),
++				})
++				.inner_margin(0)
++				.show(ui, |ui| {
++					ui.set_width(width);
++					ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
++
++					// Header banner band
++					let (banner_rect, _) =
++						ui.allocate_exact_size(vec2(width, 64.0), egui::Sense::hover());
++					ui.painter().rect_filled(
++						banner_rect,
++						CornerRadius {
++							nw: 12,
++							ne: 12,
++							sw: 0,
++							se: 0,
++						},
++						banner_color,
++					);
++					// Top-right close button over banner
++					let close_rect = Rect::from_center_size(
++						pos2(banner_rect.right() - 18.0, banner_rect.top() + 18.0),
++						Vec2::splat(24.0),
++					);
++					ui.painter().circle_filled(
++						close_rect.center(),
++						12.0,
++						Color32::from_black_alpha(90),
++					);
++					let mut close_ui = ui.new_child(UiBuilder::new().max_rect(close_rect).layout(
++						egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
++					));
++					if icons::button(
++						&mut close_ui,
++						Icon::Close,
++						22.0,
++						&crate::i18n::translate("guild-tag-close"),
++					)
++					.clicked()
++					{
++						action = Some(GuildTagAction::Close);
++					}
++
++					// Overlapping rounded guild icon
++					let icon_rect = Rect::from_min_size(
++						pos2(banner_rect.left() + 14.0, banner_rect.bottom() - 24.0),
++						Vec2::splat(48.0),
++					);
++					ui.painter()
++						.rect_filled(icon_rect.expand(4.0), 14, colors.sidebar);
++					avatars.paint_guild(ui, stub, icon_rect, state.demo, 12);
++
++					// Body
++					egui::Frame::new()
++						.inner_margin(egui::Margin {
++							left: 14,
++							right: 14,
++							top: 28,
++							bottom: 14,
++						})
++						.show(ui, |ui| {
++							ui.set_width(width - 28.0);
++							ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
++
++							// Server name + tag chip
++							ui.horizontal(|ui| {
++								ui.spacing_mut().item_spacing.x = 6.0;
++								let display_tag =
++									data.and_then(|d| d.tag.as_deref()).unwrap_or(&tag.tag);
++								let chip_reserve = ui
++									.painter()
++									.layout_no_wrap(
++										display_tag.to_owned(),
++										egui::FontId::proportional(11.0),
++										colors.text,
++									)
++									.size()
++									.x
++									+ 26.0;
++								ui.allocate_ui_with_layout(
++									vec2((ui.available_width() - chip_reserve).max(60.0), 22.0),
++									egui::Layout::left_to_right(egui::Align::Center),
++									|ui| {
++										ui.add(
++											egui::Label::new(design::semibold(
++												ui,
++												&guild_name,
++												16.0,
++											))
++											.truncate()
++											.selectable(true),
++										)
++										.on_hover_text(&guild_name);
++									},
++								);
++								egui::Frame::new()
++									.fill(colors.raised)
++									.corner_radius(5)
++									.inner_margin(egui::Margin::symmetric(5, 2))
++									.show(ui, |ui| {
++										ui.spacing_mut().item_spacing.x = 4.0;
++										let badge_tag = model::ClanTag {
++											guild: tag.guild,
++											tag: display_tag.to_owned(),
++											badge: data
++												.and_then(|d| d.badge.clone())
++												.or_else(|| tag.badge.clone()),
++										};
++										if badge_tag.badge.is_some() {
++											avatars.show_icon(
++												ui,
++												badge_tag.badge_key(),
++												12.0,
++												state.demo,
++												"Server tag badge",
++											);
++										}
++										ui.add(
++											egui::Label::new(
++												RichText::new(display_tag).size(11.0).strong(),
++											)
++											.selectable(false),
++										);
++									});
++							});
++
++							// Online & member counts
++							if let Some(data) = data
++								&& (data.online_count.is_some() || data.member_count.is_some())
++							{
++								ui.horizontal_wrapped(|ui| {
++									ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
++									if let Some(online) = data.online_count {
++										ui.horizontal(|ui| {
++											ui.spacing_mut().item_spacing.x = 5.0;
++											let (dot, _) = ui.allocate_exact_size(
++												Vec2::splat(8.0),
++												egui::Sense::hover(),
++											);
++											ui.painter().circle_filled(
++												dot.center(),
++												4.0,
++												colors.positive,
++											);
++											let shown = online.min(u64::from(u32::MAX));
++											ui.label(
++												RichText::new(crate::i18n::translate_count(
++													"guild-tag-online",
++													usize::try_from(shown).unwrap_or(usize::MAX),
++													&[],
++												))
++												.size(12.0)
++												.color(colors.muted),
++											);
++										});
++									}
++									if let Some(members) = data.member_count {
++										ui.horizontal(|ui| {
++											ui.spacing_mut().item_spacing.x = 5.0;
++											let (dot, _) = ui.allocate_exact_size(
++												Vec2::splat(8.0),
++												egui::Sense::hover(),
++											);
++											ui.painter().circle_filled(
++												dot.center(),
++												4.0,
++												colors.muted,
++											);
++											let shown = members.min(u64::from(u32::MAX));
++											ui.label(
++												RichText::new(crate::i18n::translate_count(
++													"guild-tag-members",
++													usize::try_from(shown).unwrap_or(usize::MAX),
++													&[],
++												))
++												.size(12.0)
++												.color(colors.muted),
++											);
++										});
++									}
++								});
++							}
++
++							// Loading / error / description & traits (scrollable so long descriptions
++							// never push the close control or Open server button off-screen).
++							egui::ScrollArea::vertical()
++								.id_salt("guild-tag-body")
++								.max_height((bounds.height() - CHROME).clamp(80.0, 320.0))
++								.show(ui, |ui| {
++									ui.set_width(ui.available_width());
++									if view.is_some_and(|v| v.loading) && data.is_none() {
++										crate::skeleton::custom(
++											ui,
++											&crate::i18n::translate("guild-tag-loading"),
++											vec2(ui.available_width(), 44.0),
++											|painter, rect, fill| {
++												for (index, top) in
++													[0.0, 17.0, 34.0].into_iter().enumerate()
++												{
++													crate::skeleton::bar(
++														painter,
++														fill,
++														pos2(rect.left(), rect.top() + top),
++														vec2(
++															rect.width()
++																* crate::skeleton::width_factor(
++																	index,
++																),
++															10.0,
++														),
++													);
++												}
++											},
++										);
++									} else if let Some(error) = view.and_then(|v| v.error) {
++										ui.label(
++											RichText::new(crate::i18n::translate(
++												guild_tag_error_key(error),
++											))
++											.size(12.5)
++											.color(colors.muted),
++										);
++										if ui
++											.button(crate::i18n::translate("guild-tag-retry"))
++											.clicked()
++										{
++											action = Some(GuildTagAction::Retry);
++										}
++									} else if let Some(data) = data {
++										if !data.description.is_empty() {
++											ui.add(
++												egui::Label::new(
++													RichText::new(&data.description)
++														.size(13.0)
++														.color(colors.muted),
++												)
++												.wrap()
++												.selectable(true),
++											);
++										}
++										if !data.traits.is_empty() {
++											ui.horizontal_wrapped(|ui| {
++												ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
++												for item in &data.traits {
++													let text = match &item.emoji {
++														Some(emoji) if !emoji.is_empty() => {
++															format!("{emoji} {}", item.label)
++														}
++														_ => item.label.clone(),
++													};
++													egui::Frame::new()
++														.fill(colors.raised)
++														.corner_radius(6)
++														.inner_margin(egui::Margin::symmetric(7, 3))
++														.show(ui, |ui| {
++															ui.label(
++																RichText::new(text)
++																	.size(11.5)
++																	.color(colors.text),
++															);
++														});
++												}
++											});
++										}
++									}
++								});
++
++							if known_guild.is_some() {
++								ui.add_space(4.0);
++								let open_button = egui::Button::new(
++									RichText::new(crate::i18n::translate("guild-tag-open-server"))
++										.strong()
++										.color(colors.accent_text),
++								)
++								.fill(colors.accent)
++								.corner_radius(6)
++								.min_size(vec2(ui.available_width(), 32.0));
++								if ui
++									.vertical_centered_justified(|ui| {
++										ui.add(open_button)
++											.on_hover_cursor(egui::CursorIcon::PointingHand)
++									})
++									.inner
++									.clicked()
++								{
++									action = Some(GuildTagAction::OpenServer(tag.guild));
++								}
++							}
++						});
++				});
++		});
++
++	let pass = ui.ctx().cumulative_pass_nr();
++	let opener = ui
++		.ctx()
++		.data(|data| data.get_temp::<(u64, Rect)>(guild_tag_opener_id()))
++		.filter(|(recorded_pass, _)| *recorded_pass == pass)
++		.map(|(_, rect)| rect);
++	if action.is_none()
++		&& !opened_this_frame
++		&& !viewer_open
++		&& ui.ctx().input(|i| {
++			i.pointer.any_pressed()
++				&& i.pointer.interact_pos().is_some_and(|p| {
++					!area.response.rect.contains(p) && !opener.is_some_and(|rect| rect.contains(p))
++				})
++		}) {
++		action = Some(GuildTagAction::Close);
++	}
++	action
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+@@ -6751,4 +7285,132 @@ mod tests {
+ 		}
+ 		assert!(matches!(clicked_action, Some(Action::Server(Id(901)))));
+ 	}
++
++	#[test]
++	fn opening_distinct_guild_tags_in_same_guild_replaces_target_instead_of_toggling() {
++		let mut session = ProfileSession::default();
++		let anchor = Rect::from_min_size(pos2(10.0, 20.0), vec2(40.0, 20.0));
++		let first = model::ClanTag {
++			guild: Id(42),
++			tag: "SRN".into(),
++			badge: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
++		};
++		let second = model::ClanTag {
++			guild: Id(42),
++			tag: "ALT".into(),
++			badge: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
++		};
++		session.open_guild_tag(first.clone(), anchor);
++		assert_eq!(session.guild_tag_target(), Some(&first));
++		session.open_guild_tag(second.clone(), anchor);
++		assert_eq!(session.guild_tag_target(), Some(&second));
++		session.open_guild_tag(second, anchor);
++		assert_eq!(session.guild_tag_target(), None);
++	}
++
++	#[test]
++	fn scrolled_guild_tag_opener_dismisses_at_old_anchor_and_toggles_at_moved_rect() {
++		let ctx = egui::Context::default();
++		let state = test_support::demo_state();
++		let mut avatars = Avatars::default();
++		let mut session = ProfileSession::default();
++		let tag = model::ClanTag {
++			guild: Id(42),
++			tag: "SRN".into(),
++			badge: None,
++		};
++		let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
++		let slot_a = Rect::from_min_size(pos2(24.0, 24.0), vec2(120.0, 28.0));
++		let slot_b = Rect::from_min_size(pos2(24.0, 260.0), vec2(120.0, 28.0));
++
++		let mut run_frame = |slot: Rect, events: Vec<egui::Event>, session: &mut ProfileSession| {
++			let mut opener_rect = Rect::NOTHING;
++			let mut opener_clicked = false;
++			let mut popout_action = None;
++			let output = ctx.run_ui(
++				egui::RawInput {
++					screen_rect: Some(screen),
++					events,
++					..Default::default()
++				},
++				|ui| {
++					ui.scope_builder(UiBuilder::new().max_rect(slot), |ui| {
++						let response = server_tag(ui, &tag, &mut avatars, true);
++						opener_rect = response.rect;
++						opener_clicked = response.clicked();
++					});
++					popout_action = show_guild_tag(ui, &state, &mut avatars, session, false);
++				},
++			);
++			output.drop_without_applying_deltas();
++			(opener_rect, opener_clicked, popout_action)
++		};
++
++		// Open anchored at the initial chip rect and consume the opening frame.
++		let (rect_a, _, _) = run_frame(slot_a, Vec::new(), &mut session);
++		session.open_guild_tag(tag.clone(), rect_a);
++		let (_, _, action) = run_frame(slot_a, Vec::new(), &mut session);
++		assert!(action.is_none());
++
++		// After scrolling the opener to slot_b, pressing the stale rect_a must dismiss.
++		let (rect_b, _, action) = run_frame(
++			slot_b,
++			vec![
++				egui::Event::PointerMoved(rect_a.center()),
++				egui::Event::PointerButton {
++					pos: rect_a.center(),
++					button: egui::PointerButton::Primary,
++					pressed: true,
++					modifiers: egui::Modifiers::NONE,
++				},
++			],
++			&mut session,
++		);
++		assert!(matches!(action, Some(GuildTagAction::Close)));
++		let _ = run_frame(
++			slot_b,
++			vec![egui::Event::PointerButton {
++				pos: rect_a.center(),
++				button: egui::PointerButton::Primary,
++				pressed: false,
++				modifiers: egui::Modifiers::NONE,
++			}],
++			&mut session,
++		);
++
++		// Re-open anchored at rect_a, move pointer over moved rect_b, then press+release:
++		// press must not outside-dismiss, and release must toggle the popout closed.
++		session.close_guild_tag();
++		session.open_guild_tag(tag.clone(), rect_a);
++		let _ = run_frame(
++			slot_b,
++			vec![egui::Event::PointerMoved(rect_b.center())],
++			&mut session,
++		);
++		let (_, _, press_action) = run_frame(
++			slot_b,
++			vec![egui::Event::PointerButton {
++				pos: rect_b.center(),
++				button: egui::PointerButton::Primary,
++				pressed: true,
++				modifiers: egui::Modifiers::NONE,
++			}],
++			&mut session,
++		);
++		assert!(press_action.is_none());
++		let (_, clicked, release_action) = run_frame(
++			slot_b,
++			vec![egui::Event::PointerButton {
++				pos: rect_b.center(),
++				button: egui::PointerButton::Primary,
++				pressed: false,
++				modifiers: egui::Modifiers::NONE,
++			}],
++			&mut session,
++		);
++		assert!(release_action.is_none());
++		assert!(clicked);
++		session.open_guild_tag(tag, rect_b);
++		assert_eq!(session.guild_tag_target(), None);
++	}
+ }
+diff --git a/crates/ui/src/timeline.rs b/crates/ui/src/timeline.rs
+index 67b8b21..56c8301 100644
+--- a/crates/ui/src/timeline.rs
++++ b/crates/ui/src/timeline.rs
+@@ -4491,7 +4491,7 @@ impl TimelineView {
+ 											}
+ 											if let Some(tag) = server_tag {
+ 												// This header is top-aligned; centre the chip on the name.
+-												let tag = ui
++												let tag_resp = ui
+ 													.allocate_ui_with_layout(
+ 														egui::vec2(
+ 															ui.available_width(),
+@@ -4507,7 +4507,8 @@ impl TimelineView {
+ 														},
+ 													)
+ 													.inner;
+-												surface.keep(&tag);
++												profile.guild_tag_click(&tag_resp, tag);
++												surface.keep(&tag_resp);
+ 											}
+ 										},
+ 									);
+@@ -4631,10 +4632,11 @@ impl TimelineView {
+ 													surface.keep(&icon);
+ 												}
+ 												if let Some(tag) = server_tag {
+-													let tag = crate::profiles::server_tag(
++													let tag_resp = crate::profiles::server_tag(
+ 														ui, tag, avatars, state.demo,
+ 													);
+-													surface.keep(&tag);
++													profile.guild_tag_click(&tag_resp, tag);
++													surface.keep(&tag_resp);
+ 												}
+ 												crate::mods::message_platform_indicators(
+ 													ui, state, message,

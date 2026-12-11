@@ -1,0 +1,60 @@
+diff --git a/crates/ui/src/video.rs b/crates/ui/src/video.rs
+index 099a99a..56122bf 100644
+--- a/crates/ui/src/video.rs
++++ b/crates/ui/src/video.rs
+@@ -14,8 +14,16 @@ const POSTER_SEEN_MAX: usize = 1024;
+ /// Reinterprets decoded RGBA as texels without a per-pixel pass. Every backend emits
+ /// opaque frames, where premultiplied and straight alpha are the same bytes; a per-pixel
+ /// `from_rgba_unmultiplied` cost a full core at 1080p30 in debug builds.
+-fn video_pixels(rgba: &[u8]) -> &[egui::Color32] {
+-	bytemuck::cast_slice(rgba)
++/// Serein Mods: bytes that do not start on a 4-byte boundary are copied instead; casting
++/// them would panic and close the app.
++fn video_pixels(rgba: &[u8]) -> std::borrow::Cow<'_, [egui::Color32]> {
++	match bytemuck::try_cast_slice(rgba) {
++		Ok(pixels) => std::borrow::Cow::Borrowed(pixels),
++		Err(_) => rgba
++			.chunks_exact(4)
++			.map(|px| egui::Color32::from_rgba_premultiplied(px[0], px[1], px[2], px[3]))
++			.collect(),
++	}
+ }
+ 
+ const CORNER: u8 = 8;
+@@ -244,9 +252,9 @@ impl VideoUi {
+ 		let image = std::sync::Arc::make_mut(frame);
+ 		let pixels = video_pixels(rgba);
+ 		if image.resolution() == [width, height] {
+-			image.pixels_mut().copy_from_slice(pixels);
++			image.pixels_mut().copy_from_slice(&pixels);
+ 		} else {
+-			*image = egui::ColorImage::new([width, height], pixels.to_vec());
++			*image = egui::ColorImage::new([width, height], pixels.into_owned());
+ 		}
+ 		let image = std::sync::Arc::clone(frame);
+ 		let texture = match &mut self.managed {
+@@ -342,7 +350,7 @@ impl VideoUi {
+ 			};
+ 			self.evict_poster(&oldest);
+ 		}
+-		let image = egui::ColorImage::new([width, height], video_pixels(rgba).to_vec());
++		let image = egui::ColorImage::new([width, height], video_pixels(rgba).into_owned());
+ 		let blurred = want_blur.then(|| {
+ 			ctx.load_texture(
+ 				"inline-video-poster-blur",
+@@ -1283,6 +1291,15 @@ fn timestamp(seconds: f64) -> String {
+ mod tests {
+ 	use super::*;
+ 	#[test]
++	fn video_pixels_accept_any_alignment() {
++		let bytes = [0_u8, 1, 2, 3, 255, 4, 5, 6, 255];
++		for start in 0..=1 {
++			let pixels = video_pixels(&bytes[start..start + 8]);
++			assert_eq!(pixels.len(), 2);
++			assert_eq!(pixels[0].to_array()[0], bytes[start]);
++		}
++	}
++	#[test]
+ 	fn video_controls_are_explicit_bounded_and_keyboard_operable() {
+ 		let mut message = test_support::message(1, Id(2));
+ 		let attachment = Attachment {
