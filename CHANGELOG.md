@@ -7,6 +7,9 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### Next release (Patch 0142, not built yet)
+- **No fake pickup sound on private calls (Patch 0142):** When you place a private call, your side connects while it is still ringing, and Pheme played the Call Joined sound right then, so it sounded like someone had answered. It now waits until the other person picks up. Joining a call someone is already in, and server voice channels, sound as before.
+
 ### 1.2.10 (Patches 0140–0141)
 - **Fullscreen game capture (Patch 0141):** When you share a whole screen and a fullscreen program is in front on it, Pheme switches to Windows Desktop Duplication, which reads the screen directly. Some fullscreen games skip the part of Windows the normal capture reads from, so it saw few of their frames. Pheme switches back when you tab out or the game leaves fullscreen, and keeps the normal capture if Desktop Duplication can't start. The mouse cursor is drawn in when Show cursor is on.
 - **Fullscreen game capture switch (Patch 0141):** New in the screen share options (Windows): when it's on, whole-screen shares always use Desktop Duplication. It applies during a live share too and is remembered with the other share settings.

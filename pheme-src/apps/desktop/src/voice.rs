@@ -241,7 +241,7 @@ impl CallCues {
 		owner: Id,
 		participants: &[voice::Participant],
 	) -> Option<Sound> {
-		self.poll_with_policy(ready, gateway_connected, owner, participants, false)
+		self.poll_with_policy(ready, gateway_connected, owner, participants, false, false)
 	}
 	fn poll_with_policy(
 		&mut self,
@@ -250,13 +250,17 @@ impl CallCues {
 		owner: Id,
 		participants: &[voice::Participant],
 		suppress_membership: bool,
+		private: bool,
 	) -> Option<Sound> {
 		let joined = !self.joined && ready;
 		self.joined |= ready;
 		if !self.joined {
 			return None;
 		}
-		let cue = (!suppress_membership && joined).then_some(Sound::UserJoin);
+		// Serein Mods: placing a private call connects this side before anyone answers; the
+		// join sound waits for the other person, like Discord's pickup.
+		let alone = participants.iter().all(|participant| participant.user == owner);
+		let cue = (!suppress_membership && joined && !(private && alone)).then_some(Sound::UserJoin);
 		if !gateway_connected {
 			self.peers = None;
 			return cue;
@@ -1532,6 +1536,7 @@ impl Voice {
 					live.user,
 					&call.participants,
 					state.is_stage_channel(call.channel),
+					call.guild.is_none(),
 				) && ui.notification_options.allows(cue)
 				{
 					ui.notification_preview = Some(cue);
@@ -2528,6 +2533,27 @@ pub fn debug_call_cues_check() {
 		CallCues::default().poll(true, true, owner.user, &[owner]),
 		Some(Sound::UserJoin),
 		"a new explicitly started call has its own join cue"
+	);
+	// Placing a private call plays nothing until the other person picks up.
+	let mut placed = CallCues::default();
+	assert_eq!(
+		placed.poll_with_policy(true, true, owner.user, &[owner], false, true),
+		None,
+		"no pickup sound while it only rings"
+	);
+	assert_eq!(
+		placed.poll_with_policy(true, true, owner.user, &[owner], false, true),
+		None
+	);
+	assert_eq!(
+		placed.poll_with_policy(true, true, owner.user, &[owner, peer], false, true),
+		Some(Sound::UserJoin),
+		"the pickup sound plays when they answer"
+	);
+	// Joining a private call someone is already in still sounds at once.
+	assert_eq!(
+		CallCues::default().poll_with_policy(true, true, owner.user, &[owner, peer], false, true),
+		Some(Sound::UserJoin)
 	);
 	println!(
 		"Call cue debug check passed: local/remote joins, departures, remote streams, rekeying and reconnect suppression. No audio devices opened."
@@ -4112,20 +4138,20 @@ mod tests {
 			..owner
 		};
 		assert_eq!(
-			cues.poll_with_policy(true, true, Id(1), &[owner], true),
+			cues.poll_with_policy(true, true, Id(1), &[owner], true, false),
 			None
 		);
 		assert_eq!(
-			cues.poll_with_policy(true, true, Id(1), &[owner, peer], true),
+			cues.poll_with_policy(true, true, Id(1), &[owner, peer], true, false),
 			None
 		);
 		peer.streaming = true;
 		assert_eq!(
-			cues.poll_with_policy(true, true, Id(1), &[owner, peer], true),
+			cues.poll_with_policy(true, true, Id(1), &[owner, peer], true, false),
 			Some(Sound::ScreenShareOn)
 		);
 		assert_eq!(
-			cues.poll_with_policy(true, true, Id(1), &[owner], true),
+			cues.poll_with_policy(true, true, Id(1), &[owner], true, false),
 			None
 		);
 	}
