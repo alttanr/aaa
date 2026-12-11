@@ -161,6 +161,20 @@ if ($previousExe -and (Test-Path $previousExe)) {
 		Say 'The patch is no smaller than the zip; publishing the zips only.'
 		Remove-Item $patch
 	}
+	# Serein Mods: going back. A reverse patch rebuilds the previous pheme.exe from this one;
+	# its own checksum and the previous exe's are listed here, so the app can check both.
+	$backName = "pheme-$previous-from-$tag.patch"
+	$back = Join-Path $out $backName
+	Say "Making a patch back to $previous"
+	& $Delta make $built $previousExe $back
+	if ($LASTEXITCODE -ne 0) { throw 'Making the reverse patch failed.' }
+	if ((Get-Item $back).Length -lt (Get-Item $zip).Length) {
+		$patches += $back
+		$lines += "$(& $sha $back)  $backName"
+		$lines += "$(& $sha $previousExe)  pheme-$previous-Windows-X64.exe"
+	} else {
+		Remove-Item $back
+	}
 } elseif ($previous) {
 	Say "No local copy of $previous (looked in $Archive); publishing the zips only."
 }

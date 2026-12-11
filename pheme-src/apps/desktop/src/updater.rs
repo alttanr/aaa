@@ -83,8 +83,10 @@ struct Staged {
 	directory: PathBuf,
 	installation: PathBuf,
 }
+/// Serein Mods (aaa): an older release that can be installed again: version, date, package.
+type Older = Vec<(String, String, Package)>;
 enum Outcome {
-	Checked(Option<Package>, Vec<ui::updates::LogEntry>),
+	Checked(Option<Package>, Vec<ui::updates::LogEntry>, Older),
 	Downloaded(Staged),
 	Prepared(install::Prepared),
 	Cleaned,
@@ -118,6 +120,11 @@ pub struct Updater {
 	prepare_failed: bool,
 	/// Serein Mods (aaa): reopen aaa after installing (Restart to update), not just on close.
 	relaunch: bool,
+	/// Serein Mods (aaa): releases older than this one, which can be installed again.
+	older: Older,
+	/// Serein Mods (aaa): the version the owner went back to; newer ones are not installed
+	/// by themselves until they return to the latest.
+	held: Option<String>,
 	/// Serein Mods (aaa): files left by earlier updates were swept this session.
 	swept: bool,
 }
@@ -144,6 +151,8 @@ impl Updater {
 			prepare_failed: false,
 			relaunch: false,
 			swept: false,
+			older: Vec::new(),
+			held: hold::load(),
 		}
 	}
 
@@ -244,6 +253,45 @@ impl Updater {
 				let _ = tokio::task::spawn_blocking(install::sweep_leftovers).await;
 			});
 		}
+		if AAA && supported {
+			view.held = self.held.clone();
+			if std::mem::take(&mut view.return_to_latest) {
+				hold::clear();
+				self.held = None;
+				self.next_check = Instant::now();
+				self.last_check = None;
+				if self.package.is_some() && self.staged.is_none() {
+					self.auto_download = true;
+				}
+			}
+			if let Some(target) = view.downgrade_requested.take()
+				&& let Some(package) = self
+					.older
+					.iter()
+					.find(|(version, ..)| *version == target)
+					.map(|(.., package)| package.clone())
+			{
+				// Anything already downloaded or prepared for another version is dropped.
+				if let Some(job) = &self.job {
+					job.cancel.store(true, Ordering::Relaxed);
+				}
+				self.armed = false;
+				self.relaunch = false;
+				self.close_requested = false;
+				self.prepare_failed = false;
+				self.discard_stage();
+				hold::save(&target);
+				self.held = Some(target.clone());
+				self.package = Some(package);
+				self.auto_download = true;
+				self.status = format!("Going back to {APP} {target}…");
+			}
+			if download {
+				// Downloading a newer version by hand also ends the hold.
+				hold::clear();
+				self.held = None;
+			}
+		}
 		if self.channel != Some(view.nightly) {
 			if let Some(job) = &self.job {
 				job.cancel.store(true, Ordering::Relaxed);
@@ -266,7 +314,7 @@ impl Updater {
 					if cancelled {
 						match result {
 							Ok(Outcome::Downloaded(stage)) => {
-								self.cleanup_pending = Some(stage);
+								self.queue_cleanup(stage);
 							}
 							Ok(Outcome::Prepared(helper)) => {
 								self.helper = Some(helper);
@@ -275,8 +323,9 @@ impl Updater {
 						}
 					} else {
 						match result {
-							Ok(Outcome::Checked(package, log)) => {
+							Ok(Outcome::Checked(package, log, older)) => {
 								self.log = Some(log);
+								self.older = older;
 								self.status = package.as_ref().map_or_else(
 									|| {
 										if AAA {
@@ -310,8 +359,17 @@ impl Updater {
 										}
 									},
 								);
+								// Serein Mods (aaa): while held on an older version, a newer one waits.
+								if let (Some(held), Some(newer)) = (&self.held, &package) {
+									self.status = format!(
+										"Staying on {APP} {held}. {APP} {} is available; choose Return to latest to update.",
+										newer.version
+									);
+									self.auto_download = false;
+								} else {
+									self.auto_download = true;
+								}
 								self.package = package;
-								self.auto_download = true;
 							}
 							Ok(Outcome::Downloaded(stage)) => {
 								self.staged = Some(stage);
@@ -453,7 +511,7 @@ impl Updater {
 					self.start(runtime, ctx, 0, move |cancel, _| async move {
 						check_release(nightly, cancel)
 							.await
-							.map(|(package, log)| Outcome::Checked(package, log))
+							.map(|(package, log, older)| Outcome::Checked(package, log, older))
 					});
 					self.status = "Checking for updates…".into();
 				}
@@ -470,6 +528,11 @@ impl Updater {
 		view.status.clone_from(&self.status);
 		if let Some(log) = self.log.take() {
 			view.log = log;
+			view.older = self
+				.older
+				.iter()
+				.map(|(version, date, _)| (version.clone(), date.clone(), stays(version)))
+				.collect();
 		}
 		if self.job.is_some() {
 			ctx.request_repaint_after(Duration::from_millis(200));
@@ -513,9 +576,16 @@ impl Updater {
 			total,
 		});
 	}
+	/// Serein Mods (aaa): a download to throw away. One waits for the worker; a second one at the
+	/// same time (a version chosen while another download was dropped) is removed straight away.
+	fn queue_cleanup(&mut self, stage: Staged) {
+		if let Some(earlier) = self.cleanup_pending.replace(stage) {
+			std::thread::spawn(move || install::cleanup(&earlier.directory));
+		}
+	}
 	fn discard_stage(&mut self) {
 		if let Some(stage) = self.staged.take() {
-			self.cleanup_pending = Some(stage);
+			self.queue_cleanup(stage);
 		}
 	}
 
@@ -945,10 +1015,129 @@ fn patch_chain(
 	}
 	if total >= full { Vec::new() } else { chain }
 }
+/// Most older releases offered to go back to.
+const OLDER_RELEASES: usize = 15;
+/// Serein Mods (aaa): the first release that keeps an older version once chosen. Earlier ones
+/// do not know about the hold and update themselves back to the latest.
+const HOLD_SINCE: semver::Version = semver::Version::new(1, 2, 13);
+fn stays(version: &str) -> bool {
+	semver::Version::parse(version).is_ok_and(|version| version >= HOLD_SINCE)
+}
+
+/// Serein Mods (aaa): published releases older than the running one, newest first, each with
+/// its full package and, where the running release carries one, a reverse patch down to it.
+fn older_releases(releases: &[Release], current: &semver::Version) -> Older {
+	let running = releases
+		.iter()
+		.find(|release| release_version(&release.tag_name).as_ref() == Some(current));
+	let mut older: Vec<_> = releases
+		.iter()
+		.filter_map(|release| {
+			let version = release_version(&release.tag_name)?;
+			(version < *current
+				&& version.minor < 10_000
+				&& on_channel(release, &version, false)
+				&& release.assets.len() <= 32)
+				.then_some((version, release))
+		})
+		.collect();
+	older.sort_by(|a, b| b.0.cmp(&a.0));
+	older
+		.into_iter()
+		.take(OLDER_RELEASES)
+		.filter_map(|(version, release)| {
+			let ver = release.tag_name.trim_start_matches('v');
+			let archive = release_asset(release, &format!("pheme-{ver}.zip"))
+				.or_else(|_| {
+					let name = asset_name(&release.tag_name).ok_or_else(String::new)?;
+					release_asset(release, &name)
+				})
+				.ok()?;
+			let checksums = release_asset(release, "SHA256SUMS.txt")
+				.ok()
+				.filter(|sums| sums.size <= 64 * 1024)?;
+			let chain = running
+				.and_then(|running| {
+					let patch = release_asset(
+						running,
+						&format!("pheme-{}-from-v{current}.patch", release.tag_name),
+					)
+					.ok()
+					.filter(|patch| patch.size < archive.size)?;
+					let sums = release_asset(running, "SHA256SUMS.txt")
+						.ok()
+						.filter(|sums| sums.size <= 64 * 1024)?;
+					Some(vec![Step {
+						patch,
+						sums,
+						exe: format!("pheme-{}-Windows-X64.exe", release.tag_name),
+					}])
+				})
+				.unwrap_or_default();
+			let date = release
+				.published_at
+				.as_deref()
+				.and_then(|date| date.get(..10))
+				.filter(|date| date.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+				.unwrap_or_default()
+				.to_owned();
+			Some((
+				version.to_string(),
+				date,
+				Package {
+					version: version.to_string(),
+					archive: Some(archive),
+					checksums: Some(checksums),
+					zsync: None,
+					chain,
+				},
+			))
+		})
+		.collect()
+}
+
+/// Serein Mods (aaa): the version the owner chose to stay on, kept beside the other mod
+/// settings. It lapses once a different version runs (a newer one was installed some other way).
+mod hold {
+	fn file() -> Option<std::path::PathBuf> {
+		Some(
+			std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+				.join("aaa")
+				.join("serein-mods")
+				.join("update-hold.txt"),
+		)
+	}
+	pub(super) fn load() -> Option<String> {
+		if !super::AAA {
+			return None;
+		}
+		let held = std::fs::read_to_string(file()?).ok()?;
+		let held = held.trim();
+		if held == super::VERSION {
+			return Some(held.to_owned());
+		}
+		clear();
+		None
+	}
+	pub(super) fn save(version: &str) {
+		if let Some(path) = file() {
+			if let Some(parent) = path.parent() {
+				let _ = std::fs::create_dir_all(parent);
+			}
+			let _ = std::fs::write(path, version);
+		}
+	}
+	pub(super) fn clear() {
+		if let Some(path) = file() {
+			let _ = std::fs::remove_file(path);
+		}
+	}
+}
+
 async fn check_release(
 	nightly: bool,
 	cancel: Arc<AtomicBool>,
-) -> Result<(Option<Package>, Vec<ui::updates::LogEntry>), String> {
+) -> Result<(Option<Package>, Vec<ui::updates::LogEntry>, Older), String> {
 	let client = client()?;
 	let releases = releases_url();
 	// Serein Mods: aaa reads its release list so the update log shows every new version.
@@ -968,7 +1157,8 @@ async fn check_release(
 	let current = semver::Version::parse(VERSION)
 		.map_err(|_| "This build has an invalid version.".to_owned())?;
 	let log = release_log(&releases, nightly, &current);
-	select_release(releases, nightly, &current).map(|package| (package, log))
+	let older = if AAA { older_releases(&releases, &current) } else { Vec::new() };
+	select_release(releases, nightly, &current).map(|package| (package, log, older))
 }
 fn demo_log() -> Vec<ui::updates::LogEntry> {
 	[
@@ -1357,6 +1547,32 @@ fn aaa_check() -> Result<(), String> {
 		];
 		if !chain(broken, &current)?.is_empty() || !chain(heavy, &current)?.is_empty() {
 			return Err("aaa: an unusable chain was used.".into());
+		}
+		// Going back: older releases newest first, with a reverse patch from the running one.
+		let mut running = release("v1.2.12", false, AAA_REPO);
+		running.assets.push(asset("pheme-v1.2.11-from-v1.2.12.patch".into(), AAA_REPO, "v1.2.12"));
+		running.assets[2].size = 3;
+		let older = older_releases(
+			&[
+				running,
+				release("v1.2.11", false, AAA_REPO),
+				release("v1.2.10", false, AAA_REPO),
+				release("v1.20261209.6", false, AAA_REPO),
+				release("v1.2.13", false, AAA_REPO),
+			],
+			&semver::Version::new(1, 2, 12),
+		);
+		let versions: Vec<_> = older.iter().map(|(version, ..)| version.as_str()).collect();
+		if versions != ["1.2.11", "1.2.10"] {
+			return Err(format!("aaa: wrong older releases {versions:?}."));
+		}
+		let back = &older[0].2;
+		if back.chain.len() != 1
+			|| back.chain[0].patch.name != "pheme-v1.2.11-from-v1.2.12.patch"
+			|| back.chain[0].exe != "pheme-v1.2.11-Windows-X64.exe"
+			|| !older[1].2.chain.is_empty()
+		{
+			return Err("aaa: going back does not use the reverse patch.".into());
 		}
 		if select_release(vec![release("v1.20261208.1", false, AAA_REPO)], false, &current)?
 			.is_some()

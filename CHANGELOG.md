@@ -7,6 +7,12 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ## 2026-12-10
 
+### Next release (Patch 0149, not built yet)
+- **Go back to an older version (Patch 0149):** Settings > Updates lists recent releases from GitHub under "Go back to an older version". Install asks first, then downloads that version and installs it when Pheme restarts. Going back one version uses a small reverse patch (each new release now publishes one); further back uses that release's full download. Every file is checked against its release's checksums, and everything downloaded is deleted afterwards, as with updates.
+- **Staying on it (Patch 0149):** After going back, newer versions are not installed by themselves until you choose Return to latest. Versions before 1.2.13 don't know about this and update themselves back; the list says so.
+- **Full-download updates fixed (Patch 0149):** When small patches can't be used, Pheme falls back to the full download, pheme-<version>.zip. The installer only accepted a zip containing aaa.exe, so this fallback always failed. It now accepts pheme.exe too.
+- **Leftover downloads (Patch 0149):** A download dropped while another one was being thrown away is now deleted at once instead of waiting for the next launch.
+
 ### 1.2.12 (Patches 0143–0148)
 - **From upstream Serein (nightly 2026-12-10), checked for anything malicious first:**
   - **Server tag info (Patch 0143, #1346):** Clicking a server tag next to someone's name shows that server's info, like Discord.

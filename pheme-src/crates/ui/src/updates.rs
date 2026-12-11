@@ -36,6 +36,14 @@ pub struct Updates {
 	pub banner_dismissed: Option<bool>,
 	/// Recent releases on the selected channel, newest first.
 	pub log: Vec<LogEntry>,
+	/// Serein Mods (aaa): older releases that can be installed again, newest first, as
+	/// (version, date, whether it stays installed instead of updating itself back).
+	pub older: Vec<(String, String, bool)>,
+	/// Serein Mods (aaa): the older version chosen on the page, for the updater to install.
+	pub downgrade_requested: Option<String>,
+	/// Serein Mods (aaa): the version the owner went back to; updates wait while it is set.
+	pub held: Option<String>,
+	pub return_to_latest: bool,
 }
 impl Default for Updates {
 	fn default() -> Self {
@@ -58,6 +66,10 @@ impl Default for Updates {
 			copied_command: None,
 			banner_dismissed: None,
 			log: Vec::new(),
+			older: Vec::new(),
+			downgrade_requested: None,
+			held: None,
+			return_to_latest: false,
 		}
 	}
 }
@@ -439,6 +451,7 @@ impl MessagingUi {
 		if !AAA {
 			self.update_log(ui);
 		}
+		self.older_versions(ui);
 		self.aaa_changelog(ui);
 		design::group(
 			ui,
@@ -747,6 +760,95 @@ impl MessagingUi {
 				});
 			}
 		});
+	}
+
+	/// Serein Mods (aaa): installs an older release again, and returns to the latest. Every
+	/// download is checked against its release's checksums, like an update.
+	fn older_versions(&mut self, ui: &mut egui::Ui) {
+		if !AAA || !self.updates.supported {
+			return;
+		}
+		let colors = design::palette(ui);
+		if let Some(held) = self.updates.held.clone() {
+			design::group(ui, "Older version", |ui| {
+				ui.label(
+					egui::RichText::new(format!(
+						"You went back to Pheme {held}. Newer versions are not installed until you return to the latest."
+					))
+					.size(13.0)
+					.color(colors.muted),
+				);
+				ui.add_space(6.0);
+				ui.add_enabled_ui(!self.updates.busy, |ui| {
+					if design::button(ui, "Return to latest", design::ButtonKind::Primary).clicked() {
+						self.updates.return_to_latest = true;
+					}
+				});
+			});
+		}
+		if self.updates.older.is_empty() {
+			return;
+		}
+		let confirm_id = ui.scope_id().with("pheme-downgrade-confirm");
+		design::group(ui, "Go back to an older version", |ui| {
+			egui::CollapsingHeader::new(
+				egui::RichText::new(format!("{} older versions", self.updates.older.len()))
+					.size(13.0),
+			)
+			.id_salt("pheme-older-versions")
+			.default_open(false)
+			.show(ui, |ui| {
+				for (version, date, stays) in &self.updates.older {
+					ui.horizontal(|ui| {
+						ui.label(design::semibold(ui, version.as_str(), 14.0).color(colors.text_strong));
+						if !date.is_empty() {
+							ui.label(egui::RichText::new(date.as_str()).size(12.0).color(colors.muted));
+						}
+						if !stays {
+							ui.label(egui::RichText::new("updates itself back").size(12.0).color(colors.muted))
+								.on_hover_text("Versions before 1.2.13 don't know about going back. They update themselves to the latest at the next launch or within 6 hours.");
+						}
+						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+							ui.add_enabled_ui(!self.updates.busy, |ui| {
+								if design::button(ui, "Install", design::ButtonKind::Outline).clicked() {
+									ui.ctx()
+										.data_mut(|data| data.insert_temp(confirm_id, version.clone()));
+								}
+							});
+						});
+					});
+				}
+			});
+		});
+		let pending = ui.ctx().data(|data| data.get_temp::<String>(confirm_id));
+		if let Some(version) = pending {
+			let stays = self
+				.updates
+				.older
+				.iter()
+				.any(|(older, _, stays)| *older == version && *stays);
+			let choice = crate::dialog::Confirm::new(
+				"pheme-downgrade",
+				format!("Go back to Pheme {version}?"),
+				if stays {
+					format!(
+						"Pheme {version} downloads now and installs when Pheme restarts. Newer versions are not installed until you choose Return to latest."
+					)
+				} else {
+					format!(
+						"Pheme {version} downloads now and installs when Pheme restarts. It is older than 1.2.13, so it updates itself back to the latest at its next launch or within 6 hours."
+					)
+				},
+			)
+			.confirm_label("Go Back")
+			.show(ui.ctx());
+			if let Some(choice) = choice {
+				ui.ctx().data_mut(|data| data.remove::<String>(confirm_id));
+				if choice == crate::dialog::Choice::Confirmed {
+					self.updates.downgrade_requested = Some(version);
+				}
+			}
+		}
 	}
 
 	/// Bundled release changelog shown on the Updates settings page so past fixes and patches

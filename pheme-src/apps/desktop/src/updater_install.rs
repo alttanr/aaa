@@ -852,8 +852,8 @@ pub(super) fn unpack(
 			.and_then(|p| p.as_os_str().to_str())
 			.ok_or("Invalid package path.")?;
 		if super::AAA && cfg!(windows) {
-			// Serein Mods: an aaa package holds aaa.exe and nothing else.
-			if path != Path::new("aaa.exe") {
+			// Serein Mods: an aaa package holds aaa.exe (pheme.exe from 1.2.0) and nothing else.
+			if path != Path::new("aaa.exe") && path != Path::new("pheme.exe") {
 				return Err("The update contains unexpected package content.".into());
 			}
 		} else if cfg!(target_os = "macos") {
@@ -925,13 +925,16 @@ pub(super) fn unpack(
 		}
 	}
 	if super::AAA && cfg!(windows) {
-		// Serein Mods: the aaa package is aaa.exe alone; it takes the running file's name.
-		let exe = destination.join("aaa.exe");
-		if !exe.is_file() {
-			return Err("The update does not contain aaa.exe.".into());
-		}
+		// Serein Mods: the aaa package is aaa.exe or pheme.exe alone; it takes the running
+		// file's name.
+		let exe = ["pheme.exe", "aaa.exe"]
+			.into_iter()
+			.map(|name| destination.join(name))
+			.find(|exe| exe.is_file())
+			.ok_or("The update does not contain pheme.exe.")?;
+		let exe_name = exe.file_name().map(|name| name.to_owned());
 		let name = aaa_exe_name()?;
-		if name != "aaa.exe" {
+		if exe_name.as_deref() != Some(std::ffi::OsStr::new(&name)) {
 			fs::rename(&exe, destination.join(&name))
 				.map_err(|_| "Cannot stage the new aaa.exe.".to_owned())?;
 		}
