@@ -1,5 +1,7 @@
 # Serein Mods
 
+> **Archived.** These are the old working notes and tools from when this project was called Serein Mods. Pheme is no longer developed and has moved to Discord Phoenix with [Sunbird](https://sunbird.tools/); see the [main README](../README.md).
+
 Vencord-style extras for Serein, kept on your PC and rebuilt automatically for each new
 Serein release. Nothing here is uploaded or pushed anywhere.
 

@@ -4,95 +4,120 @@
 
 # Pheme
 
-**A fast, native, open-source Discord desktop client for Windows — built in Rust.**
+**Pheme is no longer developed. It has moved to Discord Phoenix with [Sunbird](https://sunbird.tools/).**
 
-[![Latest Release](https://img.shields.io/github/v/release/alttanr/aaa?style=for-the-badge&color=ec4899&label=Release)](https://github.com/alttanr/aaa/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/alttanr/aaa/releases)
-[![Built With Rust](https://img.shields.io/badge/Built%20With-Rust-f97316?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![Auto Updates](https://img.shields.io/badge/Updates-Delta%20Patches-22c55e?style=for-the-badge)](https://github.com/alttanr/aaa/blob/main/CHANGELOG.md)
+[![Latest Release](https://img.shields.io/github/v/release/alttanr/aaa?style=for-the-badge&color=ec4899&label=Last%20release)](https://github.com/alttanr/aaa/releases/latest)
+[![Status](https://img.shields.io/badge/Status-Discontinued-64748b?style=for-the-badge)](#-pheme-has-moved-to-sunbird)
 
-[Download](https://github.com/alttanr/aaa/releases/latest) •
-[Why Pheme?](#-why-pheme) •
-[Highlights](#-highlights) •
-[Quick Start](#-quick-start) •
-[Building from Source](#-building-from-source)
+[What happens now](#-pheme-has-moved-to-sunbird) •
+[Switching](#-switching-to-sunbird) •
+[Removing Pheme by hand](#-removing-pheme-by-hand) •
+[What Pheme was](#-what-pheme-was)
 
 </div>
 
 ---
 
-## ⚡ Why Pheme?
+## 🐦 Pheme has moved to Sunbird
 
-Discord's official desktop client runs inside **Electron (Chromium + Node.js)** — shipping an entire web browser just to render chat and voice. **Pheme** replaces that stack with **pure native Rust** (`egui` + `wgpu`), giving you:
+Discord now has its own native app, **Discord Phoenix**, built in Rust like Pheme was.
+**Sunbird** adds plugins, themes and quality-of-life tweaks to it, the way Pheme did, and
+updates itself. So this project ends here.
 
-| | Official Discord Client | **Pheme** |
-| :--- | :--- | :--- |
-| **Engine** | Electron (Chromium + JavaScript) | **Native Rust (`egui` + GPU-accelerated `wgpu`)** |
-| **Memory & Footprint** | Heavy multi-process browser RAM usage | **Single lightweight native binary** |
-| **Startup & Switching** | Browser boot + JS hydration | **Instant launch & snappy DM / channel switching** |
-| **CPU / Idle Usage** | Background web workers & DOM reflows | **Minimal idle wakeups & bounded caches** |
-| **Updates** | Full-client installer downloads | **Tiny binary delta patches** |
+The last update, **Pheme 1.2.14**, handles the switch for you. It arrives on its own if you
+already use Pheme (or click **Check for updates** in Settings → Updates).
 
 > [!NOTE]
-> Pheme is an independent, unofficial open-source project built on [Serein](https://github.com/ViceVerse-cz/Serein), and is not affiliated with Discord or the Serein developers. Using third-party Discord clients is against Discord's Terms of Service — use at your own risk.
+> Pheme was an independent, unofficial project built on [Serein](https://github.com/ViceVerse-cz/Serein).
+> It isn't affiliated with Discord, Serein or Sunbird. Phoenix is in early access, and
+> Sunbird is a third-party client mod: like Pheme, that's against Discord's Terms of Service,
+> so use it at your own risk.
 
 ---
 
-## 🎯 Highlights
+## 🔀 Switching to Sunbird
 
-### 🎙️ Voice, Video & Screensharing
-- **Fast Screenshare Startup:** Instant keyframe requests and low-latency audio-video sync so streams appear without delay.
-- **Smooth Floating PiP & In-Grid Watching:** Watch streams right in the call grid without forced fullscreen, or drag the floating mini-player and watch it glide smoothly to any corner.
-- **High-Fidelity Media:** AV1 & H.264 screensharing, 192 kb/s stereo screen audio, DeepFilterNet neural noise suppression, and Discord DAVE end-to-end encryption.
-- **Quick Voice Reconnect:** Jump straight back into your previous voice channel with one click.
+After updating to 1.2.14, Pheme shows **"Pheme is moving to Sunbird"** each time it starts.
 
-### ⚡ Native Performance vs. Official Discord
-- **Zero Electron Overhead:** Runs natively in Rust with GPU-accelerated rendering — no bundled Chromium browser, no heavy JS runtime, and dramatically lower RAM usage.
-- **Instant Channel & DM Switching:** Cached sidebars, non-blocking media workers, and lightweight layout keep switching DMs, servers, and long chat histories responsive.
-- **Low Idle CPU & Fast Startup:** Launches immediately from a single portable executable with minimal background wakeups.
+- **Switch now** does everything:
+  1. Downloads the Discord Phoenix setup (about 270 MB) and the Sunbird launcher.
+  2. Checks both against the exact sizes and SHA-256 checksums Sunbird publishes. If either
+     doesn't match, nothing is run.
+  3. Runs the Discord Phoenix setup. Follow its window until it finishes.
+  4. Starts Sunbird. It installs itself to `%LOCALAPPDATA%\Sunbird`, adds its own shortcuts
+     and opens Discord with plugins.
+  5. Closes Pheme, then **removes Pheme completely** (see below).
+- **Later** hides the message until Pheme starts again.
 
-### 🎨 Native UI & Customization
-- **Built-In Themes & `.theme.css` Import:** Ships with *Dark*, *Light*, *Ash*, and *Onyx* presets, plus direct `.theme.css` / `.css` theme importing (including BetterDiscord themes) in **Settings → Extensions → Themes**.
-- **Power-User Extensions & Tweaks:** Built-in toggle cards for Spotify Controls (with automatic token refresh), Platform Indicators, Call Timer, Relationship Alerts, Voice Messages, Decor, and Locked Hidden Channels.
-- **Full Discord Polish:** Online & offline role colors, role icons, custom status emojis, Developer Mode (`Copy ID`), and an in-app **Changelog** viewer.
+You'll sign in again in the new app. Afterwards, open Discord through the **Sunbird**
+shortcut. Settings → Sunbird inside Discord has the plugins and themes.
+
+### What gets removed
+
+Once Pheme has closed, a small hidden helper deletes everything Pheme left on your PC:
+
+- `pheme.exe` itself, plus the update leftovers and webview data next to it
+- Pheme's data folders: `%LOCALAPPDATA%\aaa` (settings, cache, avatars, logs) and
+  `%LOCALAPPDATA%\pheme`
+- Pheme's saved logins in Windows Credential Manager
+- Pheme's "start with Windows" entry
+- Pheme's clipboard temp files
+- Shortcuts to Pheme on the desktop, in the Start menu and pinned to the taskbar
+- The downloaded setup files, once they're used
+
+If Pheme opened `discord://` links, they go back to whatever opened them before.
+Nothing outside Pheme is touched. Your Discord account, messages and servers live on
+Discord, so nothing there is lost.
+
+### Doing it yourself instead
+
+You don't need Pheme to switch. On [sunbird.tools](https://sunbird.tools/), pick Windows and
+follow its steps: install Discord Phoenix from the link it gives (compare the SHA-256 it
+lists), then run `sunbird-windows-x86_64.exe` from
+[Sunbird's latest release](https://github.com/sunbird-tools/sunbird/releases/latest). Then
+remove Pheme by hand as below.
 
 ---
 
-## 🚀 Quick Start
+## 🧹 Removing Pheme by hand
 
-1. **Download** the latest `pheme-<version>.zip` from the [**Releases page**](https://github.com/alttanr/aaa/releases/latest) and extract `pheme.exe`.
-2. **Run `pheme.exe`** and sign in with Discord.
-   - If Windows SmartScreen appears (*"Windows protected your PC"*), click **More info → Run anyway** (the binary is not code-signed).
-3. **Automatic Delta Updates:** Pheme checks for updates on launch and every 6 hours, downloads compact binary delta patches quietly in the background, and applies them on close or via **Restart to update**.
+If you'd rather not update, or something was left behind:
 
-> **Isolated Data:** Pheme stores its session, settings, and extensions in `%LOCALAPPDATA%\aaa`, completely separate from any other client.
+1. Close Pheme (right-click its tray icon → Quit).
+2. Delete `pheme.exe`, and any `.serein-update…` files or folders next to it.
+3. Delete the folders `%LOCALAPPDATA%\aaa` and `%LOCALAPPDATA%\pheme` (paste each into the
+   File Explorer address bar to find it).
+4. Open **Credential Manager → Windows Credentials** and remove the entries ending in
+   `cz.viceverse.serein.aaa`.
+5. If you'd turned on "start with Windows", open **Task Manager → Startup apps** and remove
+   the `aaa` entry.
+6. Delete any Pheme shortcuts you made.
 
 ---
 
-## 🛠️ Building from Source
+## 📜 What Pheme was
 
-**Prerequisites (Windows 11 x64):**
-- Visual Studio 2022 (Desktop development with C++)
-- Rust toolchain (pinned in `pheme-src/rust-toolchain.toml`)
-- CMake + Ninja, and LLVM/`libclang` (e.g. `C:\MinGW\bin`)
+Pheme was a fast, native Discord desktop client for Windows, written in Rust (`egui` + `wgpu`)
+instead of Electron. It added Discord-style voice, video and screen sharing, Vencord-style
+plugins and themes, and tiny delta-patch updates on top of
+[Serein](https://github.com/ViceVerse-cz/Serein).
 
-```powershell
-# Verify compilation and run tests
-pheme-mods\tools\verify-serein.cmd
+Everything that changed, version by version, is in [CHANGELOG.md](CHANGELOG.md). Old releases
+stay on the [Releases page](https://github.com/alttanr/aaa/releases), and the source stays in
+this repository.
 
-# Build Pheme
-$env:SEREIN_MODS_AAA = '1'
-$env:SEREIN_MODS_OFFICIAL_PROFILE = '1'
-pheme-mods\tools\build-serein.cmd pheme-src "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" C:\MinGW\bin
-```
+Thanks to everyone who used it, and to the Serein developers whose work it was built on.
 
 <details>
-<summary>Publishing a release</summary>
+<summary>Building from source</summary>
+
+**Prerequisites (Windows 11 x64):** Visual Studio 2022 (Desktop development with C++), the
+Rust toolchain pinned in `pheme-src/rust-toolchain.toml`, CMake + Ninja, and LLVM/`libclang`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pheme-mods\tools\publish-aaa.ps1 -Notes "- Summary of changes"
+$env:SEREIN_MODS_AAA = '1'
+$env:SEREIN_MODS_OFFICIAL_PROFILE = '1'
+pheme-mods\tools\build-serein.cmd pheme-src "<path to vcvars64.bat>" "<libclang folder>"
 ```
-
-Automatically bumps the `1.x.x` semver tag, builds `pheme.exe`, generates a binary delta patch from the previous release via `aaa-delta`, writes `SHA256SUMS.txt`, and triggers the GitHub Actions release workflow.
 
 </details>

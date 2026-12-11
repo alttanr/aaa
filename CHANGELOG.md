@@ -1,5 +1,7 @@
 # Patch notes
 
+> **Pheme is no longer developed.** 1.2.14 is the last release: it moves you to Discord Phoenix with [Sunbird](https://sunbird.tools/) and then removes Pheme. See the [README](README.md).
+
 Everything changed in this project, newest first. Patch numbers (0001, 0002, …) match the files
 in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream Serein.
 
