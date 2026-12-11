@@ -460,10 +460,12 @@ impl MessagingUi {
 				ui.add_enabled_ui(self.updates.supported || demo, |ui| {
 					design::switch(
 						ui,
-						"updates-update-settings-auto-update",
-						Some(
-							"updates-update-settings-download-updates-in-the-background-restart-when-you-are-ready",
-						),
+						if AAA { "Automatic updates" } else { "updates-update-settings-auto-update" },
+						Some(if AAA {
+							"Download new versions by themselves. Turn this off to stay on the version you have; Pheme still tells you when a new one is out."
+						} else {
+							"updates-update-settings-download-updates-in-the-background-restart-when-you-are-ready"
+						}),
 						&mut self.updates.auto_update,
 					);
 				});

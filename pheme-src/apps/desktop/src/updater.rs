@@ -125,6 +125,8 @@ pub struct Updater {
 	/// Serein Mods (aaa): the version the owner went back to; newer ones are not installed
 	/// by themselves until they return to the latest.
 	held: Option<String>,
+	/// Serein Mods (aaa): the saved Automatic updates choice, read on the first sync.
+	automatic: Option<bool>,
 	/// Serein Mods (aaa): files left by earlier updates were swept this session.
 	swept: bool,
 }
@@ -153,6 +155,7 @@ impl Updater {
 			swept: false,
 			older: Vec::new(),
 			held: hold::load(),
+			automatic: None,
 		}
 	}
 
@@ -216,7 +219,16 @@ impl Updater {
 			return false;
 		}
 		if AAA {
-			view.auto_update = true;
+			// Serein Mods: Automatic updates is the owner's choice, on unless turned off.
+			let saved = *self.automatic.get_or_insert_with(|| {
+				let on = automatic::load();
+				view.auto_update = on;
+				on
+			});
+			if view.auto_update != saved {
+				automatic::save(view.auto_update);
+				self.automatic = Some(view.auto_update);
+			}
 			view.nightly = false;
 			// Restart to update: install now and reopen. Before the helper is ready, this
 			// waits for it; once it is, the app closes for the install.
@@ -335,8 +347,13 @@ impl Updater {
 										}
 									},
 									|p| {
-										if AAA {
-											format!("aaa {} is available. Downloading…", p.version)
+										if AAA && !view.auto_update {
+											format!(
+												"{APP} {} is available. Automatic updates are off; choose Download update to get it.",
+												p.version
+											)
+										} else if AAA {
+											format!("{APP} {} is available. Downloading…", p.version)
 										} else if install::flatpak_session() {
 											format!(
 												"Serein {} is available. Update with `flatpak update` or your Software center.",
@@ -1094,6 +1111,35 @@ fn older_releases(releases: &[Release], current: &semver::Version) -> Older {
 			))
 		})
 		.collect()
+}
+
+/// Serein Mods (aaa): whether new versions download by themselves. Kept in its own file, on by
+/// default: the shared `auto_update` preference was saved as off by builds that ignored it.
+mod automatic {
+	fn file() -> Option<std::path::PathBuf> {
+		Some(
+			std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+				.join("aaa")
+				.join("serein-mods")
+				.join("automatic-updates-off"),
+		)
+	}
+	pub(super) fn load() -> bool {
+		file().is_none_or(|path| !path.is_file())
+	}
+	pub(super) fn save(on: bool) {
+		let Some(path) = file() else {
+			return;
+		};
+		if on {
+			let _ = std::fs::remove_file(path);
+		} else {
+			if let Some(parent) = path.parent() {
+				let _ = std::fs::create_dir_all(parent);
+			}
+			let _ = std::fs::write(path, b"");
+		}
+	}
 }
 
 /// Serein Mods (aaa): the version the owner chose to stay on, kept beside the other mod

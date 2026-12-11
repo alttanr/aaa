@@ -116,7 +116,10 @@ impl Settings {
 		ui.language = ui::i18n::Language::from_preference(value.language.as_deref());
 		ui::i18n::set_current(ui.language);
 		ui.notifications_enabled = value.notifications_enabled;
-		ui.updates.auto_update = value.auto_update;
+		// Serein Mods: aaa keeps Automatic updates in its own setting (see the updater).
+		if !crate::updater::AAA {
+			ui.updates.auto_update = value.auto_update;
+		}
 		ui.updates.nightly = value.update_nightly;
 		ui.notification_options = value.notification_options;
 		ui.show_hidden_channels = value.show_hidden_channels;
