@@ -914,6 +914,14 @@ impl MessagingUi {
 
 const AAA_CHANGELOG: &[(&str, &str, &[&str])] = &[
 	(
+		"1.2.14",
+		"2026-12-11 · Patch 0151",
+		&[
+			"Moving to Sunbird (0151): Pheme is no longer developed. Switch now installs Discord Phoenix and then Sunbird (sunbird.tools), checking both downloads first, and closes Pheme.",
+			"After the switch, Pheme's settings, cache, saved logins and startup entry are deleted. Only pheme.exe stays.",
+		],
+	),
+	(
 		"1.2.13",
 		"2026-12-10 · Patches 0149–0150",
 		&[

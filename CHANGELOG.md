@@ -5,6 +5,11 @@ in `serein-mods/patches`, and "#1234" means a pull request or issue on upstream 
 
 ---
 
+## 2026-12-11
+
+### 1.2.14 (Patch 0151)
+- **Moving to Sunbird (Patch 0151):** Pheme is no longer developed. At every launch it offers to switch to Discord Phoenix (Discord's own new native app) with Sunbird (https://sunbird.tools/), which adds plugins and themes to it. Nothing downloads until you click Switch now. It downloads the Discord Phoenix setup from the mirror sunbird.tools links to, and the Sunbird 0.8.1 launcher from Sunbird's GitHub release, and checks both against the exact sizes and SHA-256 checksums Sunbird publishes before running anything. It runs the Phoenix setup and waits for it to finish, then starts Sunbird, which installs itself and opens Discord, and Pheme closes. Both downloads are deleted afterwards. Later hides it until the next launch. Nothing of Pheme's is kept: once Pheme has closed, a hidden helper deletes its data folders (settings, cache, avatars, logs), its saved logins in Windows Credential Manager and its Windows startup entry, and discord:// links go back to whatever opened them before. Only pheme.exe itself stays; opening it again offers to open Sunbird instead. You sign in again in the new app.
+
 ## 2026-12-10
 
 ### 1.2.13 (Patches 0149–0150)

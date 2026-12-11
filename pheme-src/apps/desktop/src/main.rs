@@ -74,6 +74,7 @@ mod streamer_scan;
 mod toggle_setting;
 mod tray_window;
 mod updater;
+mod migrate;
 mod uploads;
 mod video;
 mod voice;
@@ -1228,6 +1229,8 @@ struct Desktop {
 	font_picker: Option<std::sync::mpsc::Receiver<font_import::Selected>>,
 	font_families: Option<std::sync::mpsc::Receiver<Vec<String>>>,
 	updater: updater::Updater,
+	/// Pheme: the offer to move to Discord Phoenix with Sunbird.
+	migration: migrate::Migration,
 	game_activity: toggle_setting::Settings,
 	game_mentions: game_mentions::Loader,
 	registered_games: registered_games::Registered,
@@ -2961,6 +2964,7 @@ impl Desktop {
 			font_picker: None,
 			font_families: None,
 			updater: updater::Updater::new(demo),
+			migration: migrate::Migration::new(updater::AAA && !demo),
 			game_activity,
 			game_mentions: Default::default(),
 			registered_games: if demo {
@@ -7348,6 +7352,10 @@ impl eframe::App for Desktop {
 			sign_in::SIGN_IN_HEADER_HEIGHT
 		};
 		self.tray_window.ui(&ctx);
+		// Pheme: once Sunbird has started, Pheme closes for real (not to the tray).
+		if !self.fixture_only && self.migration.ui(&ctx, &self.runtime) {
+			self.tray_window.quit(&ctx);
+		}
 		// Change native hints before drawing, so the clear color and panel alpha
 		// agree for the whole frame. OS calls happen only when an effect changes.
 		self.sync_window_effects(&ctx);
