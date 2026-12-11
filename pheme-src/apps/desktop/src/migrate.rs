@@ -13,8 +13,10 @@
 //!
 //! The downloads are deleted once used. Nothing of Pheme's is kept either: once Pheme has closed,
 //! a hidden helper deletes its data folder (settings, cache, logs), its saved logins in Windows
-//! Credential Manager and its Windows startup entry. Pheme hands `discord://` links back to
-//! whatever opened them before, then closes. Only `pheme.exe` itself stays, for the owner to delete.
+//! Credential Manager, its Windows startup entry, `pheme.exe` itself with the update leftovers and
+//! webview data beside it, its clipboard temp files and shortcuts to it. Pheme hands `discord://`
+//! links back to whatever opened them before, then closes. Every location comes from the PC it runs
+//! on (known folders, environment, the running program's own path).
 use eframe::egui;
 use sha2::{Digest, Sha256};
 use std::{
@@ -161,8 +163,9 @@ impl Migration {
 							);
 							ui::dialog::hint(
 								ui,
-								"About 270 MB is downloaded. Once Pheme closes, its settings, cache and \
-								 saved logins are deleted, and you sign in again in the new app.",
+								"About 270 MB is downloaded. Once Pheme closes, it removes itself: the \
+								 program, settings, cache, saved logins and shortcuts. You sign in again in \
+								 the new app.",
 							);
 							if let Stage::Failed(error) = &stage {
 								ui::dialog::notice(ui, ui::dialog::Level::Error, error);
@@ -423,9 +426,11 @@ fn quote(path: &Path) -> String {
 }
 
 /// The hidden helper: starts Sunbird; once Pheme (`pheme`, its process id) has exited, deletes
-/// Pheme's data folders, its saved logins and its startup entry; once Sunbird's launcher has
-/// exited, deletes the downloads. Folders still in use are retried for a minute.
-fn helper_script(launcher: &Path, work: &Path, pheme: u32, data: &[PathBuf]) -> String {
+/// every trace of it: its data folders, the program (`exe`) with the update leftovers and webview
+/// data beside it, its clipboard temp files, shortcuts to it, its saved logins and its startup
+/// entry. Once Sunbird's launcher has exited, it deletes the downloads. Anything still in use is
+/// retried for a minute.
+fn helper_script(launcher: &Path, work: &Path, pheme: u32, data: &[PathBuf], exe: &Path) -> String {
 	let remove = |path: &Path| {
 		let path = quote(path);
 		format!(
@@ -443,6 +448,37 @@ fn helper_script(launcher: &Path, work: &Path, pheme: u32, data: &[PathBuf]) -> 
 	for path in data {
 		script.push_str(&remove(path));
 	}
+	// The program and what sits beside it: the update lock and stage folders, and webview data.
+	script.push_str(&remove(exe));
+	let mut webview = exe.as_os_str().to_owned();
+	webview.push(".WebView2");
+	script.push_str(&remove(Path::new(&webview)));
+	if let Some(folder) = exe.parent() {
+		script.push_str(&remove(&folder.join(".serein-update.lock")));
+		script.push_str(&format!(
+			"Get-ChildItem -LiteralPath {} -Directory -Force -Filter '.serein-update-*' | \
+			 Remove-Item -Recurse -Force; ",
+			quote(folder)
+		));
+	}
+	script.push_str(
+		"Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Force -Filter 'serein-clipboard-*' | \
+		 Remove-Item -Recurse -Force; ",
+	);
+	// Shortcuts anyone made to the program: desktop, Start menu and taskbar pins.
+	script.push_str(&format!(
+		"$exe = {}; $shell = New-Object -ComObject WScript.Shell; \
+		 $pins = Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch'; \
+		 @(@([Environment]::GetFolderPath('Desktop'), $false), \
+		 @([Environment]::GetFolderPath('CommonDesktopDirectory'), $false), \
+		 @([Environment]::GetFolderPath('StartMenu'), $true), \
+		 @([Environment]::GetFolderPath('CommonStartMenu'), $true), @($pins, $true)) | ForEach-Object {{ \
+		 if ($_[0] -and (Test-Path -LiteralPath $_[0])) {{ \
+		 Get-ChildItem -LiteralPath $_[0] -Filter '*.lnk' -File -Recurse:$_[1] | ForEach-Object {{ \
+		 if ($shell.CreateShortcut($_.FullName).TargetPath -eq $exe) {{ \
+		 Remove-Item -LiteralPath $_.FullName -Force }} }} }} }}; ",
+		quote(exe)
+	));
 	script.push_str(&format!(
 		"cmdkey /list | ForEach-Object {{ if ($_ -match 'target=(\\S+{})\\s*$') {{ \
 		 cmdkey /delete:$($Matches[1]) | Out-Null }} }}; \
@@ -466,7 +502,9 @@ fn start_sunbird(launcher: &Path, dir: &Path) -> Result<(), String> {
 		let _ = platform::url_protocol::save(false);
 	}
 	let data = pheme_data().map(Vec::from).unwrap_or_default();
-	let script = helper_script(launcher, dir, std::process::id(), &data);
+	let exe = std::env::current_exe()
+		.map_err(|_| "Could not find pheme.exe to remove it afterwards.".to_owned())?;
+	let script = helper_script(launcher, dir, std::process::id(), &data, &exe);
 	let mut command = std::process::Command::new("powershell.exe");
 	command.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]);
 	#[cfg(windows)]
@@ -500,7 +538,14 @@ mod tests {
 			Path::new(r"C:\Temp\pheme-move-to-sunbird"),
 			4242,
 			&[PathBuf::from(r"C:\Users\O'Neil\AppData\Local\aaa")],
+			Path::new(r"D:\Apps\pheme.exe"),
 		);
+		assert!(script.contains(r"-LiteralPath 'D:\Apps\pheme.exe'"));
+		assert!(script.contains(r"'D:\Apps\pheme.exe.WebView2'"));
+		assert!(script.contains(r"'D:\Apps\.serein-update.lock'"));
+		assert!(script.contains("'.serein-update-*'"));
+		assert!(script.contains("'serein-clipboard-*'"));
+		assert!(script.contains(r"$exe = 'D:\Apps\pheme.exe'"));
 		assert!(script.contains("Wait-Process -Id 4242"));
 		// Quotes in a path are doubled, so the path cannot end the PowerShell string early.
 		assert!(script.contains(r"-LiteralPath 'C:\Users\O''Neil\AppData\Local\aaa'"));
@@ -512,5 +557,20 @@ mod tests {
 		let sunbird_gone = script.find("WaitForExit").unwrap();
 		let downloads = script.rfind(r"'C:\Temp\pheme-move-to-sunbird'").unwrap();
 		assert!(pheme_gone < data && data < sunbird_gone && sunbird_gone < downloads);
+	}
+
+	/// Writes the helper for a made-up install to `PHEME_HELPER_OUT`, for a dry run by hand.
+	#[test]
+	#[ignore = "writes a script for a manual dry run"]
+	fn write_helper_for_a_dry_run() {
+		let root = PathBuf::from(std::env::var_os("PHEME_HELPER_ROOT").expect("root"));
+		let script = helper_script(
+			&root.join("work").join("launcher.cmd"),
+			&root.join("work"),
+			std::process::id(),
+			&[root.join("data")],
+			&root.join("app").join("pheme.exe"),
+		);
+		std::fs::write(std::env::var_os("PHEME_HELPER_OUT").expect("out"), script).unwrap();
 	}
 }
